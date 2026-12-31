@@ -384,6 +384,39 @@ fn session_arg(op: &Operator, args: &Map<String, Value>, key: &str) -> Result<St
     Ok(name)
 }
 
+/// With a project allowlist: refuse when session `name` hosts a project
+/// outside it (running there, or stopped with it as `last_session`), so a
+/// project-scoped operator cannot stop or rename another project's team.
+fn session_holds_only_scoped_projects(op: &Operator, name: &str) -> Result<(), String> {
+    if op.cfg.projects.is_empty() {
+        return Ok(());
+    }
+    for p in all_projects(op)? {
+        let running = p.get("running").and_then(Value::as_bool) == Some(true);
+        let host = if running {
+            p.get("session")
+        } else {
+            p.get("last_session")
+        };
+        if host.and_then(Value::as_str) != Some(name) {
+            continue;
+        }
+        let path = p.get("path").and_then(Value::as_str);
+        if path.is_some_and(|path| op.cfg.allows(Path::new(path))) {
+            continue;
+        }
+        let label = p
+            .get("name")
+            .and_then(Value::as_str)
+            .or(path)
+            .unwrap_or("(unnamed)");
+        return Err(format!(
+            "session {name} holds project {label} outside this operator's scope"
+        ));
+    }
+    Ok(())
+}
+
 fn session_create(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     let name = session_arg(op, args, "name")?;
     if name == DEFAULT_SESSION {
@@ -406,6 +439,7 @@ fn session_rename(op: &Operator, args: &Map<String, Value>) -> ToolOut {
             "session {from} is this operator's own session; it cannot be renamed through it"
         ));
     }
+    session_holds_only_scoped_projects(op, &from)?;
     let v = runtime_session(op, &["rename", "--json", "--", from.as_str(), to.as_str()])?;
     Ok(pretty(&json!({
         "renamed": true,
@@ -423,6 +457,7 @@ fn session_kill(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     if delete && name == DEFAULT_SESSION {
         return Err("the default session cannot be deleted".into());
     }
+    session_holds_only_scoped_projects(op, &name)?;
     if name == DEFAULT_SESSION {
         op.confirm_always("session_kill", "kills the user's default candi session")?;
     } else if name == op.cfg.session {

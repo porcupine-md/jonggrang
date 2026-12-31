@@ -519,4 +519,6 @@ An operator client (a phone or desktop app over the tunnel) does the same
 with the `session_create`, `session_rename` and `session_kill` tools
 ([operator MCP](operator-mcp.md)): `session_kill` always asks you to confirm
 in candi, and for the default session or the operator's own one it asks
-every time, also in full mode.
+every time, also in full mode. An operator scoped to some projects (`--project`)
+cannot kill or rename a session that holds a project outside that scope
+(running there, or with it as its last session).

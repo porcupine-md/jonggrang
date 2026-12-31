@@ -94,6 +94,11 @@ its operator streams this way ([tunnel](tunnel.md)).
 - `session_move` to a session that is not allowed is refused:
   `session X is not shared by this operator`. So are `session_create`,
   `session_rename` (either name) and `session_kill` of one.
+- With a project allowlist (`--project`), `session_kill` and
+  `session_rename` also refuse a session that holds a project outside it
+  (its team runs there, or it is stopped with that session as its last one):
+  `session X holds project Y outside this operator's scope`. Creating a new,
+  empty session is allowed.
 - The session in scope (`--session`) must be one of them: an explicit
   `--session` outside the list is an error; without one, the default
   session is kept when allowed, else the first allowed is used. The candi

@@ -479,3 +479,72 @@ fn session_kill_with_delete_removes_a_named_session() {
         ]
     );
 }
+
+#[test]
+fn project_scoped_operator_cannot_kill_or_rename_another_projects_session() {
+    let d = tempfile::tempdir().unwrap();
+    let mine = project(d.path(), "mine");
+    let theirs = project(d.path(), "theirs");
+    let fake = FakeCli {
+        projects: vec![
+            entry(&mine, true, Some("own"), Some("own")),
+            entry(&theirs, true, Some("other"), Some("other")),
+            // Stopped, last ran in "parked": still that session's project.
+            entry(&theirs, false, None, Some("parked")),
+        ],
+        calls: RefCell::new(vec![]),
+    };
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(
+        OperatorConfig {
+            projects: vec![mine.clone()],
+            ..mode_cfg(Mode::Full, &[])
+        },
+        &run,
+    );
+    for (tool, a, s) in [
+        ("session_kill", json!({"session": "other"}), "other"),
+        ("session_kill", json!({"session": "parked"}), "parked"),
+        (
+            "session_rename",
+            json!({"session": "other", "name": "x"}),
+            "other",
+        ),
+        (
+            "session_rename",
+            json!({"session": "parked", "name": "x"}),
+            "parked",
+        ),
+    ] {
+        let e = op.call(tool, &args(a)).unwrap_err();
+        assert_eq!(
+            e,
+            format!("session {s} holds project theirs outside this operator's scope"),
+            "{tool}"
+        );
+        assert_eq!(error_code(&e), "out_of_scope");
+    }
+    assert!(fake.session_verbs().is_empty());
+
+    // Its own project's session, an empty one and a new one are fine.
+    op.call("session_kill", &args(json!({"session": "own"})))
+        .unwrap();
+    op.call(
+        "session_rename",
+        &args(json!({"session": "own", "name": "mine2"})),
+    )
+    .unwrap();
+    op.call("session_kill", &args(json!({"session": "empty"})))
+        .unwrap();
+    op.call("session_create", &args(json!({"name": "fresh"})))
+        .unwrap();
+    assert_eq!(
+        fake.session_verbs(),
+        [
+            "stop --json -- own",
+            "rename --json -- own mine2",
+            "stop --json -- empty",
+            "create --json -- fresh"
+        ]
+    );
+}

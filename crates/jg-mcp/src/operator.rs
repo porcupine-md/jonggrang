@@ -140,6 +140,8 @@ pub fn error_code(text: &str) -> &'static str {
     } else if has("has no jonggrang board yet") {
         "no_board"
     } else if has("in this operator's scope")
+        || has("outside this operator's scope")
+        || has("is not shared by this operator")
         || has("is outside the project")
         || has("not one of the allowed sessions")
         || has("outside the allowlist")
