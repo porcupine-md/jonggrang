@@ -289,6 +289,27 @@ lists the methods that tool refuses.
 | `plugin.pane.open` / `plugin.pane.focus` / `plugin.pane.close` | — | `candi_call` | |
 | `jonggrang.exec` / `jonggrang.exec.result` | the candi pickers (Sessions…, New project…) | — | dangerous: runs a jonggrang command as the user; the operator MCP calls jonggrang directly |
 | `jonggrang.root` | the candi pickers | `candi_call` | |
+| `pane.program_status` | — | `candi_call` | |
+
+### Program status (OSC 7501)
+
+Programs in a pane can report their status with OSC 7501
+([notifications.md](notifications.md#program-status-osc-7501)). candi keeps
+the records per pane and exposes them read-only:
+
+- `pane.program_status` with `{"pane_id": "..."}` returns that pane's
+  records; without `pane_id` it returns every pane in the session that has
+  records. Result: `{"panes": [{pane_id, workspace_id, tab_id, records}]}`.
+- Each record: `id` (`""` is the root, children look like `build/test`),
+  `state` (`idle`, `working`, `blocked`, `done`, `error`), and when present
+  `kind` (blocked: `permission`, `question`, `auth`), `app`, `progress`
+  (working, 0 to 100), `message`, `title` (decoded text), plus `seen` (false
+  for a done/error record nobody has looked at) and `updated_at_ms`.
+- The event `pane.program_status_changed` (`{pane_id, workspace_id,
+  records}`) is emitted whenever a pane's records change (a report, a clear,
+  a prompt or the program exiting). Marking records seen sends no event.
+
+The records are not part of `pane.get` / `pane.list` yet.
 
 ## Gaps
 
