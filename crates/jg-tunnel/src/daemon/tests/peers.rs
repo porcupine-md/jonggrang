@@ -425,3 +425,109 @@ async fn a_device_key_cannot_open_the_peer_stream() {
     a.h.d.shutdown().await;
     b.h.d.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_mode_or_scope_change_reaches_the_other_side() {
+    let a = peer_host("alpha", false).await;
+    let b = peer_host("beta", false).await;
+    let (code, approver) = invite(&a);
+    b.h.d
+        .pair_peer_iroh(
+            a.h.d.ticket().addr,
+            &join(&code, Some("iroh"), vec![]),
+            grant,
+        )
+        .await
+        .unwrap();
+    approver.await.unwrap();
+    let (aid, bid) = (a.h.d.id().to_string(), b.h.d.id().to_string());
+    // The pairing told each side the scope it got there.
+    assert_eq!(
+        store(&a).get(&bid).unwrap().received_projects,
+        Some(vec!["web".to_string()])
+    );
+    assert_eq!(
+        store(&b).get(&aid).unwrap().received_projects,
+        Some(vec!["api".to_string()])
+    );
+
+    // B raises A to control on web and docs: A learns it, with no message queued.
+    PeerStore::update(&crate::peer::peers_path(&b.h.dir), |s| {
+        let p = s.get_mut(&aid).unwrap();
+        p.granted = PeerMode::Control;
+        p.projects = vec!["web".into(), "docs".into()];
+        Ok(())
+    })
+    .unwrap();
+    b.h.d.reload_peers().unwrap();
+    until("A sees control", || {
+        let r = store(&a).get(&bid).cloned().unwrap();
+        r.received == PeerMode::Control
+            && r.received_projects == Some(vec!["web".to_string(), "docs".to_string()])
+    })
+    .await;
+    until("B's mode envelope is acked", || {
+        b.outbox.unacked(&aid).is_empty()
+    })
+    .await;
+    assert!(events(&a.h, "mode_changed").iter().any(|e| e
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("control on web,docs (was read-only on web)")));
+    assert!(a.inbox.got.lock().unwrap().is_empty(), "not a message");
+
+    // And back down to read-only.
+    PeerStore::update(&crate::peer::peers_path(&b.h.dir), |s| {
+        s.get_mut(&aid).unwrap().granted = PeerMode::ReadOnly;
+        Ok(())
+    })
+    .unwrap();
+    b.h.d.reload_peers().unwrap();
+    until("A sees read-only", || {
+        store(&a).get(&bid).unwrap().received == PeerMode::ReadOnly
+    })
+    .await;
+    a.h.d.shutdown().await;
+    b.h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn invite_as_names_us_there_unless_the_adder_names_us() {
+    let a = peer_host("alpha", false).await;
+    let b = peer_host("beta", false).await;
+    let mut o = a.h.d.offer_peer_pair_as(
+        PeerMode::Control,
+        vec!["api".into()],
+        None,
+        Duration::from_secs(60),
+        Some("staging".into()),
+    );
+    let code = o.code.clone();
+    let approver = tokio::spawn(async move {
+        let a = o.requests.recv().await.unwrap();
+        a.answer(Answer::Approve);
+    });
+    let mut j = join(&code, Some("iroh"), vec![]);
+    j.name_here = String::new();
+    let p =
+        b.h.d
+            .pair_peer_iroh(a.h.d.ticket().addr, &j, |o: Offered| async move {
+                assert_eq!(o.name, "staging");
+                Ok(Decision {
+                    granted: PeerMode::ReadOnly,
+                    projects: vec![],
+                })
+            })
+            .await
+            .unwrap();
+    approver.await.unwrap();
+    assert_eq!(p.name, "staging", "B names A as A asked");
+    assert_eq!(
+        store(&a).get(&b.h.d.id().to_string()).unwrap().name,
+        "bee",
+        "A names B as B asked (name_there)"
+    );
+    a.h.d.shutdown().await;
+    b.h.d.shutdown().await;
+}

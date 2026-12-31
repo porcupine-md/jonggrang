@@ -32,6 +32,7 @@ fn peer(projects: &[&str]) -> Peer {
         added: 0,
         expires: None,
         revoked_by_peer: false,
+        received_projects: None,
     }
 }
 

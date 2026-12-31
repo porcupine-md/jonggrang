@@ -58,6 +58,10 @@ pub enum PeerCmd {
         /// Approve the request that gives the code without asking (scripts).
         #[arg(long)]
         yes: bool,
+        /// The name to be known by on the other server (default: this
+        /// server's name); it may still pick another.
+        #[arg(long = "as", value_name = "NAME")]
+        known_as: Option<String>,
     },
     /// Pair with the server of a ticket or URI from `peer invite`; both
     /// sides approve.
@@ -68,9 +72,14 @@ pub enum PeerCmd {
         /// The one-time code (asked when missing and not in the URI).
         #[arg(long, value_name = "C")]
         code: Option<String>,
-        /// What to call the other server here (`name@peer`).
+        /// What to call the other server here (`name@peer`; default: the
+        /// name it asks for, made unique).
         #[arg(long, value_name = "N")]
         name: Option<String>,
+        /// The name to be known by on the other server (default: this
+        /// machine's hostname); it may still pick another.
+        #[arg(long = "as", value_name = "NAME")]
+        known_as: Option<String>,
         /// Pair over lite with the server at ADDR[:PORT] (port 7394).
         #[arg(long, value_name = "ADDR[:PORT]", requires = "host")]
         lite: Option<String>,
@@ -91,13 +100,20 @@ pub enum PeerCmd {
         /// Name, id or id prefix.
         peer: String,
     },
-    /// Change what a peer may do here.
+    /// Rename a peer here (`name@peer`); the peer is not told.
+    Rename {
+        /// Its name, id or id prefix.
+        peer: String,
+        /// The new name: 1 to 32 of a-z, 0-9, - and _.
+        new: String,
+    },
+    /// Change what a peer may do here (the peer is told).
     Mode {
         peer: String,
         /// read-only or control.
         mode: String,
     },
-    /// Change which projects here a peer sees.
+    /// Change which projects here a peer sees (the peer is told).
     Scope {
         peer: String,
         /// A project name; repeat. Replaces the scope.
@@ -163,9 +179,11 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
             lite,
             no_qr,
             yes,
+            known_as,
         } => {
             refuse_agent("invite")?;
             let o = InviteOpts {
+                known_as: known_as.as_deref().map(clean_peer_name).transpose()?,
                 mode: mode.parse()?,
                 projects: check_projects(projects)?,
                 expires: match expires.as_deref() {
@@ -184,11 +202,15 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
             host,
             grant,
             projects,
+            known_as,
         } => {
             refuse_agent("add")?;
             let grant: Option<PeerMode> = grant.as_deref().map(str::parse).transpose()?;
             let projects = check_projects(projects)?;
             let mut o = add_opts(target.as_deref(), lite.as_deref(), host.as_deref(), name)?;
+            if let Some(n) = known_as {
+                o.name_there = clean_peer_name(&n)?;
+            }
             o.code = match code.or(o.code_in_uri.take()) {
                 Some(c) => c,
                 None => ask_code()?,
@@ -219,6 +241,19 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
                     "removed peer {} ({}); its links are closed",
                     v["name"].as_str().unwrap_or(""),
                     short(v["removed"].as_str().unwrap_or(""))
+                )
+            });
+            Ok(0)
+        }
+        PeerCmd::Rename { peer, new } => {
+            refuse_agent("rename")?;
+            let v = rename(&d, &peer, &new)?;
+            print(json, &v, || {
+                format!(
+                    "renamed peer {} to {} (messages now go to name@{})",
+                    v["was"].as_str().unwrap_or(""),
+                    v["name"].as_str().unwrap_or(""),
+                    v["name"].as_str().unwrap_or("")
                 )
             });
             Ok(0)
@@ -306,7 +341,10 @@ fn connect(d: &TunnelDir) -> Result<ctl::Client> {
 
 // ---- invite ----------------------------------------------------------------
 
+#[derive(Debug, Clone, Default)]
 pub struct InviteOpts {
+    /// The name to be known by there (`--as`).
+    pub known_as: Option<String>,
     pub mode: PeerMode,
     pub projects: Vec<String>,
     pub expires: Option<u64>,
@@ -325,6 +363,7 @@ impl Invite {
         c.send(&json!({
             "op": "peer_invite", "mode": o.mode, "projects": o.projects,
             "expires": o.expires, "ttl": PAIR_TTL_SECS, "lite": o.lite,
+            "as": o.known_as,
         }))?;
         let mut offer = c.recv()?.ok_or_else(ctl_closed)?;
         if let Some(e) = offer.get("error").and_then(Value::as_str) {
@@ -606,15 +645,12 @@ pub fn add_opts(
             bail!("give the ticket or URI from `peer invite`, or --lite ADDR --host ID")
         }
     };
-    let fallback = match &target {
-        Target::Iroh { ticket } => Ticket::decode(ticket)
-            .map(|t| format!("peer-{}", &t.id().to_string()[..6]))
-            .unwrap_or_else(|_| "peer".into()),
-        Target::Lite { host, .. } => format!("peer-{}", &host[..6.min(host.len())]),
-    };
-    let name_here = match name {
-        Some(n) => clean_peer_name(&n)?,
-        None => name_from(&uri_name.unwrap_or(fallback)),
+    // No name: the URI's, else (empty) the one the other server asks
+    // for, which the daemon makes unique.
+    let name_here = match (name, uri_name) {
+        (Some(n), _) => clean_peer_name(&n)?,
+        (None, Some(u)) => name_from(&u),
+        (None, None) => String::new(),
     };
     Ok(AddOpts {
         target,
@@ -770,6 +806,7 @@ fn row(p: &Peer, live: Option<&Value>, daemon: bool, now: u64) -> Value {
         "granted": p.granted,
         "received": p.received,
         "projects": p.projects,
+        "received_projects": p.received_projects,
         "transport": p.transport.clone().unwrap_or_else(|| "iroh".into()),
         "online": live.and_then(|l| l["online"].as_str()),
         "queued": live.and_then(|l| l["queued"].as_u64()),
@@ -805,6 +842,17 @@ fn list_text(rows: &[Value]) -> String {
             .unwrap_or_default();
         if scope.is_empty() {
             scope = "-".into();
+        }
+        if let Some(there) = r["received_projects"].as_array() {
+            let there: Vec<&str> = there.iter().filter_map(Value::as_str).collect();
+            scope.push_str(&format!(
+                " / there: {}",
+                if there.is_empty() {
+                    "-".to_string()
+                } else {
+                    there.join(",")
+                }
+            ));
         }
         if r["state"] != "active" {
             scope.push_str(&format!(" ({})", r["state"].as_str().unwrap_or("")));
@@ -852,6 +900,20 @@ pub fn remove(d: &TunnelDir, query: &str) -> Result<Value> {
     );
     let live = reload(d);
     Ok(json!({"removed": p.id, "name": p.name, "daemon_notified": live}))
+}
+
+/// Renames a peer here (local only). Agents are refused by the caller.
+pub fn rename(d: &TunnelDir, query: &str, new: &str) -> Result<Value> {
+    let (p, was) = PeerStore::update(&peers_path(d), |s| s.rename(query, new))?;
+    log_peer(
+        d,
+        Event::new("rename")
+            .device(&p.id)
+            .name(&p.name)
+            .reason(format!("renamed from {was}")),
+    );
+    let live = reload(d);
+    Ok(json!({"id": p.id, "name": p.name, "was": was, "daemon_notified": live}))
 }
 
 pub fn set_mode(d: &TunnelDir, query: &str, mode: PeerMode) -> Result<Value> {

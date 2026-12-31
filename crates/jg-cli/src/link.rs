@@ -328,9 +328,12 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
         LinkCmd::Quote(a) => crate::quote::run(p, a, json),
         LinkCmd::List => {
             let rows = agent_rows(p)?;
+            let peers = peer_rows(&p.ledger, jg_core::peermsg::default_peers_file().as_deref());
             if json {
-                print_json(&rows);
-            } else if rows.is_empty() {
+                let mut all = rows;
+                all.extend(peers);
+                print_json(&all);
+            } else if rows.is_empty() && peers.is_empty() {
                 println!("{}", dim("no agents registered"));
             } else {
                 for r in &rows {
@@ -346,10 +349,72 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
                         meter(ctx, 8)
                     );
                 }
+                for r in &peers {
+                    let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+                    let n = |k: &str| r[k].as_u64().unwrap_or(0);
+                    println!(
+                        "{}  {}  {}  {}",
+                        bold(&pad(&s("peer"), 10)),
+                        pad("peer", 6),
+                        dim(&pad(&s("status"), 8)),
+                        dim(&format!(
+                            "{}  queued {} delivered {} refused {}",
+                            r["address"].as_str().unwrap_or("-"),
+                            n("queued"),
+                            n("delivered"),
+                            n("refused")
+                        ))
+                    );
+                }
             }
             Ok(0)
         }
     }
+}
+
+/// One row per paired server in `peers_file`, with its message counts in
+/// this project's ledger, as MCP `link_list` shows them (a peer's agents are
+/// not shared). Peers removed since keep a `removed` row while counts remain.
+pub fn peer_rows(l: &jg_core::SqliteLedger, peers_file: Option<&std::path::Path>) -> Vec<Value> {
+    let all = peers_file
+        .map(jg_core::peermsg::load_peers)
+        .unwrap_or_default();
+    let counts = l.peer_counts().unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let short = |id: &str| id.chars().take(10).collect::<String>();
+    let mut rows: Vec<Value> = all
+        .iter()
+        .map(|p| {
+            let c = counts.iter().find(|c| c.peer == p.id);
+            json!({
+                "peer": p.name,
+                "id": short(&p.id),
+                "status": if p.active(now) { "paired" } else { "expired or revoked" },
+                "address": format!("<agent>@{}", p.name),
+                "queued": c.map_or(0, |c| c.queued),
+                "delivered": c.map_or(0, |c| c.delivered),
+                "refused": c.map_or(0, |c| c.refused),
+                "agents": "not shared",
+            })
+        })
+        .collect();
+    for c in counts
+        .iter()
+        .filter(|c| !all.iter().any(|p| p.id == c.peer))
+    {
+        rows.push(json!({
+            "peer": c.peer_name,
+            "id": short(&c.peer),
+            "status": "removed",
+            "queued": c.queued,
+            "delivered": c.delivered,
+            "refused": c.refused,
+        }));
+    }
+    rows
 }
 
 /// One row per registered agent: name, role, kind, status, task, context.
@@ -512,6 +577,77 @@ mod tests {
         // The lead cannot review to itself; empty bodies are refused.
         assert!(post_to_lead(&p, "boss", body).is_err());
         assert!(post_to_lead(&p, "human", " ").is_err());
+    }
+
+    /// CLI `link list` shows peers and `task get id@peer` the proxy, as
+    /// MCP `link_list` / `task_get` do (a sandbox peers.json, never the user's).
+    #[test]
+    fn link_list_and_task_get_show_peers() {
+        use jg_core::peermsg::{PeerQueue, PeerRef};
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        let file = dir.path().join("peers.json");
+        assert!(peer_rows(&p.ledger, Some(&file)).is_empty());
+        let id = "abcdef0123456789";
+        std::fs::write(
+            &file,
+            json!({"peers": [{"id": id, "name": "bee", "projects": []}]}).to_string(),
+        )
+        .unwrap();
+        let bee = PeerRef {
+            id: id.into(),
+            name: "bee".into(),
+            expires: None,
+            revoked_by_peer: false,
+            projects: vec![],
+        };
+        p.ledger
+            .peer_queue(&PeerQueue {
+                peer: &bee,
+                sender: "a1",
+                recipient: "lead",
+                project: None,
+                body: "hi",
+            })
+            .unwrap();
+        let rows = peer_rows(&p.ledger, Some(&file));
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["peer"], "bee");
+        assert_eq!(rows[0]["address"], "<agent>@bee");
+        assert_eq!(rows[0]["status"], "paired");
+        assert_eq!(rows[0]["queued"], 1);
+        // Removed from peers.json: its counts still show.
+        std::fs::write(&file, r#"{"peers": []}"#).unwrap();
+        assert_eq!(peer_rows(&p.ledger, Some(&file))[0]["status"], "removed");
+
+        let nt = NewTask {
+            id: Some("schema".into()),
+            title: "add the schema".into(),
+            goal: "g".into(),
+            role: Role::Worker,
+            paths: vec!["schema/**".into()],
+            deps: vec![],
+            agent: None,
+            profile: None,
+            graph: None,
+            accept: Some("true".into()),
+            preview: None,
+            reviews: None,
+        };
+        let pt = p
+            .ledger
+            .peer_task_offer(&bee, None, "here", "lead", &nt)
+            .unwrap();
+        let (v, _) = crate::task::peer_task(&p.ledger, &pt.proxy_id()).unwrap();
+        assert_eq!(v["id"], pt.proxy_id());
+        assert_eq!(v["peer"], "bee");
+        assert_eq!(v["title"], "add the schema");
+        assert!(
+            v["summary"].as_str().unwrap().contains("on peer bee"),
+            "{v}"
+        );
+        let e = crate::task::peer_task(&p.ledger, "nope@bee").unwrap_err();
+        assert!(e.to_string().contains("no peer task nope@bee"), "{e}");
     }
 
     #[test]

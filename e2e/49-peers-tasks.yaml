@@ -4,15 +4,16 @@
 # B gives A `control` on brepo; A gives B `read-only` on repo.
 #
 # Checks: B's lead may not delegate to A (A gave it read-only: refused
-# here, before anything is sent); B lowers A to read-only with `peer mode`
-# and B's own tunnel refuses A's offer (A's proxy ends `refused`); back at
-# control, A's lead delegates `users-schema` with MCP `task_add {board:
+# here, before anything is sent); B lowers A to read-only with `peer mode`,
+# A learns it live and its own lead is refused before sending (no proxy:
+# CLI `task get nope@<B>`); back at control (A sees it), A's lead delegates `users-schema` with MCP `task_add {board:
 # "@<B>"}`; it waits in `peer offers` on B until `peer accept --yes`; a
 # worker on B claims it, writes the file and `task done` passes B's gate
 # and commits; A's proxy `users-schema@<B>` follows to done with the commit,
 # and A's worker, waiting on it (`task wait --on users-schema@<B>`), is
 # resumed by A's orchestrator loop (`jonggrang watch`) with the result;
-# `status --peers` on A shows B's board.
+# CLI `task get users-schema@<B>` shows the proxy; `status --peers` on A
+# shows B's board.
 name: peers-tasks
 description: delegate a task to a peer's board, accept, a worker there completes it, the waiting agent here wakes with the result; read-only refused; status --peers
 timeout: 180
@@ -80,23 +81,30 @@ steps:
       echo 'task_add {"id": "back", "board": "@a", "title": "Back", "goal": "g", "paths": ["x.txt"], "accept": "true"}' |
       env $B JG_AGENT=$BLEAD JG_ROLE=lead $MCP
     expect: '(?s)needs mode control.*<<< 1 error'
-  - name: B lowers A to read-only; A's offer is then refused by B
+  - name: B lowers A to read-only
     run: env $B jonggrang peer mode a read-only
     expect: 'now read-only'
-  - run: >-
+  - name: A learns it live (a mode envelope, no re-pairing)
+    wait: jonggrang peer list --json
+    expect: '"name":"${BN}"[^}]*"received":"read-only"'
+    timeout: 60
+  - name: so A's lead is refused here, before anything is sent
+    run: >-
       echo 'task_add {"id": "nope", "board": "@${BN}", "title": "Nope", "goal": "g", "paths": ["nope.txt"], "accept": "true"}' | $MCP
     as: lead
-    expect: '<<< 1 ok'
-  - name: A's proxy nope@<B> ends refused
-    run: >-
-      echo 'task_get {"id": "nope@${BN}"} ~ refused' | $MCP
-    as: lead
-    expect: '(?s)refused.*<<< 1 ok'
-    timeout: 100
+    expect: '(?s)gave this server mode read-only.*needs mode control.*<<< 1 error'
+  - name: no proxy was made (CLI task get id@peer)
+    run: jonggrang task get "nope@${BN}"
+    exit: nonzero
+    expect: 'no peer task nope@${BN}'
   - run: env $B jonggrang peer offers --all
     not_expect: 'nope'
   - run: env $B jonggrang peer mode a control
     expect: 'now control'
+  - name: A sees control again
+    wait: jonggrang peer list --json
+    expect: '"name":"${BN}"[^}]*"received":"control"'
+    timeout: 60
 
   # ---- delegate, accept, complete --------------------------------------------
   - name: A's lead adds a local task; A's worker claims it
@@ -153,6 +161,11 @@ steps:
   - name: the resume names the peer task and its result
     run: jonggrang events --since 0
     expect: 'task.resumed.*users-schema@${BN}.*done'
+  - name: CLI task get shows the proxy as MCP task_get does
+    run: jonggrang task get "users-schema@${BN}"
+    expect: '(?s)users-schema@${BN}.*done.*peer\s+${BN}'
+  - run: jonggrang task get "users-schema@${BN}" --json
+    expect: '"remote_status":\s*"done"'
   - name: status --peers shows B's board
     run: jonggrang status --peers
     expect: '(?s)PEERS.*@${BN}.*users-schema'

@@ -12,13 +12,14 @@
 | `jonggrang branch …` | `[name]` starts a second team on its own branch worktree. `list`, `close`. Old name: `clone` |
 | `jonggrang machine …` | saved SSH machines: `add`, `list`, `rm`, `status`, `reconnect`, `rename`, `enable`, `disable`; each honours `--json`. `machine mcp …`: MCP servers kept on this machine for your remote teams, see [Local MCP servers](local-mcp.md) |
 | `jonggrang tunnel …` | remote access to this host's teams over iroh (QUIC p2p), no sshd (in progress): `up [--relay URL]… [--no-relay] [--ssh] [--service]`, `down [--service]`, `status`, `pair [--mode read-only\|control\|full] [--expires 30d] [--session S]`, `join <ticket>`, `machines`, `devices`, `revoke <device>`, `mode <device> <mode>`, `log [-n N]`; each honours `--json`. `status` also shows the number of peers. Attach over the tunnel is a later step. See [Tunnel](tunnel.md) |
-| `jonggrang peer invite [--mode read-only\|control] [--project P]… [--expires D] [--lite] [--no-qr] [--yes]` | invite another jonggrang server as a peer: prints a ticket, a one-time code (10 minutes), a `jonggrang://pair?…&peer=1` URI and a QR code, then asks you to approve the request (`--yes`: approve without asking, for scripts). `--mode` and `--project` say what the other server may do here. Needs the tunnel daemon (`tunnel up`; `--lite` needs `tunnel up --lite`). See [Peers](peers.md) |
-| `jonggrang peer add <ticket\|uri> [--code C] [--name N] [--grant M] [--project P]…` | pair with the server of a `peer invite` ticket or URI over iroh. Both sides approve: you are asked what the other server may do here (mode and projects); `--grant` and `--project` answer without a prompt (scripts, e2e). `--name` is what you call it here (`name@peer`) |
-| `jonggrang peer add --lite ADDR[:PORT] --host ID [--code C] [--name N] [--grant M] [--project P]…` | the same over the lite transport to a LAN or VPN address (port 7394 by default); the peer is pinned to lite |
-| `jonggrang peer list` | peers: name, id prefix, mode granted (here) and received (there), scope, transport, online, queued messages |
+| `jonggrang peer invite [--mode read-only\|control] [--project P]… [--expires D] [--lite] [--no-qr] [--yes] [--as NAME]` | invite another jonggrang server as a peer: prints a ticket, a one-time code (10 minutes), a `jonggrang://pair?…&peer=1` URI and a QR code, then asks you to approve the request (`--yes`: approve without asking, for scripts). `--mode` and `--project` say what the other server may do here; `--as` is the name you ask to be known by there (default: this server's name). Needs the tunnel daemon (`tunnel up`; `--lite` needs `tunnel up --lite`). See [Peers](peers.md) |
+| `jonggrang peer add <ticket\|uri> [--code C] [--name N] [--as NAME] [--grant M] [--project P]…` | pair with the server of a `peer invite` ticket or URI over iroh. Both sides approve: you are asked what the other server may do here (mode and projects); `--grant` and `--project` answer without a prompt (scripts, e2e). `--name` is what you call it here (`name@peer`; default: the name it asks for, made unique); `--as` is the name you ask to be known by there (default: this machine's hostname), which it may override |
+| `jonggrang peer add --lite ADDR[:PORT] --host ID [--code C] [--name N] [--as NAME] [--grant M] [--project P]…` | the same over the lite transport to a LAN or VPN address (port 7394 by default); the peer is pinned to lite |
+| `jonggrang peer list` | peers: name, id prefix, mode granted (here) and received (there), scope (here, and `/ there:` the projects it gives us), transport, online, queued messages |
+| `jonggrang peer rename <peer> <new>` | rename a peer here (`name@peer` changes; the peer is not told); a name another peer has is refused. Not for agents |
 | `jonggrang peer remove <peer>` | revoke a peer here and close its links (name, id or id prefix) |
-| `jonggrang peer mode <peer> <read-only\|control>` | change what a peer may do here (its live link closes and reconnects) |
-| `jonggrang peer scope <peer> --project P…` | replace the projects here a peer sees |
+| `jonggrang peer mode <peer> <read-only\|control>` | change what a peer may do here (its live link closes and reconnects); the peer is told at once and its `peer list` shows the mode it received |
+| `jonggrang peer scope <peer> --project P…` | replace the projects here a peer sees; the peer is told, as for `peer mode` |
 | `jonggrang peer log [-n N]` | peer events (pair, connect, messages, refusals, revokes) from the tunnel log |
 | `jonggrang peer offers [--all]` | task offers from peers to this project (`task_add {board: "@peer"}` there), with the gate each would run here under `sh -c`; `--all` adds accepted, refused and finished ones. See [Peers: delegation](peers.md#delegation) |
 | `jonggrang peer accept <peer/id> [--yes]` | accept a task offer (a bare id when one peer offered it): shows the gate and asks, `--yes` skips that; it becomes a normal local task and its status and result go back to the peer. The user or the lead only |
@@ -34,6 +35,7 @@
 | Command | What |
 |---|---|
 | `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel`, `revert`. See [Cancel a task](#cancel-a-task) and [Undo a done task](#undo-a-done-task) |
+| `jonggrang task get id@peer` | a task delegated to a [peer](peers.md#delegation)'s board (the proxy): its status here and there, the id there, the gate, the result; as MCP `task_get` |
 | `jonggrang task import FILE` | add the tasks of a plan YAML file. Ids already on the board are skipped. `--dry-run` lists them |
 | `jonggrang task import --github [QUERY]` | add a task for each GitHub issue that matches QUERY (default `is:open label:jonggrang`) and has none yet. `--dry-run`, `--limit N`. See [GitHub issues](github.md) |
 | `jonggrang task import --gitlab [QUERY]` / `--issues [QUERY]` | the same for GitLab issues (default `label:jonggrang`), or for the forge detected from the remote. See [Forges](forges.md) |
@@ -70,8 +72,8 @@
 - A refusal (unknown agent, project out of scope, mode, too large,
   rate limited, peer removed) is final: it comes back as a link message
   from `jonggrang` naming the reason, and a `peer.refused` event.
-- `link list` (`link_list`) ends with one row per peer: its name,
-  queued and delivered counts. The peer's agents are listed only when it
+- `link list` (`link_list`) ends with one row per peer: its name, status,
+  address (`<agent>@peer`), queued, delivered and refused counts. The peer's agents are listed only when it
   shares them (not shared by default).
 - Bodies pass the secret redactor on both sides and are capped at 64 KiB.
 

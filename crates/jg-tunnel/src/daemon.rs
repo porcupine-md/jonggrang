@@ -183,8 +183,9 @@ struct Offer {
     deadline: Instant,
     fails: u32,
     used: bool,
-    /// A peer invite: the mode and projects the peer gets.
-    peer: Option<(PeerMode, Vec<String>)>,
+    /// A peer invite: the mode and projects the peer gets, and the name
+    /// we ask to be known by there (`None`: ours).
+    peer: Option<(PeerMode, Vec<String>, Option<String>)>,
     tx: mpsc::Sender<Approval>,
 }
 
@@ -583,7 +584,7 @@ impl Daemon {
         mode: Mode,
         expires: Option<u64>,
         ttl: Duration,
-        peer: Option<(PeerMode, Vec<String>)>,
+        peer: Option<(PeerMode, Vec<String>, Option<String>)>,
     ) -> PairOffer {
         let (tx, requests) = mpsc::channel(1);
         let id = self.inner.next_offer.fetch_add(1, Ordering::SeqCst);
@@ -711,7 +712,7 @@ type Claim = (
     u64,
     Mode,
     Option<u64>,
-    Option<(PeerMode, Vec<String>)>,
+    Option<(PeerMode, Vec<String>, Option<String>)>,
     mpsc::Sender<Approval>,
 );
 

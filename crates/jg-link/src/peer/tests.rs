@@ -40,6 +40,7 @@ fn peer(id: &str, name: &str, projects: &[&str]) -> Peer {
         added: 0,
         expires: None,
         revoked_by_peer: false,
+        received_projects: None,
     }
 }
 
@@ -118,6 +119,7 @@ impl Server {
             wake: self.io.wake(),
             close,
             log: None,
+            on_grant: None,
         }
     }
 }

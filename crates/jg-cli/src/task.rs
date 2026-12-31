@@ -187,6 +187,15 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             Ok(0)
         }
         TaskCmd::Get { id } => {
+            if jg_core::peertask::split_proxy(&id).is_some() {
+                let (v, st) = peer_task(l, &id)?;
+                if json {
+                    print_json(&v);
+                } else {
+                    print_peer_task(&v, st);
+                }
+                return Ok(0);
+            }
             let t = l.get_task(&id)?;
             let (ready, held) = crate::board::claimable(&l.ready_tasks()?, &l.leases()?);
             let lease = held.get(&t.id).map(String::as_str);
@@ -850,6 +859,53 @@ pub fn register(
         );
     }
     Ok(0)
+}
+
+/// `task get id@peer`: the proxy of a task delegated to a peer's board, as
+/// MCP `task_get` shows it.
+pub fn peer_task(l: &jg_core::SqliteLedger, id: &str) -> anyhow::Result<(Value, TaskStatus)> {
+    let Some(pt) = l.peer_task_get(id)? else {
+        bail!("there is no peer task {id} (`jonggrang status --peers` lists them)");
+    };
+    let t = pt.as_task();
+    let opt = |s: &str| {
+        if s.is_empty() {
+            Value::Null
+        } else {
+            json!(s)
+        }
+    };
+    let v = json!({
+        "id": t.id,
+        "peer": pt.peer_name,
+        "title": t.title,
+        "status": t.status.as_str(),
+        "remote_status": pt.status,
+        "remote_id": opt(&pt.local_id),
+        "reason": opt(&pt.reason),
+        "accept": t.accept,
+        "result": pt.result,
+        "summary": pt.summary(),
+    });
+    Ok((v, t.status))
+}
+
+fn print_peer_task(v: &Value, st: TaskStatus) {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    println!(
+        "{}  {}  {}",
+        bold(&s("id")),
+        status_color(st, &s("status")),
+        s("title")
+    );
+    println!("    {} {}", dim("peer"), s("peer"));
+    println!("    {} {}", dim("there"), s("remote_status"));
+    for k in ["remote_id", "reason", "accept"] {
+        if let Some(x) = v[k].as_str() {
+            println!("    {} {x}", dim(&k.replace('_', " ")));
+        }
+    }
+    println!("    {}", s("summary"));
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ fn pair(lite: bool, via_uri: bool) {
     let inv = Invite::open(
         &a.dir,
         &InviteOpts {
+            known_as: None,
             mode: PeerMode::Control,
             projects: vec!["api".into()],
             expires: None,
@@ -168,6 +169,7 @@ fn peer_add_declined_tells_the_inviting_side() {
     let inv = Invite::open(
         &a.dir,
         &InviteOpts {
+            known_as: None,
             mode: PeerMode::ReadOnly,
             projects: vec![],
             expires: None,
@@ -197,6 +199,7 @@ fn peer_commands_need_the_daemon() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = TunnelDir::new(tmp.path().join("tunnel"));
     let opts = InviteOpts {
+        known_as: None,
         mode: PeerMode::ReadOnly,
         projects: vec![],
         expires: None,
@@ -270,4 +273,49 @@ fn peer_cli_parses() {
         "scope needs --project"
     );
     assert!(T::try_parse_from(["t", "log", "-n", "3"]).is_ok());
+    assert!(T::try_parse_from(["t", "rename", "a", "b"]).is_ok());
+    assert!(T::try_parse_from(["t", "rename", "a"]).is_err());
+    assert!(T::try_parse_from(["t", "invite", "--as", "me"]).is_ok());
+}
+
+/// `peer invite --as` / `peer add --as` pick the names each side gets;
+/// `peer rename` renames here only and refuses a taken name.
+#[test]
+fn peer_as_names_and_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let a = host(&rt, tmp.path(), "ay", false);
+    let b = host(&rt, tmp.path(), "bee", false);
+    let inv = Invite::open(
+        &a.dir,
+        &InviteOpts {
+            known_as: Some("ay-laptop".into()),
+            mode: PeerMode::ReadOnly,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let offer = inv.offer.clone();
+    assert_eq!(offer["name"], "ay-laptop");
+    let waiter = std::thread::spawn(move || inv.wait(|_| (true, "ok".into())).unwrap());
+    // No --name: B calls A what A asked for.
+    let mut o = add_opts(offer["ticket"].as_str(), None, None, None).unwrap();
+    assert_eq!(o.name_here, "");
+    o.name_there = "bee-desk".into();
+    o.code = offer["code"].as_str().unwrap().into();
+    let peer = add_with(&b.dir, &o, |_| Ok((PeerMode::ReadOnly, vec![]))).unwrap();
+    assert_eq!(peer["name"], "ay-laptop");
+    let got = waiter.join().unwrap();
+    assert_eq!(got["paired"], true, "{got}");
+    assert_eq!(got["peer"]["name"], "bee-desk");
+
+    let v = rename(&b.dir, "ay-laptop", "ay2").unwrap();
+    assert_eq!(
+        (v["was"].as_str(), v["name"].as_str()),
+        (Some("ay-laptop"), Some("ay2"))
+    );
+    assert_eq!(rows(&b.dir).unwrap()[0]["name"], "ay2");
+    assert!(rename(&b.dir, "ay2", "Bad Name!").is_err());
+    assert!(rename(&b.dir, "nobody", "x").is_err());
+    assert!(log(&b.dir, 50).unwrap().iter().any(|e| e.event == "rename"));
 }

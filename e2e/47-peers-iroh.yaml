@@ -9,15 +9,16 @@
 # - B and C: every command under `env $B` / `env $C`, which point the XDG
 #   dirs and JG_ROOT at $E2E_SANDBOX/b and /c (projects `brepo`, `crepo`).
 # Each daemon serves the projects of its own recent projects list
-# (`projects add`). Peers name each other by hostname unless `peer add
-# --name` says otherwise, so A's names for B and C are read from
-# `peer list --json`.
+# (`projects add`). A peer is named by what it asks for (`--as`, else its
+# hostname) unless `peer add --name` says otherwise: B asks to be `bee`;
+# A's name for C is read from `peer list --json`.
 #
 # Checks: invite/add with modes per direction (A gives B control, B gives A
 # read-only), both `peer list`s; `x` on A messages `y@<B>`, B's y gets
 # `From "x@a"` and replies; B stopped, a message queued on A, B restarted:
 # delivered exactly once; `link list` shows peer rows; a declined pairing
-# says "declined"; a tunnel device's key cannot open the peer stream and a
+# says "declined"; B's `peer mode`/`peer scope` reach A live; `peer add --as`
+# and `peer rename` pick names; a tunnel device's key cannot open the peer stream and a
 # peer's key cannot exec/attach as a device; C revokes A while A is offline
 # and A, when back, marks C `revoked by peer` and drops its queue; B
 # revokes A while online and A stops; ~/.config/jonggrang/tunnel untouched.
@@ -80,16 +81,16 @@ steps:
   - run: cat "$E2E_SANDBOX/invB.log"
     expect: '"code":"([A-Z0-9-]+)"'
     save: CODE
-  - name: B adds A, gives it read-only on brepo
-    run: env $B jonggrang peer add "$TICKET" --code "$CODE" --name a --grant read-only --project brepo --json
+  - name: B adds A, gives it read-only on brepo, asks to be called bee there
+    run: env $B jonggrang peer add "$TICKET" --code "$CODE" --name a --as bee --grant read-only --project brepo --json
     expect: '"name":"a"'
     timeout: 40
   - name: A's invite reports the pairing
     wait: cat "$E2E_SANDBOX/invB.log"
     expect: '"paired":true'
-  - name: A's row for B - granted control, received read-only
+  - name: A's row for B - named as B asked (--as), granted control, received read-only
     run: jonggrang peer list --json
-    expect: '"name":"([a-z0-9_-]+)"'
+    expect: '"name":"(bee)"'
     save: BN
   - run: jonggrang peer list --json
     expect: '(?s)"granted":"control".*"received":"read-only"|"received":"read-only".*"granted":"control"'
@@ -120,6 +121,48 @@ steps:
     run: echo 'link_list {}' | python3 "$E2E_DIR/operator_mcp_client.py" -- jonggrang mcp
     as: x
     expect: '(?s)"address":\s*"<agent>@${BN}",\s*"agents":\s*"not shared",\s*"delivered":\s*1'
+  - name: so does the CLI link list
+    run: jonggrang link list
+    as: x
+    expect: '${BN}\s+peer\s+paired\s+<agent>@${BN}\s+queued 0 delivered 1'
+  - run: jonggrang link list --json
+    as: x
+    expect: '"address":\s*"<agent>@${BN}"'
+
+  # ---- mode and scope changes reach the other side live -------------------------
+  - name: B raises A to control on brepo and repo
+    run: env $B jonggrang peer mode a control && env $B jonggrang peer scope a --project brepo --project repo
+    expect: 'now control'
+  - name: A learns both without re-pairing
+    wait: jonggrang peer list --json
+    expect: '"name":"${BN}"[^}]*"received":"control","received_projects":\["brepo","repo"\]'
+    timeout: 60
+  - run: jonggrang peer list
+    expect: '${BN}\s.*control\s+control.*there: brepo,repo'
+  - name: A's tunnel log records the change
+    run: jonggrang tunnel log
+    expect: 'mode_changed'
+  - name: and back to read-only on brepo
+    run: env $B jonggrang peer mode a read-only && env $B jonggrang peer scope a --project brepo
+    expect: 'now read-only'
+  - wait: jonggrang peer list --json
+    expect: '"name":"${BN}"[^}]*"received":"read-only","received_projects":\["brepo"\]'
+    timeout: 60
+
+  # ---- peer rename (local only) -----------------------------------------------
+  - run: jonggrang peer rename "$BN" bee2
+    expect: 'renamed peer ${BN} to bee2'
+  - run: jonggrang peer list --json
+    expect: '"name":"bee2"'
+  - run: jonggrang peer rename bee2 "Not Valid"
+    exit: nonzero
+  - name: renaming is for the human, not agents
+    run: jonggrang peer rename bee2 bee3
+    as: x
+    exit: nonzero
+    expect: 'peer rename'
+  - run: jonggrang peer rename bee2 "$BN"
+    expect: 'renamed peer bee2 to ${BN}'
 
   # ---- B offline: store and forward, exactly once -------------------------------
   - run: env $B jonggrang tunnel down

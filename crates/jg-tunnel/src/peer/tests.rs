@@ -16,6 +16,7 @@ fn row(id: &str, name: &str, granted: PeerMode) -> Peer {
         added: now(),
         expires: None,
         revoked_by_peer: false,
+        received_projects: None,
     }
 }
 
@@ -65,6 +66,10 @@ struct Side {
     v: u32,
     /// Hello features (`None`: this build's).
     features: Option<Vec<String>>,
+    /// Sends no grant in its hello (an older peer).
+    old_hello: bool,
+    /// Grants the other side told this one about ([`LinkCtx::on_grant`]).
+    grants: Arc<Mutex<Vec<Grant>>>,
 }
 
 impl Side {
@@ -77,11 +82,16 @@ impl Side {
             state: PeerState::new(),
             v: PEER_VERSION,
             features: None,
+            old_hello: false,
+            grants: Arc::default(),
         }
     }
 
     fn ctx(&self, close: watch::Receiver<Option<(u32, String)>>) -> LinkCtx {
         let mut local = Hello::local(&self.id, "me");
+        if !self.old_hello {
+            local = local.with_grant(Grant::of(&self.other));
+        }
         local.v = self.v;
         if let Some(f) = &self.features {
             local.features = f.clone();
@@ -95,6 +105,10 @@ impl Side {
             wake: self.outbox.wake.clone(),
             close,
             log: None,
+            on_grant: Some({
+                let g = self.grants.clone();
+                Arc::new(move |_: &Peer, x: &Grant| g.lock().unwrap().push(x.clone()))
+            }),
         }
     }
 }
@@ -904,4 +918,99 @@ fn big_boards_drop_finished_tasks_first() {
     assert_eq!(b["boards"][0]["tasks"].as_array().unwrap().len(), 1);
     let small = fit_board(serde_json::json!({"tasks": [task(1, "done")]})).unwrap();
     assert!(small.get("trimmed").is_none());
+}
+
+#[tokio::test]
+async fn the_hello_carries_the_grant() {
+    let (mut a, b) = pair();
+    a.other.granted = PeerMode::Control;
+    a.other.projects = vec!["api".into(), "../etc".into()];
+    let (ca, ea, _cb, _eb) = link(&a, &b);
+    until("b hears a's grant", || !b.grants.lock().unwrap().is_empty()).await;
+    assert_eq!(
+        b.grants.lock().unwrap()[0],
+        Grant {
+            mode: PeerMode::Control,
+            projects: vec!["api".into()],
+        },
+        "bad project names are dropped"
+    );
+    until("a hears b's grant", || !a.grants.lock().unwrap().is_empty()).await;
+    assert_eq!(a.grants.lock().unwrap()[0].mode, PeerMode::ReadOnly);
+    ca.send(Some((CLOSE_MODE_CHANGED, "x".into()))).unwrap();
+    ea.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_older_hello_without_a_grant_still_links() {
+    let (mut a, b) = pair();
+    a.old_hello = true;
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    a.outbox.push("host-b", msg("x", "api", "hi")).unwrap();
+    a.outbox.wake.notify_waiters();
+    until("delivered", || b.inbox.got.lock().unwrap().len() == 1).await;
+    assert!(b.grants.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_mode_envelope_updates_the_grant_not_the_inbox() {
+    let (a, b) = pair();
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    until("hellos", || !b.grants.lock().unwrap().is_empty()).await;
+    // Out of b's scope for a (project ""), read-only: still accepted.
+    let g = Grant {
+        mode: PeerMode::Control,
+        projects: vec!["web".into()],
+    };
+    a.outbox.push("host-b", g.envelope()).unwrap();
+    a.outbox.wake.notify_waiters();
+    until("the mode envelope", || b.grants.lock().unwrap().len() == 2).await;
+    assert_eq!(b.grants.lock().unwrap()[1], g);
+    assert!(b.inbox.got.lock().unwrap().is_empty());
+    until("acked", || {
+        statuses(&a.outbox) == vec!["delivered".to_string()]
+    })
+    .await;
+}
+
+#[test]
+fn grant_matches_received() {
+    let mut p = row("x", "x", PeerMode::ReadOnly);
+    let g = Grant {
+        mode: PeerMode::ReadOnly,
+        projects: vec!["api".into()],
+    };
+    assert!(!g.matches_received(&p), "unknown scope is not a match");
+    p.received_projects = Some(vec!["api".into()]);
+    assert!(g.matches_received(&p));
+    p.received = PeerMode::Control;
+    assert!(!g.matches_received(&p));
+    let e = g.envelope();
+    assert_eq!(e.kind, MODE_ENVELOPE);
+    assert_eq!(serde_json::from_str::<Grant>(&e.body).unwrap(), g);
+}
+
+#[test]
+fn unique_names_and_rename() {
+    let mut s = PeerStore::default();
+    s.upsert(row("aaaaaa111", "lab", PeerMode::ReadOnly))
+        .unwrap();
+    s.upsert(row("bbbbbb222", "ci", PeerMode::ReadOnly))
+        .unwrap();
+    assert_eq!(s.unique_name("lab", "aaaaaa111"), "lab", "its own name");
+    assert_eq!(s.unique_name("lab", "cccccc333"), "lab-cccccc");
+    s.upsert(row("cccccc333", "lab-cccccc", PeerMode::ReadOnly))
+        .unwrap();
+    assert_eq!(s.unique_name("lab", "cccccc999"), "lab-cccccc2");
+
+    let (p, old) = s.rename("lab", "Lab2").unwrap();
+    assert_eq!((p.name.as_str(), old.as_str()), ("lab2", "lab"));
+    assert_eq!(s.find("lab2").unwrap().id, "aaaaaa111");
+    assert!(s.find("lab").is_err());
+    let e = s.rename("lab2", "ci").unwrap_err().to_string();
+    assert!(e.contains("already called"), "{e}");
+    assert!(s.rename("lab2", "a/b").is_err());
+    assert!(s.rename("nope", "x").is_err());
+    // Renaming to its own name is fine.
+    s.rename("ci", "ci").unwrap();
 }

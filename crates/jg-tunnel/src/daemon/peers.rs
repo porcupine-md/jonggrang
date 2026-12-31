@@ -37,8 +37,8 @@ use super::{
 use crate::mode::Mode;
 use crate::peer::{
     accept_iroh, check_peer_alpn, clean_peer_name, open_peer_stream, peers_path, run_link,
-    write_header, AckStatus, Backoff, Envelope, Hello, Inbox, LinkCtx, LinkEnd, Links, MemOutbox,
-    Outbox, Peer, PeerMode, PeerState, PeerStore, RevokedByPeer, PEER_ALPN,
+    write_header, AckStatus, Backoff, Envelope, Grant, Hello, Inbox, LinkCtx, LinkEnd, Links,
+    MemOutbox, Outbox, Peer, PeerMode, PeerState, PeerStore, RevokedByPeer, PEER_ALPN,
 };
 use crate::store::{now, Event};
 use crate::{wire, StreamKind, Ticket, Tunnel};
@@ -141,6 +141,15 @@ fn peer_name_from(text: &str, fallback: &str) -> String {
     clean_peer_name(&n).unwrap_or_else(|_| fallback.to_string())
 }
 
+/// Projects as `a,b`, or `no projects`.
+fn scope_text(ps: &[String]) -> String {
+    if ps.is_empty() {
+        "no projects".into()
+    } else {
+        ps.join(",")
+    }
+}
+
 // ---- the daemon's peer state ----------------------------------------------------------
 
 /// A dial in progress or waiting for its backoff.
@@ -196,6 +205,9 @@ pub struct PeerPairReply {
     /// What B may do on A.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<PeerMode>,
+    /// The projects on A that B may name (`None`: an older A).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<String>>,
     /// Unix seconds the pairing ends (`None`: never).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
@@ -229,6 +241,9 @@ pub struct PeerGrant {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted: Option<PeerMode>,
+    /// The projects on B that A may name (`None`: an older B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iroh: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -300,6 +315,16 @@ fn clean_addrs(v: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Project names a peer sent: valid ones only, at most 256.
+fn clean_projects(v: Vec<String>) -> Vec<String> {
+    Grant {
+        mode: PeerMode::ReadOnly,
+        projects: v,
+    }
+    .cleaned()
+    .projects
+}
+
 /// A ticket whose id is `id`, else `None`.
 fn ticket_for(t: Option<String>, id: &str) -> Option<String> {
     let t = t?;
@@ -345,15 +370,10 @@ pub(crate) async fn host_pair<R, W>(
         }
     };
     let (offer, _, expires, peer_offer, tx) = claim;
-    let (granted, projects) = peer_offer.unwrap_or_default();
+    let (granted, projects, known_as) = peer_offer.unwrap_or_default();
     let name = {
-        let n = peer_name_from(&req.name, "peer");
         let store = d.inner.peers.store.lock().unwrap().0.clone();
-        if store.peers.iter().any(|p| p.name == n && p.id != id) {
-            peer_name_from(&format!("{n}-{}", &id[..6.min(id.len())]), "peer")
-        } else {
-            n
-        }
+        store.unique_name(&peer_name_from(&req.name, "peer"), &id)
     };
     let (otx, orx) = oneshot::channel();
     let asked = tx
@@ -388,9 +408,10 @@ pub(crate) async fn host_pair<R, W>(
         ok: true,
         peer: true,
         mode: Some(granted),
+        projects: Some(projects.clone()),
         expires: expires_at,
         host: d.id().to_string(),
-        name: d.inner.cfg.peer_name.clone(),
+        name: known_as.unwrap_or_else(|| d.inner.cfg.peer_name.clone()),
         iroh: Some(d.ticket().encode()),
         lite: d.lite_dial_addrs().iter().map(|a| a.to_string()).collect(),
         error: None,
@@ -422,6 +443,7 @@ pub(crate) async fn host_pair<R, W>(
         added: now(),
         expires: expires_at,
         revoked_by_peer: false,
+        received_projects: grant.projects.map(clean_projects),
     };
     let saved = PeerStore::update(&peers_path(&d.inner.cfg.dir), |s| s.upsert(peer));
     let reply = match saved {
@@ -469,7 +491,10 @@ where
     F: FnOnce(Offered) -> Fut,
     Fut: Future<Output = std::result::Result<Decision, String>>,
 {
-    let name_here = clean_peer_name(&join.name_here)?;
+    let mut name_here = match join.name_here.trim() {
+        "" => String::new(),
+        n => clean_peer_name(n)?,
+    };
     let mut r = BufReader::new(r);
     wire::write_json(
         &mut w,
@@ -498,6 +523,12 @@ where
     let mode = reply
         .mode
         .ok_or_else(|| anyhow!("the other server sent no mode"))?;
+    if name_here.is_empty() {
+        // No name given here: the one it asked for, made unique.
+        let fallback = format!("peer-{}", &host[..6.min(host.len())]);
+        name_here =
+            PeerStore::load(peers)?.unique_name(&peer_name_from(&reply.name, &fallback), host);
+    }
     let offered = Offered {
         host: host.to_string(),
         name: reply.name.clone(),
@@ -523,6 +554,7 @@ where
         &PeerGrant {
             ok: true,
             granted: Some(decision.granted),
+            projects: Some(decision.projects.clone()),
             iroh: join.iroh.clone(),
             lite: join.lite.clone(),
             error: None,
@@ -552,6 +584,7 @@ where
         added: now(),
         expires: reply.expires,
         revoked_by_peer: false,
+        received_projects: reply.projects.map(clean_projects),
     };
     PeerStore::update(peers, |s| s.upsert(peer.clone()))?;
     Ok(peer)
@@ -626,7 +659,26 @@ impl Daemon {
         expires: Option<u64>,
         ttl: Duration,
     ) -> super::PairOffer {
-        self.open_offer(mode_of(granted), expires, ttl, Some((granted, projects)))
+        self.offer_peer_pair_as(granted, projects, expires, ttl, None)
+    }
+
+    /// [`Daemon::offer_peer_pair`], asking the other side to call us
+    /// `known_as` (`peer invite --as`; `None`: our peer name). It may
+    /// pick another name.
+    pub fn offer_peer_pair_as(
+        &self,
+        granted: PeerMode,
+        projects: Vec<String>,
+        expires: Option<u64>,
+        ttl: Duration,
+        known_as: Option<String>,
+    ) -> super::PairOffer {
+        self.open_offer(
+            mode_of(granted),
+            expires,
+            ttl,
+            Some((granted, projects, known_as)),
+        )
     }
 
     /// Pairs with the peer at `addr` over iroh, as this daemon (its host
@@ -697,9 +749,83 @@ impl Daemon {
     pub fn reload_peers(&self) -> Result<()> {
         let path = self.peers_file();
         let store = PeerStore::load(&path)?;
-        *self.inner.peers.store.lock().unwrap() = (store, mtime(&path));
+        let old = std::mem::replace(
+            &mut *self.inner.peers.store.lock().unwrap(),
+            (store.clone(), mtime(&path)),
+        )
+        .0;
         self.enforce_peers();
+        self.announce_grants(&old, &store);
         Ok(())
+    }
+
+    /// Queues a `mode` envelope for each peer whose granted mode or scope
+    /// changed between `old` and `new`, so it learns at once (and a dial
+    /// starts when it is offline). Its next hello says the same.
+    fn announce_grants(&self, old: &PeerStore, new: &PeerStore) {
+        for p in &new.peers {
+            let Some(was) = old.get(&p.id) else { continue };
+            if Grant::of(was) == Grant::of(p) || !p.active(now()) {
+                continue;
+            }
+            match self.peer_send(&p.id, Grant::of(p).envelope()) {
+                Ok(e) => self.log(
+                    Event::new("mode_out")
+                        .device(&p.id)
+                        .name(&p.name)
+                        .kind("peer")
+                        .reason(format!(
+                            "{} seq {}: told it may {} on {}",
+                            e.id,
+                            e.seq,
+                            p.granted,
+                            scope_text(&p.projects)
+                        )),
+                ),
+                Err(e) => self.log(
+                    Event::new("refuse")
+                        .device(&p.id)
+                        .name(&p.name)
+                        .kind("peer")
+                        .reason(format!("could not queue the mode change: {e:#}")),
+                ),
+            }
+        }
+    }
+
+    /// The peer `p` told us what it lets us do there (`g`): saves it as
+    /// `received` / `received_projects` and logs `mode_changed` when it
+    /// differs from what `peers.json` says.
+    pub(crate) fn peer_granted(&self, id: &str, g: &Grant) {
+        let changed = PeerStore::update(&self.peers_file(), |s| {
+            Ok(match s.get_mut(id) {
+                Some(p) if !g.matches_received(p) => {
+                    let was = (p.received, p.received_projects.clone());
+                    p.received = g.mode;
+                    p.received_projects = Some(g.projects.clone());
+                    Some((p.name.clone(), was))
+                }
+                _ => None,
+            })
+        });
+        if let Ok(Some((name, (mode, projects)))) = changed {
+            let _ = self.reload_peers();
+            let was = match projects {
+                Some(ps) => format!("{mode} on {}", scope_text(&ps)),
+                None => mode.to_string(),
+            };
+            self.log(
+                Event::new("mode_changed")
+                    .device(id)
+                    .name(name)
+                    .kind("peer")
+                    .reason(format!(
+                        "it now lets us {} on {} (was {was})",
+                        g.mode,
+                        scope_text(&g.projects)
+                    )),
+            );
+        }
     }
 
     pub(crate) fn enforce_peers(&self) {
@@ -1033,7 +1159,7 @@ impl Daemon {
             .clone();
         let io = &self.inner.cfg.peer_io;
         let ctx = LinkCtx {
-            local: Hello::local(&local, &self.inner.cfg.peer_name),
+            local: Hello::local(&local, &self.inner.cfg.peer_name).with_grant(Grant::of(&peer)),
             peer: peer.clone(),
             outbox: io.outbox.clone(),
             inbox: io.inbox.clone(),
@@ -1041,6 +1167,10 @@ impl Daemon {
             wake: io.wake.clone(),
             close: reg.close,
             log: Some(self.inner.cfg.dir.log()),
+            on_grant: Some({
+                let d = self.clone();
+                Arc::new(move |p: &Peer, g: &Grant| d.peer_granted(&p.id, g))
+            }),
         };
         let end = run_link(r, w, ctx).await;
         hub.links.unregister(&peer.id, reg.token);

@@ -4,14 +4,15 @@
 //! - `{"op":"peer_board","peer":ID,"project":P|"","wait":secs}` →
 //!   `{"board":{…}}` (cut to the scope the peer gives us) or
 //!   `{"unavailable":why}` (offline, older peer, out of scope, no answer).
-//! - `{"op":"peer_invite","mode":M,"projects":[P…],"expires":secs|null,"ttl":secs,"lite":bool}`
+//! - `{"op":"peer_invite","mode":M,"projects":[P…],"expires":secs|null,"ttl":secs,"lite":bool,"as":N|null}`
 //!   → `{"code","ticket","ttl","host_id","name"[,"lite":[ADDR…]]}`, then for
 //!   the request that gives the code `{"request":{"device","name","mode",
 //!   "expires","projects","peer":true}}`, answered with
 //!   `{"approve":bool,"reason":R}`; then `{"paired":Peer}` once the other
 //!   side granted and both rows are saved, or `{"closed":why}`.
 //! - `{"op":"peer_add","ticket":T | "lite":[ADDR…],"host":ID,"code":C,
-//!   "name_here":N,"name_there":N,"transport":"iroh"|"lite"|null}` →
+//!   "name_here":N|"","name_there":N,"transport":"iroh"|"lite"|null}` (an
+//!   empty `name_here`: the name the other server asks for) →
 //!   `{"offered":{"host","name","mode","expires"}}` (what the other server
 //!   lets us do), answered with `{"granted":M,"projects":[P…]}` or
 //!   `{"deny":why}`; then `{"paired":Peer}` or `{"error":…}`.
@@ -115,6 +116,13 @@ pub(super) async fn invite<R: AsyncBufRead + Unpin>(
         Err(e) => return send(w, &json!({ "error": e })).await,
     };
     let expires = req["expires"].as_u64();
+    let known_as = match req["as"].as_str() {
+        Some(n) => match crate::peer::clean_peer_name(n) {
+            Ok(n) => Some(n),
+            Err(e) => return send(w, &json!({"error": e.to_string()})).await,
+        },
+        None => None,
+    };
     let lite = req["lite"].as_bool() == Some(true);
     let lite_addrs = d.lite_dial_addrs();
     if lite && lite_addrs.is_empty() {
@@ -125,13 +133,16 @@ pub(super) async fn invite<R: AsyncBufRead + Unpin>(
         .await;
     }
     let ttl = Duration::from_secs(req["ttl"].as_u64().unwrap_or(600));
-    let mut offer = d.offer_peer_pair(mode, projects, expires, ttl);
+    let name = known_as
+        .clone()
+        .unwrap_or_else(|| d.inner.cfg.peer_name.clone());
+    let mut offer = d.offer_peer_pair_as(mode, projects, expires, ttl, known_as);
     let mut first = json!({
         "code": offer.code,
         "ticket": offer.ticket.encode(),
         "ttl": ttl.as_secs(),
         "host_id": d.id().to_string(),
-        "name": d.inner.cfg.peer_name,
+        "name": name,
     });
     if lite {
         first["lite"] = json!(lite_addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>());

@@ -64,9 +64,24 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   either side is reported as `declined`, not as no answer.
 - **`peer list`** with the mode granted and received, scope, transport,
   online (`yes/iroh`, `yes/lite`), queued count and state (`active`,
-  `expired`, `revoked by peer`); `peer mode`, `peer scope`, `peer remove`,
-  `peer log`. `invite`, `add`, `remove`, `mode` and `scope` refuse to run
+  `expired`, `revoked by peer`) and the scope the peer gives us (`/ there:`);
+  `peer mode`, `peer scope`, `peer rename`, `peer remove`, `peer log`.
+  `invite`, `add`, `rename`, `remove`, `mode` and `scope` refuse to run
   for an agent.
+- **Mode and scope changes reach the other side.** The hello carries the
+  mode and scope each side grants the other, and `peer mode` / `peer scope`
+  send a `mode` envelope at once (queued until the link is up). The other
+  side updates `received` and the projects it may name in its `peers.json`
+  live, `peer list` shows them, and `tunnel.log` gets a `mode_changed`
+  line. So after you raise a peer to `control`, its lead may delegate to
+  you without pairing again; after you lower it, its own `task_add` is
+  refused there before anything is sent. A peer from before this change
+  (no grant in its hello) still links; it just keeps the mode from pairing.
+- **Names.** `peer invite --as NAME` / `peer add --as NAME` pick the name
+  you ask to be known by on the other side (default: the server's name,
+  the hostname); the other side may still override it with `--name`, and
+  a taken name gets `<name>-<id prefix>`. `peer rename <peer> <new>`
+  renames a peer here only (`name@peer` changes; duplicates refused).
 - **Messages**: `link_send {to: "name@peer"}` (and `jonggrang link send
   name@peer …`), `*@peer` and `name@peer/project`. The body is redacted and
   capped at 64 KiB, queued in the project's `peer_outbox` (event
@@ -75,13 +90,14 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   A refusal comes back to the sender as a message from `jonggrang`. On the
   receiving side it lands in the link bus as `From "name@peer"`. Messages
   queued while the peer is down are delivered once when it is back.
-- **`link_list`** (MCP) has one row per peer: its address
+- **`link_list`** (MCP) and `jonggrang link list` have one row per peer: its address
   (`<agent>@peer`), status, and queued, delivered and refused counts. The
   peer's agents are not shared (`agents: not shared`).
 - **Delegated tasks**: `task_add {board: "@peer"}` (lead), the offer
   waiting for `peer accept` / `peer refuse` (or `peer_tasks: auto`), proxy
-  tasks `id@peer`, `task_wait` and `task_get` across servers with the
-  commit, files, gate and learnings, `peer.task_*` events.
+  tasks `id@peer`, `task_wait` and `task_get` (and `jonggrang task get
+  id@peer`) across servers with the commit, files, gate and learnings,
+  `peer.task_*` events.
 - **`jonggrang status --peers`**: each peer's board in the scope it gives
   us, proxy tasks, offline peers with last seen and queued.
 - **Key separation and revoke**: a tunnel device's key cannot open the peer
@@ -91,20 +107,6 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
 
 Still open:
 
-- **A mode or scope change is not sent to the other side.** `peer mode`
-  and `peer scope` take effect here at once (the peer's links are closed
-  and its envelopes are checked against the new grant), but the other
-  side's `peers.json` keeps the `received` mode from pairing time. So
-  after you raise a peer from `read-only` to `control`, its lead's
-  `task_add {board: "@you"}` is still refused there ("needs mode control")
-  until you pair again; after you lower it, its offers are sent and then
-  refused here. Planned: carry the mode in the hello and a `mode` envelope.
-- **Names.** The other side calls you by your hostname (cleaned); there is
-  no flag to pick that name and no `peer rename` yet. Two peers with one
-  hostname get `<host>-<id prefix>` for the second.
-- **CLI views.** `jonggrang link list` shows no peer rows (the MCP
-  `link_list` does), and `jonggrang task get id@peer` does not find proxy
-  tasks (use the MCP `task_get`).
 - **A revoke reaches a peer only over a link.** When you `peer remove` a
   peer while no link is up, it learns it on its next dial (it dials only
   when it has something queued for you). Until then its `peer list` still
@@ -268,15 +270,18 @@ user decides what A may do on B.*
   must be raised to `control` to delegate tasks (phase 2).
 - Approval is a human yes on each side, at the terminal or in candi,
   through the existing confirm broker. Agents cannot run `peer invite`,
-  `peer add`, `peer remove` or `peer mode` (`$JG_AGENT` is refused, as for
-  `tunnel pair`).
+  `peer add`, `peer rename`, `peer remove` or `peer mode` (`$JG_AGENT` is
+  refused, as for `tunnel pair`).
 - The code is one-time, lives 10 minutes, and has the same rate limits as
   tunnel pairing.
 
 `peer list` shows each peer: name, id prefix, the mode **you** granted it,
-the mode it granted you, scope, transport, online or not, and queued
-messages. `peer mode <peer> <mode>` and `peer scope <peer> --project P`
-change what it may do here. `peer remove <peer>` revokes it here and closes
+the mode it granted you, scope (here, and `/ there:` the projects it
+gives you), transport, online or not, and queued messages.
+`peer mode <peer> <mode>` and `peer scope <peer> --project P` change what
+it may do here; the peer is told at once (a `mode` envelope) and its
+`peer list` shows the new mode and scope it received. `peer rename <peer>
+<new>` changes only the name you use here. `peer remove <peer>` revokes it here and closes
 its links at once; the other side sees `revoked` and stops retrying. If
 the other side was offline at the time, its next dial is refused with the
 `revoked` close code (`peers.json` remembers removed keys, until the key is
@@ -442,30 +447,32 @@ All of these exist (`jonggrang peer --help`).
 
 | Command or tool | Phase | What |
 |---|---|---|
-| `jonggrang peer invite [--mode M] [--project P]… [--expires D] [--lite] [--no-qr]` | 1 | print a ticket, a one-time code, a `jonggrang://pair` URI and a QR code for another server |
-| `jonggrang peer add <ticket\|uri> [--code C] [--name N]` | 1 | pair with the server of the ticket; both sides approve |
-| `jonggrang peer add --lite ADDR[:PORT] --host ID [--code C] [--name N]` | 1 | the same over lite to a LAN or VPN address |
+| `jonggrang peer invite [--mode M] [--project P]… [--expires D] [--lite] [--no-qr] [--as NAME]` | 1 | print a ticket, a one-time code, a `jonggrang://pair` URI and a QR code for another server |
+| `jonggrang peer add <ticket\|uri> [--code C] [--name N] [--as NAME]` | 1 | pair with the server of the ticket; both sides approve |
+| `jonggrang peer add --lite ADDR[:PORT] --host ID [--code C] [--name N] [--as NAME]` | 1 | the same over lite to a LAN or VPN address |
 | `jonggrang peer list` | 1 | peers, modes both ways, scope, transport, online, queued messages |
 | `jonggrang peer remove <peer>` | 1 | revoke a peer here and close its links |
-| `jonggrang peer mode <peer> <read-only\|control>` | 1 | change what the peer may do here |
-| `jonggrang peer scope <peer> --project P…` | 1 | change which projects the peer sees |
+| `jonggrang peer rename <peer> <new>` | 1 | rename a peer here only (duplicates refused) |
+| `jonggrang peer mode <peer> <read-only\|control>` | 1 | change what the peer may do here (the peer is told) |
+| `jonggrang peer scope <peer> --project P…` | 1 | change which projects the peer sees (the peer is told) |
 | `jonggrang peer log [-n N]` | 1 | peer events (pair, connect, message in/out, refuse, revoke); also in `tunnel log` |
 | `link_send {to: "name@peer"}` | 1 | message an agent on a peer (store and forward) |
-| `link_list` | 1 | also lists peers, with queued, delivered and refused counts (their agents: not shared yet) |
+| `link_list`, `jonggrang link list` | 1 | also lists peers, with queued, delivered and refused counts (their agents: not shared yet) |
 | `task_add {board: "@peer"}` (lead) | 2 | delegate a task to a peer's board |
 | `jonggrang peer offers [--all]` | 2 | task offers from peers, with the gate each would run here |
 | `jonggrang peer accept <peer/id> [--yes]` | 2 | accept an offer: it becomes a local task (user or lead only) |
 | `jonggrang peer refuse <peer/id> [--reason T]` | 2 | refuse an offer; the peer's proxy ends with the reason |
 | `task_wait {on: "id@peer"}` | 2 | wait for a peer's task |
-| `task_get {id: "id@peer"}` | 2 | a peer task's status and result |
+| `task_get {id: "id@peer"}`, `jonggrang task get id@peer` | 2 | a peer task's status and result |
 | `jonggrang status --peers [--watch] [--json]` | 2 | the combined board: the local board plus each peer's board in scope, proxy tasks, offline peers with last seen and queued |
 
-Every command takes `--json`. `invite`, `add`, `remove`, `mode` and `scope`
-refuse to run for an agent.
+Every command takes `--json`. `invite`, `add`, `rename`, `remove`, `mode`
+and `scope` refuse to run for an agent.
 
 New file, in the tunnel dir (`0600`, a credential store agents cannot
 read): `peers.json`, one row per peer: host id, local name, addresses
-(iroh and lite), mode granted, mode received, projects, added, expiry.
+(iroh and lite), mode granted, mode received, projects, projects
+received (kept up to date by the peer's `mode` envelopes), added, expiry.
 The outbox lives in each project's ledger.
 
 ## Wire protocol sketch

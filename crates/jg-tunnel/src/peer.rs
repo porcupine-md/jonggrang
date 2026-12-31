@@ -137,6 +137,10 @@ pub struct Peer {
     /// It removed us: no more dialing (`peer list`: revoked by peer).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub revoked_by_peer: bool,
+    /// The projects there it lets us see and name, as it last told us (a
+    /// hello or a `mode` envelope); `None`: not told yet (an older peer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_projects: Option<Vec<String>>,
 }
 
 impl Peer {
@@ -263,6 +267,41 @@ impl PeerStore {
         self.removed.retain(|x| x.id != p.id);
         self.peers.push(p);
         Ok(())
+    }
+
+    /// `name` if no other peer than `id` has it, else `name-<id prefix>`
+    /// (then a number) so two peers never share a name.
+    pub fn unique_name(&self, name: &str, id: &str) -> String {
+        let taken = |n: &str| self.peers.iter().any(|p| p.name == n && p.id != id);
+        if !taken(name) {
+            return name.to_string();
+        }
+        let base: String = format!("{name}-{}", &id[..6.min(id.len())]);
+        let base: String = base.chars().take(32).collect();
+        if !taken(&base) {
+            return base;
+        }
+        (2..)
+            .map(|i| {
+                let s = i.to_string();
+                format!("{}{s}", &base[..base.len().min(32 - s.len())])
+            })
+            .find(|n| !taken(n))
+            .expect("some number is free")
+    }
+
+    /// Renames the peer `query` (name, id or id prefix) here to `new`
+    /// (local only: the peer is not told). Refuses a name another peer
+    /// has. The renamed row and its old name.
+    pub fn rename(&mut self, query: &str, new: &str) -> Result<(Peer, String)> {
+        let new = clean_peer_name(new)?;
+        let id = self.find(query)?.id.clone();
+        if self.peers.iter().any(|p| p.name == new && p.id != id) {
+            bail!("another peer is already called {new:?}");
+        }
+        let p = self.get_mut(&id).expect("found above");
+        let old = std::mem::replace(&mut p.name, new);
+        Ok((p.clone(), old))
     }
 
     /// Removes the peer `id` and remembers it as removed (see
@@ -396,6 +435,61 @@ pub struct Hello {
     pub version: String,
     #[serde(default)]
     pub features: Vec<String>,
+    /// What the sender gives the receiver there now (its `granted` and
+    /// scope for us); `None` from an older peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+}
+
+/// What one side lets the other do: its mode and the projects it may name
+/// there. Carried in the [`Hello`] and in a `mode` envelope (body: this as
+/// JSON) when it changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub mode: PeerMode,
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
+
+/// The envelope type that tells the other side its new [`Grant`].
+pub const MODE_ENVELOPE: &str = "mode";
+/// Most projects a [`Grant`] may name.
+const MAX_GRANT_PROJECTS: usize = 256;
+
+impl Grant {
+    /// The grant `peer` has here (what we give it).
+    pub fn of(peer: &Peer) -> Grant {
+        Grant {
+            mode: peer.granted,
+            projects: peer.projects.clone(),
+        }
+    }
+
+    /// A grant as the peer sent it, with bad project names dropped.
+    pub fn cleaned(mut self) -> Grant {
+        self.projects.retain(|p| valid_project(p));
+        self.projects.truncate(MAX_GRANT_PROJECTS);
+        self
+    }
+
+    /// Whether `peer`'s row already says this is what we received.
+    pub fn matches_received(&self, peer: &Peer) -> bool {
+        peer.received == self.mode && peer.received_projects.as_ref() == Some(&self.projects)
+    }
+
+    /// The `mode` envelope that announces this grant.
+    pub fn envelope(&self) -> Envelope {
+        Envelope {
+            id: String::new(),
+            seq: 0,
+            kind: MODE_ENVELOPE.into(),
+            from: "jonggrang".into(),
+            to: String::new(),
+            project: String::new(),
+            at: 0,
+            body: serde_json::to_string(self).expect("serializes"),
+        }
+    }
 }
 
 impl Hello {
@@ -407,7 +501,14 @@ impl Hello {
             name: name.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             features: FEATURES.iter().map(|f| f.to_string()).collect(),
+            grant: None,
         }
+    }
+
+    /// This hello, also telling the other side what it may do here.
+    pub fn with_grant(mut self, grant: Grant) -> Hello {
+        self.grant = Some(grant);
+        self
     }
 }
 
@@ -867,6 +968,8 @@ pub struct PeerState {
     boards: Mutex<Boards>,
     /// Woken when a board read was queued for the live link.
     board_wake: Notify,
+    /// The newest grant a `mode` envelope brought, not applied yet.
+    grant: Mutex<Option<Grant>>,
 }
 
 /// Board reads to and from one peer.
@@ -961,8 +1064,24 @@ impl PeerState {
         }
     }
 
+    /// The grant the last `mode` envelope brought, once.
+    fn take_grant(&self) -> Option<Grant> {
+        self.grant.lock().unwrap().take()
+    }
+
     /// Checks size, rate, mode and scope, then delivers. The status to ack.
     fn process(&self, peer: &Peer, inbox: &dyn Inbox, env: &Envelope, now_i: Instant) -> AckStatus {
+        if env.kind == MODE_ENVELOPE {
+            // Not a message: what the peer now lets us do there. Any mode,
+            // any scope; applied by the link ([`LinkCtx::on_grant`]).
+            return match serde_json::from_str::<Grant>(&env.body) {
+                Ok(g) if env.body.len() <= MAX_BODY => {
+                    *self.grant.lock().unwrap() = Some(g.cleaned());
+                    AckStatus::Delivered
+                }
+                _ => AckStatus::TooLarge,
+            };
+        }
         let hour = Duration::from_secs(3600);
         let status = {
             let mut st = self.recv.lock().unwrap();
@@ -1139,7 +1258,13 @@ pub struct LinkCtx {
     pub close: watch::Receiver<Option<(u32, String)>>,
     /// `tunnel.log` (ids and sizes only, never bodies); `None`: no log.
     pub log: Option<PathBuf>,
+    /// Called with what the peer now lets us do there (its hello's grant,
+    /// a `mode` envelope): the daemon updates `received` in `peers.json`.
+    pub on_grant: Option<GrantHook>,
 }
+
+/// See [`LinkCtx::on_grant`].
+pub type GrantHook = Arc<dyn Fn(&Peer, &Grant) + Send + Sync>;
 
 impl LinkCtx {
     fn log(&self, event: &str, why: String) {
@@ -1236,6 +1361,9 @@ where
             features.join(",")
         ),
     );
+    if let (Some(g), Some(hook)) = (remote.grant.clone(), &ctx.on_grant) {
+        hook(&ctx.peer, &g.cleaned());
+    }
 
     let (tx, mut rx) = mpsc::channel::<Result<Option<Vec<u8>>>>(16);
     let reader = tokio::spawn(async move {
@@ -1345,6 +1473,9 @@ where
                     Ok(Line::Envelope(env)) => {
                         ctx.log("msg_in", format!("{} seq {} {} bytes", env.id, env.seq, env.body.len()));
                         let acks = ctx.state.receive(&ctx.peer, ctx.inbox.as_ref(), env);
+                        if let (Some(g), Some(hook)) = (ctx.state.take_grant(), &ctx.on_grant) {
+                            hook(&ctx.peer, &g);
+                        }
                         let mut out = Vec::new();
                         for (a, _) in acks {
                             if a.status != AckStatus::Delivered {
