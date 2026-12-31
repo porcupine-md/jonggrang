@@ -12,6 +12,7 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "experimental",
     "keys",
     "onboarding",
+    "open",
     "remote",
     "server",
     "session",
@@ -386,6 +387,14 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut diagnostics,
         &mut invalid_sections,
         |section| config.clipboard = section,
+    );
+    load_live_section(
+        table,
+        "open",
+        "open config",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section| config.open = section,
     );
 
     diagnostics.extend(config.theme.diagnostics());

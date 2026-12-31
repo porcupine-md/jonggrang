@@ -371,8 +371,21 @@ impl App {
             _ => None,
         };
         let terminal_cwd_reported = matches!(ev, AppEvent::TerminalCwdReported { .. });
+        let exited_pane = match &ev {
+            AppEvent::PaneDied { pane_id, .. } => Some(*pane_id),
+            _ => None,
+        };
+        let program_records_pane = detection_pane.or(exited_pane);
+        let program_records_revision =
+            program_records_pane.and_then(|pane_id| self.program_records_revision(pane_id));
         let previous_toast = self.state.toast.clone();
         let mut pane_updates = self.state.handle_app_event(ev);
+        if let Some(pane_id) = program_records_pane {
+            if self.program_records_revision(pane_id) != program_records_revision {
+                self.emit_pane_program_status_changed(pane_id);
+                self.render_dirty.request_generic();
+            }
+        }
         if checkpointed_pane_exit {
             self.finish_checkpointed_pane_exit();
         }
@@ -1122,6 +1135,9 @@ impl App {
             Method::PaneLayout(params) => return self.handle_pane_layout(request.id, params),
             Method::PaneProcessInfo(params) => {
                 return self.handle_pane_process_info(request.id, params);
+            }
+            Method::PaneProgramStatus(params) => {
+                return self.handle_pane_program_status(request.id, params);
             }
             Method::LayoutExport(params) => return self.handle_layout_export(request.id, params),
             Method::LayoutApply(params) => return self.handle_layout_apply(request.id, params),

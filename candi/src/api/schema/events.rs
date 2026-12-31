@@ -217,6 +217,7 @@ pub enum EventKind {
     PaneExited,
     PaneAgentDetected,
     PaneAgentStatusChanged,
+    PaneProgramStatusChanged,
     LayoutUpdated,
 }
 
@@ -248,6 +249,7 @@ impl EventKind {
             EventKind::PaneExited => "pane.exited",
             EventKind::PaneAgentDetected => "pane.agent_detected",
             EventKind::PaneAgentStatusChanged => "pane.agent_status_changed",
+            EventKind::PaneProgramStatusChanged => "pane.program_status_changed",
             EventKind::LayoutUpdated => "layout.updated",
         }
     }
@@ -280,6 +282,7 @@ pub const KNOWN_EVENT_KINDS: &[EventKind] = &[
     EventKind::PaneExited,
     EventKind::PaneAgentDetected,
     EventKind::PaneAgentStatusChanged,
+    EventKind::PaneProgramStatusChanged,
     EventKind::LayoutUpdated,
 ];
 
@@ -549,6 +552,11 @@ pub enum EventData {
         display_agent: Option<String>,
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         state_labels: HashMap<String, String>,
+    },
+    PaneProgramStatusChanged {
+        pane_id: String,
+        workspace_id: String,
+        records: Vec<super::panes::ProgramStatusRecordInfo>,
     },
     LayoutUpdated {
         layout: super::panes::PaneLayoutSnapshot,

@@ -133,6 +133,38 @@ fn toast_event_text(kind: ToastKind) -> &'static str {
     }
 }
 
+/// A toast title from the pane's OSC 7501 headline record when a program
+/// status (not an agent hook) decides the pane: names the app, says "failed"
+/// for error, and appends the record's message.
+fn program_status_toast_title(
+    terminal: &crate::terminal::TerminalState,
+    agent_label: &str,
+    kind: ToastKind,
+) -> Option<String> {
+    use crate::terminal::program_status::ProgramState;
+    if !terminal.program_status_active() || terminal.hook_authority.is_some() {
+        return None;
+    }
+    let headline = terminal.program_records.headline()?;
+    let label = match terminal.program_records.app_name() {
+        Some(app) if agent_label == "agent" => app,
+        _ => agent_label,
+    };
+    let event = match (kind, headline.record.state) {
+        (ToastKind::Finished, ProgramState::Error) => "failed",
+        _ => toast_event_text(kind),
+    };
+    let text = headline
+        .record
+        .message
+        .as_deref()
+        .or(headline.record.title.as_deref());
+    Some(match text {
+        Some(text) => format!("{label} {event}: {text}"),
+        None => format!("{label} {event}"),
+    })
+}
+
 fn sound_for_toast_kind(
     kind: ToastKind,
     suppress_active_tab_notifications: bool,
@@ -467,6 +499,32 @@ impl AppState {
             if !pane.seen {
                 pane.seen = true;
                 changed = true;
+            }
+        }
+        self.sync_program_records_seen();
+        changed
+    }
+
+    /// OSC 7501 done/error records count as seen once their pane is visible
+    /// (active tab of the active workspace, host terminal not unfocused).
+    /// True when any record changed.
+    pub(crate) fn sync_program_records_seen(&mut self) -> bool {
+        if self.outer_terminal_focus == Some(false) {
+            return false;
+        }
+        let Some(tab) = self
+            .active
+            .and_then(|ws_idx| self.workspaces.get(ws_idx))
+            .and_then(|ws| ws.tabs.get(ws.active_tab))
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for pane in tab.panes.values() {
+            if let Some(terminal) = self.terminals.get_mut(&pane.attached_terminal_id) {
+                if !terminal.program_records.is_empty() {
+                    changed |= terminal.mark_program_records_seen();
+                }
             }
         }
         changed
@@ -1470,13 +1528,17 @@ impl AppState {
                 .collect(),
             AppEvent::ProgramStatusChanged {
                 pane_id,
-                status,
+                update,
                 observed_at,
             } => self
                 .update_terminal_state_with_completion_policy(
                     pane_id,
-                    status.is_none(),
-                    |terminal| terminal.set_program_status_at(status, observed_at),
+                    matches!(
+                        update,
+                        crate::terminal::program_status::ProgramStatusUpdate::Clear { ref id }
+                            if id.is_empty()
+                    ),
+                    |terminal| terminal.apply_program_status_update_at(&update, observed_at),
                 )
                 .map(|mut update| {
                     if update.agent_released && update.previous_state == AgentState::Idle {
@@ -1958,6 +2020,7 @@ impl AppState {
             active_tab_suppresses_notifications(is_active_tab, self.outer_terminal_focus);
         let sound = sound_for_toast_kind(kind, suppress_active_tab_notifications)
             .filter(|_| self.sound.allows(known_agent));
+        let program_title = program_status_toast_title(terminal_state, &agent_label, kind);
         let build_toast = || {
             let workspace_label =
                 self.workspaces[ws_idx].display_name_from_terminals(&self.terminals);
@@ -1965,11 +2028,13 @@ impl AppState {
                 notification_context(&self.workspaces[ws_idx], &workspace_label, ws_idx, pane_id);
             ToastNotification {
                 kind,
-                title: format!(
-                    "{} {}",
-                    toast_agent_label(&agent_label),
-                    toast_event_text(kind)
-                ),
+                title: program_title.clone().unwrap_or_else(|| {
+                    format!(
+                        "{} {}",
+                        toast_agent_label(&agent_label),
+                        toast_event_text(kind)
+                    )
+                }),
                 context,
                 position: None,
                 target: Some(ToastTarget {

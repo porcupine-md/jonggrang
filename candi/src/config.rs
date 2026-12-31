@@ -10,6 +10,9 @@ mod theme;
 mod window_title;
 mod write;
 
+// Read by the `[open]` (OSC open-request) policy code.
+#[allow(unused_imports)]
+pub use self::model::OpenConfig;
 pub use self::{
     io::{
         config_diagnostic_summary, config_dir, config_path, load_live_config,

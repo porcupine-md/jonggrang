@@ -487,11 +487,11 @@ async fn wait_for_detection_reset(
             _ = detect_reset.notified() => return true,
             _ = terminal.program_status_ready.notified() => {}
         }
-        for (observed_at, status) in terminal.take_program_status_reports() {
+        for (observed_at, update) in terminal.take_program_status_reports() {
             if state_events
                 .send(AppEvent::ProgramStatusChanged {
                     pane_id,
-                    status,
+                    update,
                     observed_at,
                 })
                 .await

@@ -330,6 +330,7 @@ pub struct Config {
     pub experimental: ExperimentalConfig,
     pub remote: RemoteConfig,
     pub clipboard: ClipboardConfig,
+    pub open: OpenConfig,
 }
 
 #[derive(Debug)]
@@ -1214,6 +1215,25 @@ pub struct ClipboardConfig {
 }
 
 impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            local: ClipboardPolicy::Allow,
+            remote: ClipboardPolicy::Ask,
+        }
+    }
+}
+
+/// Policy for programs asking candi to open a URL or file (`[open]`).
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default)]
+pub struct OpenConfig {
+    /// Policy for local sessions. Default: "allow".
+    pub local: ClipboardPolicy,
+    /// Policy for remote sessions (`--remote`, SSH machines). Default: "ask".
+    pub remote: ClipboardPolicy,
+}
+
+impl Default for OpenConfig {
     fn default() -> Self {
         Self {
             local: ClipboardPolicy::Allow,

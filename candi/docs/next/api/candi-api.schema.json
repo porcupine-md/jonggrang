@@ -710,6 +710,33 @@
             },
             {
               "properties": {
+                "pane_id": {
+                  "type": "string"
+                },
+                "records": {
+                  "items": {
+                    "$ref": "#/schemas/event/$defs/ProgramStatusRecordInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_program_status_changed",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id",
+                "workspace_id",
+                "records"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "layout": {
                   "$ref": "#/schemas/event/$defs/PaneLayoutSnapshot"
                 },
@@ -753,6 +780,7 @@
             "pane_exited",
             "pane_agent_detected",
             "pane_agent_status_changed",
+            "pane_program_status_changed",
             "layout_updated"
           ],
           "type": "string"
@@ -1025,6 +1053,71 @@
             "offset_from_bottom",
             "max_offset_from_bottom",
             "viewport_rows"
+          ],
+          "type": "object"
+        },
+        "ProgramStatusRecordInfo": {
+          "description": "One OSC 7501 program status record.",
+          "properties": {
+            "app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Hierarchical id; `\"\"` is the root record.",
+              "type": "string"
+            },
+            "kind": {
+              "description": "For blocked: permission, question or auth.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "progress": {
+              "description": "For working: 0..=100.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "seen": {
+              "description": "False for a done/error record nobody has looked at yet.",
+              "type": "boolean"
+            },
+            "state": {
+              "description": "idle, working, blocked, done or error.",
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "updated_at_ms": {
+              "description": "Unix milliseconds of the last report for this id.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "seen",
+            "updated_at_ms"
           ],
           "type": "object"
         },
@@ -2863,6 +2956,19 @@
         "PaneProcessInfoParams": {
           "properties": {
             "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "PaneProgramStatusParams": {
+          "description": "`pane.program_status`: OSC 7501 records of one pane, or of every pane.",
+          "properties": {
+            "pane_id": {
+              "description": "One pane; omitted: every pane in the session that has records.",
               "type": [
                 "string",
                 "null"
@@ -5566,6 +5672,22 @@
         {
           "properties": {
             "method": {
+              "const": "pane.program_status",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneProgramStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "layout.export",
               "type": "string"
             },
@@ -7569,6 +7691,33 @@
             },
             {
               "properties": {
+                "pane_id": {
+                  "type": "string"
+                },
+                "records": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/ProgramStatusRecordInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_program_status_changed",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id",
+                "workspace_id",
+                "records"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "layout": {
                   "$ref": "#/schemas/success_response/$defs/PaneLayoutSnapshot"
                 },
@@ -7627,6 +7776,7 @@
             "pane_exited",
             "pane_agent_detected",
             "pane_agent_status_changed",
+            "pane_program_status_changed",
             "layout_updated"
           ],
           "type": "string"
@@ -8536,6 +8686,33 @@
           ],
           "type": "object"
         },
+        "PaneProgramStatus": {
+          "description": "The OSC 7501 records of one pane.",
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "records": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/ProgramStatusRecordInfo"
+              },
+              "type": "array"
+            },
+            "tab_id": {
+              "type": "string"
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "workspace_id",
+            "tab_id",
+            "records"
+          ],
+          "type": "object"
+        },
         "PaneReadResult": {
           "properties": {
             "format": {
@@ -9343,6 +9520,71 @@
             }
           ]
         },
+        "ProgramStatusRecordInfo": {
+          "description": "One OSC 7501 program status record.",
+          "properties": {
+            "app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Hierarchical id; `\"\"` is the root record.",
+              "type": "string"
+            },
+            "kind": {
+              "description": "For blocked: permission, question or auth.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "progress": {
+              "description": "For working: 0..=100.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "seen": {
+              "description": "False for a done/error record nobody has looked at yet.",
+              "type": "boolean"
+            },
+            "state": {
+              "description": "idle, working, blocked, done or error.",
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "updated_at_ms": {
+              "description": "Unix milliseconds of the last report for this id.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "seen",
+            "updated_at_ms"
+          ],
+          "type": "object"
+        },
         "ReadFormat": {
           "enum": [
             "text",
@@ -9861,6 +10103,25 @@
               "required": [
                 "type",
                 "process_info"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "panes": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneProgramStatus"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "pane_program_status",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "panes"
               ],
               "type": "object"
             },

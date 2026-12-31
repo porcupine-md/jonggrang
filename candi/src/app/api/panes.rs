@@ -571,6 +571,81 @@ impl App {
         )
     }
 
+    pub(super) fn handle_pane_program_status(
+        &mut self,
+        id: String,
+        params: crate::api::schema::PaneProgramStatusParams,
+    ) -> String {
+        if let Some(target) = params.pane_id.as_deref() {
+            let Some((ws_idx, pane_id)) = self.resolve_optional_pane(Some(target)) else {
+                return encode_error(id, "pane_not_found", "pane not found");
+            };
+            let Some(pane) = self.pane_program_status(ws_idx, pane_id) else {
+                return encode_error(id, "pane_not_found", "pane not found");
+            };
+            return encode_success(id, ResponseResult::PaneProgramStatus { panes: vec![pane] });
+        }
+        let mut panes = Vec::new();
+        for (ws_idx, ws) in self.state.workspaces.iter().enumerate() {
+            for tab in &ws.tabs {
+                for (pane_id, pane) in &tab.panes {
+                    let has_records = self
+                        .state
+                        .terminals
+                        .get(&pane.attached_terminal_id)
+                        .is_some_and(|terminal| !terminal.program_records.is_empty());
+                    if has_records {
+                        panes.extend(self.pane_program_status(ws_idx, *pane_id));
+                    }
+                }
+            }
+        }
+        encode_success(id, ResponseResult::PaneProgramStatus { panes })
+    }
+
+    pub(crate) fn pane_program_status(
+        &self,
+        ws_idx: usize,
+        pane_id: PaneId,
+    ) -> Option<crate::api::schema::PaneProgramStatus> {
+        let ws = self.state.workspaces.get(ws_idx)?;
+        let pane = ws.pane_state(pane_id)?;
+        let terminal = self.state.terminals.get(&pane.attached_terminal_id)?;
+        let tab_idx = ws.find_tab_index_for_pane(pane_id)?;
+        Some(crate::api::schema::PaneProgramStatus {
+            pane_id: self.public_pane_id(ws_idx, pane_id)?,
+            workspace_id: self.public_workspace_id(ws_idx),
+            tab_id: self.public_tab_id(ws_idx, tab_idx)?,
+            records: program_status_record_infos(&terminal.program_records),
+        })
+    }
+
+    pub(crate) fn program_records_revision(&self, pane_id: PaneId) -> Option<u64> {
+        let (_, pane) = self.find_pane(pane_id)?;
+        self.state
+            .terminals
+            .get(&pane.attached_terminal_id)
+            .map(|terminal| terminal.program_records_revision)
+    }
+
+    /// Emits `pane.program_status_changed` for a pane whose records changed.
+    pub(crate) fn emit_pane_program_status_changed(&mut self, pane_id: PaneId) {
+        let Some((ws_idx, _)) = self.find_pane(pane_id) else {
+            return;
+        };
+        let Some(status) = self.pane_program_status(ws_idx, pane_id) else {
+            return;
+        };
+        self.emit_event(EventEnvelope {
+            event: EventKind::PaneProgramStatusChanged,
+            data: EventData::PaneProgramStatusChanged {
+                pane_id: status.pane_id,
+                workspace_id: status.workspace_id,
+                records: status.records,
+            },
+        });
+    }
+
     pub(super) fn handle_pane_neighbor(
         &mut self,
         id: String,
@@ -4687,4 +4762,23 @@ mod tests {
             assert_eq!(metadata_error_code(&response), "invalid_metadata_ttl");
         }
     }
+}
+
+pub(crate) fn program_status_record_infos(
+    records: &crate::terminal::program_status::ProgramStatusRecords,
+) -> Vec<crate::api::schema::ProgramStatusRecordInfo> {
+    records
+        .iter()
+        .map(|stored| crate::api::schema::ProgramStatusRecordInfo {
+            id: stored.record.id.clone(),
+            state: stored.record.state.as_str().to_string(),
+            kind: stored.record.kind.map(|kind| kind.as_str().to_string()),
+            app: stored.record.app.clone(),
+            progress: stored.record.progress,
+            message: stored.record.message.clone(),
+            title: stored.record.title.clone(),
+            seen: stored.seen,
+            updated_at_ms: stored.updated_at_ms,
+        })
+        .collect()
 }

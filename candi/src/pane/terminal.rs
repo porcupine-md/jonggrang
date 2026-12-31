@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::detect::ProgramStatus;
 use crate::layout::PaneId;
 use crate::protocol::CellData;
+use crate::terminal::program_status::ProgramStatusUpdate;
 
 #[cfg(test)]
 mod migration_tests;
@@ -174,7 +175,7 @@ pub(crate) struct ProcessBytesResult {
     pub clipboard_writes: Vec<Vec<u8>>,
     pub reported_cwd: Option<std::path::PathBuf>,
     pub terminal_responses: Vec<Bytes>,
-    pub program_status_reports: Vec<Option<ProgramStatus>>,
+    pub program_status_reports: Vec<ProgramStatusUpdate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -226,11 +227,15 @@ pub(crate) struct GhosttyPaneCore {
 }
 
 pub(crate) type ProgramStatusReport = (Instant, Option<ProgramStatus>);
+pub(crate) type ProgramStatusUpdateReport = (Instant, ProgramStatusUpdate);
 
 #[derive(Default)]
 struct ProgramStatusInbox {
-    reports: VecDeque<ProgramStatusReport>,
-    latest: Option<ProgramStatusReport>,
+    reports: VecDeque<ProgramStatusUpdateReport>,
+    /// The last update queued, to drop identical repeats.
+    latest: Option<ProgramStatusUpdateReport>,
+    /// The last root status reported, for handoff.
+    latest_root: Option<ProgramStatusReport>,
 }
 
 pub(crate) struct PaneTerminal {
@@ -248,7 +253,7 @@ impl PaneTerminal {
         }
     }
 
-    pub(super) fn queue_program_status_reports(&self, reports: Vec<Option<ProgramStatus>>) {
+    pub(super) fn queue_program_status_reports(&self, reports: Vec<ProgramStatusUpdate>) {
         if reports.is_empty() {
             return;
         }
@@ -257,10 +262,17 @@ impl PaneTerminal {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let was_empty = inbox.reports.is_empty();
-        for status in reports {
-            let report = (Instant::now(), status);
-            let repeated = inbox.latest.is_some_and(|(_, previous)| previous == status);
-            inbox.latest = Some(report);
+        for update in reports {
+            let now = Instant::now();
+            if let Some(root) = update.root_status() {
+                inbox.latest_root = Some((now, root));
+            }
+            let repeated = inbox
+                .latest
+                .as_ref()
+                .is_some_and(|(_, previous)| *previous == update);
+            let report = (now, update);
+            inbox.latest = Some(report.clone());
             if repeated {
                 if let Some(queued) = inbox.reports.back_mut() {
                     *queued = report;
@@ -280,7 +292,7 @@ impl PaneTerminal {
         }
     }
 
-    pub(super) fn take_program_status_reports(&self) -> VecDeque<ProgramStatusReport> {
+    pub(super) fn take_program_status_reports(&self) -> VecDeque<ProgramStatusUpdateReport> {
         let mut inbox = self
             .program_status
             .lock()
@@ -290,7 +302,7 @@ impl PaneTerminal {
 
     #[cfg(unix)]
     pub(super) fn latest_program_status_report(&self) -> Option<ProgramStatusReport> {
-        self.program_status.lock().ok()?.latest
+        self.program_status.lock().ok()?.latest_root
     }
 
     pub(super) fn accept_reported_shell_return(&self, observed_at: Instant) -> bool {
@@ -298,11 +310,16 @@ impl PaneTerminal {
             .program_status
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        if inbox.latest.is_some_and(|(at, _)| at > observed_at) {
+        if inbox
+            .latest
+            .as_ref()
+            .is_some_and(|(at, _)| *at > observed_at)
+        {
             return false;
         }
         // Let the next program report the same state as the one that just exited.
         inbox.latest = None;
+        inbox.latest_root = None;
         true
     }
 
@@ -7329,25 +7346,26 @@ mod tests {
         let (tx, _rx) = mpsc::channel(4);
         let terminal = crate::ghostty::Terminal::new(20, 5, 0).unwrap();
         let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
-        let working = Some(ProgramStatus {
-            state: crate::detect::AgentState::Working,
-            agent: None,
-        });
-        let blocked = Some(ProgramStatus {
-            state: crate::detect::AgentState::Blocked,
-            agent: None,
-        });
-        pane.queue_program_status_reports(vec![working, working, blocked, blocked]);
+        let parse =
+            |p: &[u8]| crate::terminal::program_status::parse_program_status_payload(p).unwrap();
+        let working = parse(b"state=working");
+        let blocked = parse(b"state=blocked");
+        pane.queue_program_status_reports(vec![
+            working.clone(),
+            working.clone(),
+            blocked.clone(),
+            blocked.clone(),
+        ]);
         pane.program_status_ready.notified().await;
         let statuses: Vec<_> = pane
             .take_program_status_reports()
             .into_iter()
             .map(|(_, status)| status)
             .collect();
-        assert_eq!(statuses, vec![working, blocked]);
+        assert_eq!(statuses, vec![working, blocked.clone()]);
 
         let shell_return = Instant::now() - std::time::Duration::from_millis(1);
-        pane.queue_program_status_reports(vec![blocked]);
+        pane.queue_program_status_reports(vec![blocked.clone()]);
         tokio::select! {
             biased;
             _ = pane.program_status_ready.notified() => panic!("duplicate report woke detection"),
@@ -7356,7 +7374,7 @@ mod tests {
         assert!(pane.take_program_status_reports().is_empty());
         assert!(!pane.accept_reported_shell_return(shell_return));
         assert!(pane.accept_reported_shell_return(Instant::now()));
-        pane.queue_program_status_reports(vec![blocked]);
+        pane.queue_program_status_reports(vec![blocked.clone()]);
         pane.program_status_ready.notified().await;
         assert_eq!(
             pane.take_program_status_reports().pop_front().unwrap().1,
@@ -7382,22 +7400,29 @@ mod tests {
               \x1b]7501;state=clear\x1b\\",
             &tx,
         );
+        let roots: Vec<_> = result
+            .program_status_reports
+            .iter()
+            .map(|update| update.root_status())
+            .collect();
+        // The child clear is a record update, `bogus` is rejected.
         assert_eq!(
-            result.program_status_reports,
+            roots,
             [
-                Some(ProgramStatus {
+                Some(Some(ProgramStatus {
                     state: AgentState::Working,
                     agent: Some(Agent::Claude)
-                }),
-                Some(ProgramStatus {
+                })),
+                None,
+                Some(Some(ProgramStatus {
                     state: AgentState::Blocked,
                     agent: Some(Agent::Pi)
-                }),
-                Some(ProgramStatus {
+                })),
+                Some(Some(ProgramStatus {
                     state: AgentState::Idle,
                     agent: Some(Agent::Pi)
-                }),
-                None,
+                })),
+                Some(None),
             ]
         );
         assert!(result.terminal_responses.is_empty());

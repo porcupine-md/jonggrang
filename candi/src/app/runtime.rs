@@ -89,6 +89,7 @@ impl App {
 
     pub(crate) fn record_render_attempt(&mut self, now: Instant, presentation: bool) {
         self.last_render_at = Some(now);
+        self.state.sync_program_records_seen();
         if presentation {
             self.last_presentation_at = Some(now);
         }

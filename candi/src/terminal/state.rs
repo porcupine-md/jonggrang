@@ -144,6 +144,13 @@ pub struct TerminalState {
     program_status: Option<ProgramStatus>,
     program_status_fallback_agent_label: Option<String>,
     program_status_observed_at: Option<Instant>,
+    /// Every OSC 7501 record the pane's programs reported.
+    pub program_records: super::program_status::ProgramStatusRecords,
+    /// False once the reporting program exited or the prompt returned: the
+    /// done/error records left then are shown but hold no agent authority.
+    program_records_live: bool,
+    /// Bumped whenever `program_records` changes.
+    pub program_records_revision: u64,
     pub agent_metadata: HashMap<String, AgentMetadata>,
     pub metadata_tokens: crate::metadata_tokens::MetadataTokens,
     pub persisted_agent_session: Option<crate::agent_resume::PersistedAgentSession>,
@@ -187,6 +194,9 @@ impl TerminalState {
             program_status: None,
             program_status_fallback_agent_label: None,
             program_status_observed_at: None,
+            program_records: Default::default(),
+            program_records_live: false,
+            program_records_revision: 0,
             agent_metadata: HashMap::new(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             persisted_agent_session: None,
@@ -467,7 +477,56 @@ impl TerminalState {
         })
     }
 
+    /// Applies one OSC 7501 update to the pane's records, then lets their
+    /// summary take (or give up) the pane's program status authority.
+    pub(crate) fn apply_program_status_update_at(
+        &mut self,
+        update: &super::program_status::ProgramStatusUpdate,
+        observed_at: Instant,
+    ) -> Option<TerminalStateMutation> {
+        use super::program_status::ProgramStatusUpdate;
+        if self
+            .program_status_observed_at
+            .is_some_and(|last| last > observed_at)
+        {
+            return None;
+        }
+        let records_changed = self.program_records.apply(update);
+        match update {
+            ProgramStatusUpdate::Set(_) => self.program_records_live = true,
+            ProgramStatusUpdate::PromptStart => self.program_records_live = false,
+            ProgramStatusUpdate::Clear { .. } => {}
+        }
+        if records_changed {
+            self.program_records_revision += 1;
+        }
+        let summary = self
+            .program_records_live
+            .then(|| self.program_records.summary())
+            .flatten();
+        if summary.is_none() {
+            self.program_records_live = false;
+        }
+        self.set_program_status_at(summary, observed_at)
+            .or_else(|| records_changed.then(TerminalStateMutation::default))
+    }
+
+    /// The pane was seen: done/error records are acknowledged, and dropped
+    /// when no live program owns them any more. True when records changed.
+    pub(crate) fn mark_program_records_seen(&mut self) -> bool {
+        let changed = self.program_records.mark_seen(!self.program_records_live);
+        if changed {
+            self.program_records_revision += 1;
+        }
+        changed
+    }
+
     fn reset_program_status_at(&mut self, observed_at: Instant) {
+        // The reporting program is gone: working/blocked records end with it.
+        self.program_records_live = false;
+        if self.program_records.clear_transient() {
+            self.program_records_revision += 1;
+        }
         self.program_status = None;
         self.program_status_fallback_agent_label = None;
         self.program_status_observed_at = Some(observed_at);
@@ -2208,7 +2267,26 @@ impl TerminalState {
             })
     }
 
+    /// Agent hook reports beat OSC 7501 when both describe the pane: a hook
+    /// that held the pane when the program began reporting, or a custom
+    /// (non full-lifecycle) hook, keeps deciding the state.
+    fn hook_authority_over_program_status(&self) -> Option<&HookAuthority> {
+        self.program_status?;
+        let authority = self.hook_authority.as_ref()?;
+        let full_lifecycle =
+            crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label);
+        let holds_pane = !full_lifecycle
+            || self.hook_authority_is_effective(authority)
+            || (self.recent_agent_process_exit.is_none()
+                && self.program_status_fallback_agent_label.as_deref()
+                    == Some(authority.agent_label.as_str()));
+        holds_pane.then_some(authority)
+    }
+
     pub fn effective_agent_label(&self) -> Option<&str> {
+        if let Some(authority) = self.hook_authority_over_program_status() {
+            return Some(authority.agent_label.as_str());
+        }
         if let Some(status) = self.program_status {
             return status
                 .agent
@@ -2611,7 +2689,9 @@ impl TerminalState {
         previous_presentation: EffectivePresentation,
         now: Instant,
     ) -> Option<EffectiveStateChange> {
-        let state = if let Some(status) = self.program_status {
+        let state = if let Some(authority) = self.hook_authority_over_program_status() {
+            authority.state
+        } else if let Some(status) = self.program_status {
             status.state
         } else if self.visible_blocker_overrides_hook() {
             AgentState::Blocked
@@ -2700,9 +2780,10 @@ mod tests {
         assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
         assert_eq!(terminal.state, AgentState::Blocked);
 
+        // Agent hooks win over OSC 7501 when both describe the pane.
         terminal.set_hook_authority("test".into(), "pi".into(), AgentState::Idle, None, None);
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
-        assert_eq!(terminal.state, AgentState::Blocked);
+        assert_eq!(terminal.state, AgentState::Idle);
 
         terminal.set_program_status_at(None, now + Duration::from_millis(1));
         assert_eq!(terminal.state, AgentState::Idle);

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use tracing::info;
 
-use crate::detect::{parse_agent_label, AgentState, ProgramStatus};
 use crate::layout::PaneId;
+use crate::terminal::program_status::{parse_program_status_payload, ProgramStatusUpdate};
 
 use super::terminal::GhosttyPaneCore;
 
@@ -503,7 +503,9 @@ pub(super) struct AgentOscStateTracker {
     terminal_title: Option<String>,
     latest_progress: Option<String>,
     status_queries: Vec<ProgramStatusQuery>,
-    status_reports: Vec<Option<ProgramStatus>>,
+    status_reports: Vec<ProgramStatusUpdate>,
+    /// A 7501 report arrived since the last OSC 133 A prompt.
+    status_since_prompt: bool,
 }
 
 #[derive(Debug)]
@@ -514,11 +516,12 @@ pub(super) struct ProgramStatusQuery {
 
 impl AgentOscStateTracker {
     pub(super) fn observe(&mut self, bytes: &[u8]) -> bool {
-        let (collector, latest_title, terminal_title, latest_progress) = (
+        let (collector, latest_title, terminal_title, latest_progress, status_since_prompt) = (
             &mut self.collector,
             &mut self.latest_title,
             &mut self.terminal_title,
             &mut self.latest_progress,
+            &mut self.status_since_prompt,
         );
         let mut terminal_title_changed = false;
         collector.observe(bytes, |body, end_offset, bel| {
@@ -541,7 +544,17 @@ impl AgentOscStateTracker {
                     self.status_queries
                         .push(ProgramStatusQuery { end_offset, bel });
                 }
-                b"7501" => self.status_reports.extend(parse_program_status(payload)),
+                b"7501" => {
+                    if let Some(update) = parse_program_status_payload(payload) {
+                        *status_since_prompt = true;
+                        self.status_reports.push(update);
+                    }
+                }
+                // A new shell prompt ends working/blocked records.
+                b"133" if payload.first() == Some(&b'A') && *status_since_prompt => {
+                    *status_since_prompt = false;
+                    self.status_reports.push(ProgramStatusUpdate::PromptStart);
+                }
                 _ => {}
             }
         });
@@ -552,7 +565,7 @@ impl AgentOscStateTracker {
         std::mem::take(&mut self.status_queries)
     }
 
-    pub(super) fn take_status_reports(&mut self) -> Vec<Option<ProgramStatus>> {
+    pub(super) fn take_status_reports(&mut self) -> Vec<ProgramStatusUpdate> {
         std::mem::take(&mut self.status_reports)
     }
 
@@ -586,40 +599,6 @@ impl AgentOscStateTracker {
         self.latest_title = None;
         self.latest_progress = None;
     }
-}
-
-// `Some(None)` is an explicit root clear. Absent and empty ids both address the root.
-fn parse_program_status(payload: &[u8]) -> Option<Option<ProgramStatus>> {
-    const MAX_PAYLOAD_BYTES: usize = 4096 - b"\x1b]7501;".len() - b"\x1b\\".len();
-    if payload.len() > MAX_PAYLOAD_BYTES || payload.iter().any(|b| b.is_ascii_control()) {
-        return None;
-    }
-    let mut state = None;
-    let mut agent = None;
-    for pair in std::str::from_utf8(payload).ok()?.split(':') {
-        let Some((key, value)) = pair.split_once('=') else {
-            continue;
-        };
-        let (key, value) = (key.trim(), value.trim());
-        if key.len() > 16 {
-            return None;
-        }
-        match key {
-            "id" if !value.is_empty() => return None,
-            "state" => state = Some(value),
-            "app" if value.len() > 32 => return None,
-            "app" => agent = parse_agent_label(value),
-            _ => {}
-        }
-    }
-    let state = match state? {
-        "working" => AgentState::Working,
-        "blocked" => AgentState::Blocked,
-        "idle" | "done" | "error" => AgentState::Idle,
-        "clear" => return Some(None),
-        _ => return None,
-    };
-    Some(Some(ProgramStatus { state, agent }))
 }
 
 /// Splits an OSC body at the first `;`, returning `(command, payload)`.

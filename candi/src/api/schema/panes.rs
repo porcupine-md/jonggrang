@@ -158,6 +158,48 @@ crate::cli::projection::cli_params! {
     }
 }
 
+/// `pane.program_status`: OSC 7501 records of one pane, or of every pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
+pub struct PaneProgramStatusParams {
+    /// One pane; omitted: every pane in the session that has records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+}
+
+/// One OSC 7501 program status record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProgramStatusRecordInfo {
+    /// Hierarchical id; `""` is the root record.
+    pub id: String,
+    /// idle, working, blocked, done or error.
+    pub state: String,
+    /// For blocked: permission, question or auth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// For working: 0..=100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// False for a done/error record nobody has looked at yet.
+    pub seen: bool,
+    /// Unix milliseconds of the last report for this id.
+    pub updated_at_ms: u64,
+}
+
+/// The OSC 7501 records of one pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneProgramStatus {
+    pub pane_id: String,
+    pub workspace_id: String,
+    pub tab_id: String,
+    pub records: Vec<ProgramStatusRecordInfo>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
 pub struct LayoutExportParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
