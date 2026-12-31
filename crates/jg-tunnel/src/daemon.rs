@@ -548,15 +548,18 @@ impl Daemon {
         let mut conns = self.inner.conns.lock().unwrap();
         conns.retain(|_, c| {
             let why = match devices.get(&c.device) {
-                None => Some((CLOSE_REVOKED, "revoked by the host")),
-                Some(d) if d.expired(t) => Some((CLOSE_REVOKED, "pairing expired")),
-                Some(d) if d.mode != c.mode => {
-                    Some((CLOSE_MODE_CHANGED, "mode changed by the host; reconnect"))
-                }
+                None => Some((CLOSE_REVOKED, "revoked by the host".to_string())),
+                Some(d) if d.expired(t) => Some((CLOSE_REVOKED, "pairing expired".to_string())),
+                // `mode=<new mode>` is machine-readable (docs/protocol.md).
+                Some(d) if d.mode != c.mode => Some((
+                    CLOSE_MODE_CHANGED,
+                    format!("mode changed by the host; reconnect; mode={}", d.mode),
+                )),
                 Some(_) => None,
             };
             match why {
                 Some((code, reason)) => {
+                    let reason = reason.as_str();
                     c.closer.close(code, reason);
                     let _ = log_event(
                         &self.inner.cfg.dir.log(),

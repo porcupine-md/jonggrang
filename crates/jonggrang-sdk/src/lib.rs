@@ -38,7 +38,8 @@
 //!   any tool by name, [`Operator::events`] is an async stream.
 //! - [`Terminal`]: write input, read output, resize.
 //! - [`FileStore`]: the device key and paired hosts in private files.
-//! - [`Error`]: typed (not paired, revoked, mode too low, version mismatch, ...).
+//! - [`Error`]: typed (not paired, revoked, mode too low, version mismatch,
+//!   ...), cloneable, with a machine-readable [`Error::code`].
 //!
 //! Async on tokio: call it from inside a tokio runtime.
 //!
@@ -76,7 +77,10 @@ pub use device::{DeviceKey, FileStore, Machine, Mode, Ticket, TICKET_PREFIX};
 pub use error::{close, Error, Result};
 pub use jonggrang_sdk_core::pair_uri::{PairTarget, PairUri, PairUriError, PAIR_URI_VERSION};
 pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
-pub use operator::{EventFilter, EventStream, EventsPage, NewTask, Operator, MCP_VERSIONS};
+pub use operator::{
+    ConfirmPending, EventFilter, EventStream, EventsPage, Grant, NewTask, Operator,
+    CONFIRM_PENDING, MCP_VERSIONS,
+};
 pub use pane::{PaneCursor, PaneEvent, PaneOptions, PaneSnapshot, PaneStream};
 pub use terminal::{TermEvent, TermOptions, TermReader, TermWriter, Terminal};
 

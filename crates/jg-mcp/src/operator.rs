@@ -12,7 +12,9 @@
 //!   log, else in a session-level log ([`OperatorConfig::log_file`]).
 //! - Secrets stay guarded in every mode: arguments naming a protected store
 //!   are refused, and every result is passed through the secret redactor.
-use crate::{error_reply, ok_reply, ToolOut, INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR};
+use crate::{
+    error_reply, ok_reply, pretty, ToolOut, INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR,
+};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::io::{BufRead, Write};
@@ -25,6 +27,7 @@ pub use crate::operator_events::EventsState;
 /// Every operator tool: the project and board tools, then the candi tools.
 pub fn tool_defs_all() -> Vec<ToolSpec> {
     let mut v = crate::operator_tools::defs();
+    v.push(host_info_def());
     v.extend(crate::operator_plan::defs());
     v.extend(crate::operator_candi::defs());
     v.extend(crate::operator_files::defs());
@@ -37,6 +40,179 @@ pub const OPERATOR: &str = "operator";
 pub const CALL_EVENT: &str = "operator.call";
 /// Argument strings longer than this are shortened in the log.
 pub const LOG_TEXT_CHARS: usize = 200;
+
+/// The notification an operator sends when a call starts waiting for the
+/// user's confirm: `{id, request, tool, why, secs}` (docs/operator-mcp.md).
+pub const CONFIRM_PENDING: &str = "notifications/jonggrang/confirm_pending";
+
+/// The `host_info` tool: what the host is (read-only, every mode).
+pub fn host_info_def() -> ToolSpec {
+    ToolSpec {
+        name: "host_info",
+        read_only: true,
+        def: crate::tool(
+            "host_info",
+            "The host this operator runs on: host name, jonggrang version, OS and architecture, \
+             system uptime, and (control and full mode) the names of the tunnel devices paired \
+             with it.",
+            json!({}),
+            &[],
+        ),
+    }
+}
+
+/// Machine-readable codes of tool refusals: the `jonggrang.code` of an
+/// `isError: true` result ([`error_code`]), with what each means.
+pub const ERROR_CODES: &[(&str, &str)] = &[
+    ("unknown_tool", "No such tool (or not listed in this mode)."),
+    (
+        "mode",
+        "The device's mode does not allow this tool (read-only, or candi_call off).",
+    ),
+    (
+        "confirm_denied",
+        "Control mode: the user denied the confirm.",
+    ),
+    (
+        "confirm_timeout",
+        "Control mode: nobody answered the confirm in time.",
+    ),
+    (
+        "confirm_nobody",
+        "Control mode: no candi client is attached to confirm.",
+    ),
+    (
+        "project_not_found",
+        "The project is outside the allowlist or unknown.",
+    ),
+    (
+        "project_ambiguous",
+        "`project` omitted while ambiguous, or two projects share the name.",
+    ),
+    ("no_board", "The project folder has no jonggrang board yet."),
+    (
+        "out_of_scope",
+        "The target (pane, path, session) is outside this operator's scope.",
+    ),
+    (
+        "refused",
+        "An argument names a protected store, or the action is refused for safety.",
+    ),
+    (
+        "bad_argument",
+        "A missing, malformed or out-of-range argument.",
+    ),
+    (
+        "not_found",
+        "The named task, file, agent or other object does not exist.",
+    ),
+    (
+        "rate_limited",
+        "Too many calls or too much at once: retry later.",
+    ),
+    (
+        "failed",
+        "Anything else: the underlying command failed (read the text).",
+    ),
+];
+
+/// The [`ERROR_CODES`] code of a refusal text.
+pub fn error_code(text: &str) -> &'static str {
+    let t = text.to_ascii_lowercase();
+    let has = |p: &str| t.contains(p);
+    if t.starts_with("unknown tool:") {
+        "unknown_tool"
+    } else if has("runs in read-only mode")
+        || has("read-only mode allows")
+        || has("candi_call refused: it needs")
+    {
+        "mode"
+    } else if has("denied by the user") {
+        "confirm_denied"
+    } else if has("timed out after") && has("confirm") {
+        "confirm_timeout"
+    } else if has("nobody attached to confirm") {
+        "confirm_nobody"
+    } else if t.starts_with("no project ") && has("scope") {
+        "project_not_found"
+    } else if has("pass project:") || has("more than one project is named") {
+        "project_ambiguous"
+    } else if has("has no jonggrang board yet") {
+        "no_board"
+    } else if has("in this operator's scope")
+        || has("is outside the project")
+        || has("not one of the allowed sessions")
+        || has("outside the allowlist")
+    {
+        "out_of_scope"
+    } else if t.starts_with("refused") || has(" refuses ") {
+        "refused"
+    } else if has("rate limit") || has("too many") {
+        "rate_limited"
+    } else if has("missing required argument")
+        || has("must be")
+        || has("argument `")
+        || t.starts_with("invalid")
+        || has("needs pane")
+    {
+        "bad_argument"
+    } else if t.starts_with("no ") || has("not found") || has("unknown ") {
+        "not_found"
+    } else {
+        "failed"
+    }
+}
+
+/// System uptime in seconds, where the OS tells (Linux `/proc/uptime`).
+fn uptime_secs() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/uptime").ok()?;
+    let f: f64 = s.split_whitespace().next()?.parse().ok()?;
+    Some(f as u64)
+}
+
+fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// The tunnel's paired-device allowlist, in the dir jg-tunnel's
+/// `TunnelDir::default_dir` picks.
+fn default_devices_file() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".config")))
+        .map(|d| d.join("jonggrang").join("tunnel").join("devices.json"))
+}
+
+/// The names of the paired devices in `file` (names only: never ids or
+/// keys). Missing or unreadable: none.
+fn paired_device_names(file: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    v.get("devices")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| d.get("name").and_then(Value::as_str))
+                .map(|n| n.chars().filter(|c| !c.is_control()).take(100).collect())
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// How much the operator may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,6 +683,19 @@ pub struct Operator<'a> {
     /// and the log.
     pub(crate) current: RefCell<Map<String, Value>>,
     pub(crate) verdict: RefCell<Option<Verdict>>,
+    /// Writes a JSON-RPC notification to the client at once (the confirm
+    /// pending notice); `None`: no notifications.
+    pub notifier: Option<&'a dyn Fn(&Value)>,
+    /// The JSON-RPC id of the call being served (named in notifications).
+    pub(crate) rpc_id: RefCell<Value>,
+    /// This connection's confirm ids: `<tag>-<n>`.
+    conn_tag: String,
+    asks: std::cell::Cell<u64>,
+    /// The current call's confirm: its id and verdict.
+    pub(crate) last_confirm: RefCell<Option<(String, Verdict)>>,
+    /// Where host_info finds the tunnel's paired devices (`devices.json`);
+    /// `None`: the default tunnel dir.
+    pub devices_file: Option<PathBuf>,
 }
 
 impl<'a> Operator<'a> {
@@ -527,7 +716,22 @@ impl<'a> Operator<'a> {
             granted: RefCell::new(Default::default()),
             current: RefCell::new(Map::new()),
             verdict: RefCell::new(None),
+            notifier: None,
+            rpc_id: RefCell::new(Value::Null),
+            conn_tag: crate::operator_confirm::random_hex(4)
+                .map(|h| format!("op{}-{h}", std::process::id()))
+                .unwrap_or_else(|_| format!("op{}", std::process::id())),
+            asks: std::cell::Cell::new(0),
+            last_confirm: RefCell::new(None),
+            devices_file: None,
         }
+    }
+
+    /// Send notifications (`notifications/jonggrang/confirm_pending`)
+    /// through `f`, which must write them to the client at once.
+    pub fn with_notifier(mut self, f: &'a dyn Fn(&Value)) -> Self {
+        self.notifier = Some(f);
+        self
     }
 
     /// Ask the user through `f` (the live broker, or a test's answers).
@@ -590,9 +794,34 @@ impl<'a> Operator<'a> {
                 .ok()
                 .flatten()
                 .filter(|p| !p.trim().is_empty()),
+            id: None,
         };
         let verdict = match self.confirmer {
-            Some(f) if self.cfg.mode == Mode::Control => f(&ask),
+            Some(f) if self.cfg.mode == Mode::Control => {
+                let n = self.asks.get() + 1;
+                self.asks.set(n);
+                let id = format!("{}-{n}", self.conn_tag);
+                if let Some(notify) = self.notifier {
+                    notify(&json!({
+                        "jsonrpc": "2.0",
+                        "method": CONFIRM_PENDING,
+                        "params": {
+                            "id": id,
+                            "request": self.rpc_id.borrow().clone(),
+                            "tool": tool,
+                            "why": why,
+                            "secs": self.cfg.confirm_timeout.as_secs(),
+                        },
+                    }));
+                }
+                let ask = Ask {
+                    id: Some(id.clone()),
+                    ..ask
+                };
+                let v = f(&ask);
+                self.last_confirm.replace(Some((id, v)));
+                v
+            }
             _ => Verdict::Nobody,
         };
         self.verdict.replace(Some(verdict));
@@ -604,6 +833,48 @@ impl<'a> Operator<'a> {
         } else {
             Err(verdict.refusal(tool, self.cfg.confirm_timeout))
         }
+    }
+
+    /// The `jonggrang` block of the `initialize` result: the granted mode
+    /// and scope.
+    pub fn grant(&self) -> Value {
+        let mut g = json!({
+            "mode": self.cfg.mode.as_str(),
+            "session": self.cfg.session,
+            "projects": self.cfg.projects.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "sessions": self.cfg.sessions,
+            "candi_call": candi_call_on(&self.cfg),
+            "confirm_timeout": self.cfg.confirm_timeout.as_secs(),
+        });
+        if let Some(d) = &self.cfg.device {
+            g["device"] = json!(d);
+        }
+        g
+    }
+
+    /// The `host_info` result.
+    pub fn host_info(&self) -> Value {
+        let mut v = json!({
+            "host": host_name(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "uptime_secs": uptime_secs(),
+            "mode": self.cfg.mode.as_str(),
+        });
+        if self.cfg.mode != Mode::ReadOnly {
+            let file = self.devices_file.clone().or_else(default_devices_file);
+            let mut names = file.map(|f| paired_device_names(&f)).unwrap_or_default();
+            // This device is named in `device` (`name (id…)`), not among the others.
+            if let Some(me) = &self.cfg.device {
+                v["device"] = json!(me);
+                if let Some(i) = names.iter().position(|n| me.starts_with(&format!("{n} ("))) {
+                    names.remove(i);
+                }
+            }
+            v["paired_devices"] = json!(names);
+        }
+        v
     }
 
     pub fn instructions(&self) -> String {
@@ -644,7 +915,7 @@ impl<'a> Operator<'a> {
              they answer, and a result saying denied, timed out or nobody attached to confirm \
              means it did not run (don't retry at once; ask the user); full needs no confirm. Tool groups: projects (projects_list, \
              project_open, project_clone, project_new, team_up, team_down), sessions \
-             (session_list, session_move), the board of one project (team_status, task_list, \
+             (session_list, session_move), the host (host_info), the board of one project (team_status, task_list, \
              task_get, task_add, task_cancel), its agents (agent_add, agent_stop, agent_restart, \
              agent_prompt), reviews (review_approve, review_reject), planning (task_retry, \
              task_revert, task_import, memory_search, memory_get, team_get, team_set, layout, \
@@ -675,10 +946,14 @@ impl<'a> Operator<'a> {
     pub fn call(&self, name: &str, args: &Map<String, Value>) -> ToolOut {
         self.touched.replace(None);
         self.verdict.replace(None);
+        self.last_confirm.replace(None);
         self.current.replace(args.clone());
         let out = gate_cfg(&self.cfg, name, args)
             .and_then(|()| secret_guard(args))
-            .and_then(|()| crate::operator_tools::call(self, name, args));
+            .and_then(|()| match name {
+                "host_info" => Ok(pretty(&self.host_info())),
+                _ => crate::operator_tools::call(self, name, args),
+            });
         let out = match out {
             Ok(t) => Ok(jg_hook::security::redact(&t).into_owned()),
             Err(t) => Err(jg_hook::security::redact(&t).into_owned()),
@@ -783,6 +1058,7 @@ impl<'a> Operator<'a> {
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "jonggrang-operator", "version": env!("CARGO_PKG_VERSION")},
                         "instructions": self.instructions(),
+                        "jonggrang": self.grant(),
                     }),
                 )
             }
@@ -801,14 +1077,26 @@ impl<'a> Operator<'a> {
                     .get("arguments")
                     .and_then(Value::as_object)
                     .unwrap_or(&empty);
-                let (text, is_error) = match self.call(name, args) {
+                self.rpc_id.replace(rpc_id.clone());
+                let out = self.call(name, args);
+                self.rpc_id.replace(Value::Null);
+                let mut meta = Map::new();
+                if let Err(t) = &out {
+                    meta.insert("code".into(), json!(error_code(t)));
+                }
+                if let Some((id, v)) = self.last_confirm.borrow().as_ref() {
+                    meta.insert("confirm".into(), json!({"id": id, "outcome": v.as_str()}));
+                }
+                let (text, is_error) = match out {
                     Ok(t) => (t, false),
                     Err(t) => (t, true),
                 };
-                ok_reply(
-                    rpc_id,
-                    json!({"content": [{"type": "text", "text": text}], "isError": is_error}),
-                )
+                let mut r =
+                    json!({"content": [{"type": "text", "text": text}], "isError": is_error});
+                if !meta.is_empty() {
+                    r["jonggrang"] = Value::Object(meta);
+                }
+                ok_reply(rpc_id, r)
             }
             _ => error_reply(
                 rpc_id,
@@ -886,7 +1174,17 @@ pub fn serve_stdio(cfg: OperatorConfig) -> std::io::Result<()> {
         Some(b) => b.ask(a),
         None => Verdict::Nobody,
     };
-    let op = Operator::new(cfg, &run_cli).with_confirmer(&ask);
+    // Notifications go straight to stdout, between replies (the serve loop
+    // is blocked in the call that sends them).
+    let notify = |v: &Value| {
+        let out = std::io::stdout();
+        let mut out = out.lock();
+        let _ = writeln!(out, "{v}");
+        let _ = out.flush();
+    };
+    let op = Operator::new(cfg, &run_cli)
+        .with_confirmer(&ask)
+        .with_notifier(&notify);
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut output = std::io::stdout();

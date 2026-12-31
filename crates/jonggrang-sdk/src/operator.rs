@@ -26,12 +26,68 @@ use jonggrang_sdk_core::rpc::{self, tools, ToolResult};
 
 type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
 
+/// The notification an operator server sends when a call starts waiting
+/// for the host user's confirm (control mode).
+pub const CONFIRM_PENDING: &str = "notifications/jonggrang/confirm_pending";
+
+/// A call waiting for the host user's confirm ([`Operator::confirms`]).
+/// The call itself returns once the user answers: done, or an
+/// [`Error::Tool`] with code `confirm_denied`, `confirm_timeout` or
+/// `confirm_nobody`. `id` is also the id of the host's
+/// `host.confirm_pending` / `host.confirm_resolved` events.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConfirmPending {
+    /// The confirm id.
+    pub id: String,
+    /// The JSON-RPC id of the waiting `tools/call` ([`Operator::call_raw`]
+    /// requests are numbered from 1 per stream).
+    #[serde(default)]
+    pub request: Option<u64>,
+    /// The tool waiting.
+    #[serde(default)]
+    pub tool: String,
+    /// Why it needs a confirm.
+    #[serde(default)]
+    pub why: String,
+    /// How long the host waits for the answer, in seconds.
+    #[serde(default)]
+    pub secs: u64,
+}
+
+/// What the host granted this connection: the `jonggrang` block of the
+/// `initialize` result ([`Operator::grant`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Grant {
+    /// `read-only`, `control` or `full`.
+    pub mode: crate::Mode,
+    /// The candi session in scope.
+    #[serde(default)]
+    pub session: String,
+    /// Allowed project roots; empty: every project.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    /// Allowed candi sessions; empty: no limit.
+    #[serde(default)]
+    pub sessions: Vec<String>,
+    /// Whether the raw `candi_call` tool is listed.
+    #[serde(default)]
+    pub candi_call: bool,
+    /// Seconds a control-mode confirm waits for the user.
+    #[serde(default)]
+    pub confirm_timeout: u64,
+    /// This device, as the host names it (`name (id prefix)`), over the tunnel.
+    #[serde(default)]
+    pub device: Option<String>,
+}
+
 struct Inner {
     conn: Conn,
     send: tokio::sync::Mutex<StreamWrite>,
     pending: Pending,
     next_id: AtomicU32,
     server: Value,
+    grant: Option<Grant>,
+    confirms: tokio::sync::broadcast::Sender<ConfirmPending>,
     reader: tokio::task::JoinHandle<()>,
 }
 
@@ -147,13 +203,21 @@ impl Operator {
         client_name: &str,
     ) -> Result<Operator> {
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
-        let reader = tokio::spawn(read_loop(conn.clone(), recv, pending.clone()));
+        let (confirms, _) = tokio::sync::broadcast::channel(32);
+        let reader = tokio::spawn(read_loop(
+            conn.clone(),
+            recv,
+            pending.clone(),
+            confirms.clone(),
+        ));
         let mut inner = Inner {
             conn,
             send: tokio::sync::Mutex::new(send),
             pending,
             next_id: AtomicU32::new(1),
             server: Value::Null,
+            grant: None,
+            confirms,
             reader,
         };
         let init = request_on(
@@ -177,6 +241,9 @@ impl Operator {
             )));
         }
         notify_on(&inner, "notifications/initialized", json!({})).await?;
+        inner.grant = init
+            .get("jonggrang")
+            .and_then(|g| serde_json::from_value(g.clone()).ok());
         inner.server = init;
         Ok(Operator {
             inner: Arc::new(inner),
@@ -187,6 +254,25 @@ impl Operator {
     /// The `initialize` result: `serverInfo`, `instructions`, `protocolVersion`.
     pub fn server_info(&self) -> &Value {
         &self.inner.server
+    }
+
+    /// What the host granted: mode and scope (`None` from an older host
+    /// that does not say).
+    pub fn grant(&self) -> Option<&Grant> {
+        self.inner.grant.as_ref()
+    }
+
+    /// The granted mode (`None` from an older host that does not say).
+    /// After a [`Error::ModeChanged`] close, [`Error::new_mode`] has the
+    /// new one; reconnect to use it.
+    pub fn mode(&self) -> Option<crate::Mode> {
+        self.inner.grant.as_ref().map(|g| g.mode)
+    }
+
+    /// Calls waiting for the host user's confirm, as they start (control
+    /// mode). Subscribe before the call; slow receivers lose the oldest.
+    pub fn confirms(&self) -> tokio::sync::broadcast::Receiver<ConfirmPending> {
+        self.inner.confirms.subscribe()
     }
 
     /// A handle whose project-scoped calls name `project` (a name as
@@ -221,10 +307,11 @@ impl Operator {
     /// is not JSON); a refusal is an error.
     pub async fn call(&self, tool: &str, arguments: Value) -> Result<Value> {
         let r = self.call_raw(tool, arguments).await?;
+        let code = result_code(&r);
         let r: ToolResult = serde_json::from_value(r)
             .map_err(|e| Error::Protocol(format!("{tool} result: {e}")))?;
         if r.is_error {
-            return Err(tool_error(tool, r.text()));
+            return Err(tool_error(tool, r.text(), code));
         }
         Ok(r.json())
     }
@@ -233,10 +320,11 @@ impl Operator {
     /// JSON parsing); a refusal is an error.
     pub async fn call_text(&self, tool: &str, arguments: Value) -> Result<String> {
         let r = self.call_raw(tool, arguments).await?;
+        let code = result_code(&r);
         let r: ToolResult = serde_json::from_value(r)
             .map_err(|e| Error::Protocol(format!("{tool} result: {e}")))?;
         if r.is_error {
-            return Err(tool_error(tool, r.text()));
+            return Err(tool_error(tool, r.text(), code));
         }
         Ok(r.text())
     }
@@ -563,9 +651,22 @@ async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value>
     }
 }
 
+/// The machine-readable code of a `tools/call` result (`jonggrang.code`).
+fn result_code(r: &Value) -> Option<String> {
+    r.get("jonggrang")
+        .and_then(|j| j.get("code"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 /// Reads responses and hands each to its caller; at the end, fails every
 /// call still waiting with the reason the connection closed.
-async fn read_loop(conn: Conn, recv: StreamRead, pending: Pending) {
+async fn read_loop(
+    conn: Conn,
+    recv: StreamRead,
+    pending: Pending,
+    confirms: tokio::sync::broadcast::Sender<ConfirmPending>,
+) {
     let mut r = BufReader::new(recv);
     let end = loop {
         let msg: rpc::Message = match wire::read_json(&mut r).await {
@@ -573,8 +674,18 @@ async fn read_loop(conn: Conn, recv: StreamRead, pending: Pending) {
             Ok(None) => break "the host ended the operator stream".to_string(),
             Err(e) => break e.to_string(),
         };
-        // Requests and notifications from the server: none in protocol 1.
+        // Notifications from the server: the confirm notice; others are
+        // ignored.
         let Some(id) = msg.response_id() else {
+            if msg.method.as_deref() == Some(CONFIRM_PENDING) {
+                if let Some(c) = msg
+                    .params
+                    .clone()
+                    .and_then(|p| serde_json::from_value::<ConfirmPending>(p).ok())
+                {
+                    let _ = confirms.send(c);
+                }
+            }
             continue;
         };
         let result = msg.into_result().map_err(|e| Error::Rpc {

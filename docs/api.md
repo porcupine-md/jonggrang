@@ -208,6 +208,7 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | [`agent_prompt`](#agent_prompt) | agents | `control`, `full` | never |
 | [`review_approve`](#review_approve) | reviews | `control`, `full` | never |
 | [`review_reject`](#review_reject) | reviews | `control`, `full` | never |
+| [`host_info`](#host_info) | sessions | `read-only`, `control`, `full` | never |
 | [`task_retry`](#task_retry) | planning | `control`, `full` | never |
 | [`task_revert`](#task_revert) | planning | `control`, `full` | conditional: unless dry_run is true (reverts a done task's commit) |
 | [`task_import`](#task_import) | planning | `control`, `full` | never |
@@ -469,6 +470,39 @@ The result text, parsed:
   "to": "work",
   "up_exit": 0,
   "workspace": "w1"
+}
+```
+
+### `host_info`
+
+The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+No parameters.
+
+**Result** (json): `{host, version, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"host_info"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"arch\": \"x86_64\",\n  \"device\": \"phone (k3x9…)\",\n  \"host\": \"workbox\",\n  \"mode\": \"control\",\n  \"os\": \"linux\",\n  \"paired_devices\": [\n    \"laptop\"\n  ],\n  \"uptime_secs\": 86400,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "arch": "x86_64",
+  "device": "phone (k3x9…)",
+  "host": "workbox",
+  "mode": "control",
+  "os": "linux",
+  "paired_devices": [
+    "laptop"
+  ],
+  "uptime_secs": 86400,
+  "version": "0.9.0"
 }
 ```
 

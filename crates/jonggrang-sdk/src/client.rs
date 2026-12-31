@@ -265,10 +265,9 @@ impl Client {
                 .bind_addr(addr)
                 .map_err(|e| Error::Invalid(format!("bind address {addr}: {e}")))?;
         }
-        let ep = b
-            .bind()
-            .await
-            .map_err(|e| Error::Io(std::io::Error::other(format!("binding the endpoint: {e}"))))?;
+        let ep = b.bind().await.map_err(|e| {
+            Error::from(std::io::Error::other(format!("binding the endpoint: {e}")))
+        })?;
         #[cfg(feature = "mdns")]
         if self.mdns {
             self.add_mdns(&ep);

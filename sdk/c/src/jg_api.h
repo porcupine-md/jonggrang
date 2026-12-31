@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 63
+#define JG_OP_TOOL_COUNT 64
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -70,6 +70,9 @@ typedef struct {
     const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
 } jg_session_move_args;
 int jg_op_session_move(jg_client *c, const jg_session_move_args *a, const char **text, size_t *len);
+
+/* host_info: The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it. Modes: read-only, control, full. */
+int jg_op_host_info(jg_client *c, const char **text, size_t *len);
 
 /* --- board: One project's board: tasks, with the lead's authority. --- */
 

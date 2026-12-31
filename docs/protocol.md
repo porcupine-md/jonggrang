@@ -326,6 +326,17 @@ application close code, and the reason as text:
 
 Show the reason text to the user.
 
+### Machine-readable fields
+
+- A `mode_changed` close (code 3) names the new mode in its reason:
+  `mode changed by the host; reconnect; mode=read-only`. Read the
+  `mode=<mode>` word; older hosts leave it out.
+- Operator stream: the `initialize` result's `jonggrang` block (granted
+  mode and scope), `jonggrang.code` on tool refusals and the
+  `notifications/jonggrang/confirm_pending` notification are described in
+  [Operator MCP](operator-mcp.md#granted-mode-error-codes-and-pending-confirms).
+  A client must ignore notifications it does not know.
+
 ## Versions and compatibility
 
 - **Protocol 1** is the set of `/1` ALPNs above, the stream header

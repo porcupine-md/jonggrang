@@ -69,8 +69,26 @@ async fn one_call_per_group_in_control_mode() {
     let s = api.session_list().await.unwrap();
     assert_eq!(s.scope.as_deref(), Some("default"));
     assert_eq!(s.sessions.len(), 2);
+    let mut confirms = op.confirms();
     let e = api.session_move("work").await.unwrap_err();
+    assert_eq!(e.code(), "confirm_nobody");
     assert!(refusal(e).contains("denied: nobody attached to confirm"));
+    let pending = confirms.try_recv().unwrap();
+    assert_eq!(pending.tool, "session_move");
+    assert!(!pending.id.is_empty());
+    assert!(pending.request.is_some());
+
+    // the grant and the host
+    let g = op.grant().unwrap();
+    assert_eq!(g.mode, jonggrang_sdk::Mode::Control);
+    assert_eq!(op.mode(), Some(jonggrang_sdk::Mode::Control));
+    let info = api.host_info().await.unwrap();
+    assert_eq!(info["mode"], "control");
+    assert!(info["paired_devices"].is_array(), "{info}");
+    assert!(
+        info["device"].as_str().unwrap().starts_with("api device"),
+        "{info}"
+    );
 
     // board, scoped to a project by the handle
     let p = op.with_project("demo");
@@ -217,6 +235,10 @@ async fn read_only_refuses_write_tools_and_lists_only_read_tools() {
     assert_eq!(op.api().team_status().await.unwrap().tasks.len(), 1);
     let e = op.api().task_add("x").await.unwrap_err();
     assert!(matches!(e, Error::ModeTooLow(_)), "{e:?}");
+    assert_eq!(e.code(), "mode");
+    assert_eq!(op.mode(), Some(jonggrang_sdk::Mode::ReadOnly));
+    let info = op.api().host_info().await.unwrap();
+    assert!(info.get("paired_devices").is_none(), "{info}");
     let e = op
         .api()
         .pane_send("w1:p1", "ls")

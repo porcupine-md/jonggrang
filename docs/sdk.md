@@ -234,6 +234,19 @@ Every call returns `jonggrang_sdk::Error`. Show its text to the user.
 `Error::is_retryable()` is true for `ModeChanged`, `Closed` and
 `Unreachable`.
 
+`Error` is `Clone`. `Error::code()` gives a stable machine-readable code
+for every variant (`not_paired`, `revoked`, `mode`, `mode_changed`, ...;
+for `Error::Tool` the host's code such as `confirm_denied` or
+`project_not_found`, carried in its `code` field). After a
+`ModeChanged` close, `Error::new_mode()` has the new mode when the host
+named it.
+
+`Operator::grant()` / `Operator::mode()` give the mode and scope the host
+granted (`initialize`). `Operator::confirms()` is a broadcast receiver of
+`ConfirmPending {id, request, tool, why, secs}`: a control-mode call that
+waits for the host user's confirm announces itself there before it
+returns. `op.api().host_info()` describes the host.
+
 ## API coverage
 
 Both SDKs have a typed call for **every tool** in the

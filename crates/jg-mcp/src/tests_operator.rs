@@ -76,6 +76,7 @@ fn read_only_lists_only_read_tools() {
             "team_status",
             "task_list",
             "task_get",
+            "host_info",
             "memory_search",
             "memory_get",
             "team_get",
@@ -1006,4 +1007,173 @@ fn host_events_are_scoped_to_the_operator_projects() {
         assert!(e.get("scope").is_none(), "scope is stripped: {e}");
     }
     crate::operator_events::set_host_log(None);
+}
+
+fn serve_lines(op: &Operator, input: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    op.serve(&mut input.as_bytes(), &mut out).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn initialize_reports_the_granted_mode_and_refusals_carry_codes() {
+    let run = |_: &[String]| -> ToolOut { Ok("(ok)".into()) };
+    let mut c = cfg(Mode::ReadOnly, vec![], None);
+    c.sessions = vec!["scratch-op".into()];
+    let op = Operator::new(c, &run);
+    let lines = serve_lines(
+        &op,
+        concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_add","arguments":{"title":"x"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"host_info","arguments":{}}}"#,
+            "\n"
+        ),
+    );
+    let g = &lines[0]["result"]["jonggrang"];
+    assert_eq!(g["mode"], "read-only");
+    assert_eq!(g["session"], "scratch-op");
+    assert_eq!(g["sessions"], json!(["scratch-op"]));
+    assert_eq!(g["candi_call"], false);
+    assert_eq!(lines[1]["result"]["isError"], true);
+    assert_eq!(lines[1]["result"]["jonggrang"]["code"], "mode");
+    assert_eq!(lines[2]["result"]["jonggrang"]["code"], "unknown_tool");
+    // host_info: read-only, no paired devices in read-only mode.
+    assert_eq!(lines[3]["result"]["isError"], false);
+    assert!(lines[3]["result"].get("jonggrang").is_none());
+    let info: Value =
+        serde_json::from_str(lines[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(info["os"], std::env::consts::OS);
+    assert_eq!(info["mode"], "read-only");
+    assert!(info.get("paired_devices").is_none(), "{info}");
+}
+
+#[test]
+fn host_info_names_other_paired_devices_in_control_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("devices.json");
+    std::fs::write(
+        &file,
+        r#"{"devices":[{"id":"k3x9","name":"phone","mode":"control","added":1},{"id":"z1","name":"laptop","mode":"full","added":1}]}"#,
+    )
+    .unwrap();
+    let run = |_: &[String]| -> ToolOut { Ok("(ok)".into()) };
+    let mut c = cfg(Mode::Control, vec![], None);
+    c.device = Some("phone (k3x9)".into());
+    let mut op = Operator::new(c, &run);
+    op.devices_file = Some(file);
+    let info: Value = serde_json::from_str(&op.call("host_info", &Map::new()).unwrap()).unwrap();
+    assert_eq!(info["device"], "phone (k3x9)");
+    assert_eq!(info["paired_devices"], json!(["laptop"]));
+    assert!(!info.to_string().contains("z1"), "never device ids: {info}");
+}
+
+#[test]
+fn a_confirm_is_announced_with_an_id_before_it_blocks() {
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    let fake = FakeCli {
+        projects: vec![p.clone()],
+        calls: RefCell::new(vec![]),
+    };
+    let run = |a: &[String]| fake.run(a);
+    let sent: RefCell<Vec<Value>> = RefCell::new(vec![]);
+    let notify = |v: &Value| sent.borrow_mut().push(v.clone());
+    let asked: RefCell<Vec<Ask>> = RefCell::new(vec![]);
+    let confirm = |a: &Ask| {
+        // The client was told before the user is asked.
+        assert_eq!(sent.borrow().len(), asked.borrow().len() + 1);
+        asked.borrow_mut().push(a.clone());
+        Verdict::Denied
+    };
+    let op = Operator::new(cfg(Mode::Control, vec![p.clone()], None), &run)
+        .with_confirmer(&confirm)
+        .with_notifier(&notify);
+    let lines = serve_lines(
+        &op,
+        concat!(
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"team_down","arguments":{"project":"alpha"}}}"#,
+            "\n"
+        ),
+    );
+    let n = sent.borrow()[0].clone();
+    assert_eq!(n["method"], CONFIRM_PENDING);
+    assert!(n.get("id").is_none(), "a notification has no id");
+    assert_eq!(n["params"]["request"], 7);
+    assert_eq!(n["params"]["tool"], "team_down");
+    assert_eq!(n["params"]["secs"], 120);
+    let id = n["params"]["id"].as_str().unwrap().to_string();
+    assert_eq!(asked.borrow()[0].id.as_deref(), Some(id.as_str()));
+    let r = &lines[0]["result"];
+    assert_eq!(r["isError"], true);
+    assert_eq!(r["jonggrang"]["code"], "confirm_denied");
+    assert_eq!(
+        r["jonggrang"]["confirm"],
+        json!({"id": id, "outcome": "denied"})
+    );
+    // Ids are unique per connection.
+    let _ = op.call("team_down", &args(json!({"project": "alpha"})));
+    let id2 = sent.borrow()[1]["params"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(id, id2);
+}
+
+#[test]
+fn refusal_texts_map_to_codes() {
+    for (text, code) in [
+        ("unknown tool: x", "unknown_tool"),
+        (
+            "task_add refused: this operator server runs in read-only mode",
+            "mode",
+        ),
+        ("team_down denied by the user in candi", "confirm_denied"),
+        (
+            "team_down denied: timed out after 120s waiting for the user's confirm in candi",
+            "confirm_timeout",
+        ),
+        (
+            "team_down denied: nobody attached to confirm (…)",
+            "confirm_nobody",
+        ),
+        (
+            "no project beta in this operator's scope (see projects_list)",
+            "project_not_found",
+        ),
+        (
+            "pass project: more than one project (or none) is in scope",
+            "project_ambiguous",
+        ),
+        (
+            "/p has no jonggrang board yet: team_up / project_open sets it up",
+            "no_board",
+        ),
+        (
+            "no pane w1-9 in this operator's scope (see pane_list)",
+            "out_of_scope",
+        ),
+        (
+            "refused: env files are never read or passed by the operator",
+            "refused",
+        ),
+        ("missing required argument `title`", "bad_argument"),
+        ("wait must be a whole number of seconds", "bad_argument"),
+        ("no task x", "not_found"),
+        ("cannot run git: boom", "failed"),
+    ] {
+        assert_eq!(error_code(text), code, "{text}");
+    }
+    for (code, _) in ERROR_CODES {
+        assert!(!code.is_empty());
+    }
 }

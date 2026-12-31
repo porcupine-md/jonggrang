@@ -10,8 +10,9 @@ pub use jonggrang_sdk_core::close;
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Everything a client call can fail with. Each refusal carries the host's
-/// reason text: show it to the user.
-#[derive(Debug, thiserror::Error)]
+/// reason text: show it to the user; [`Error::code`] is the same as a
+/// stable machine-readable code. Cheap to clone.
+#[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// This device is not paired with the host, or its pairing expired:
@@ -45,9 +46,16 @@ pub enum Error {
     /// The host could not be reached (daemon down, relay unreachable, timeout).
     #[error("host unreachable: {0}")]
     Unreachable(String),
-    /// An operator tool answered with `isError: true`.
+    /// An operator tool answered with `isError: true`. `code` is the host's
+    /// machine-readable code (`confirm_denied`, `project_not_found`,
+    /// `bad_argument`, ...: docs/operator-mcp.md, "Error codes"); `None`
+    /// from a host that sends none.
     #[error("{tool}: {message}")]
-    Tool { tool: String, message: String },
+    Tool {
+        tool: String,
+        message: String,
+        code: Option<String>,
+    },
     /// A JSON-RPC error from the operator server.
     #[error("JSON-RPC error {code}: {message}")]
     Rpc { code: i64, message: String },
@@ -61,8 +69,14 @@ pub enum Error {
     #[error("invalid input: {0}")]
     Invalid(String),
     /// Local I/O (key file, machine store, local endpoint).
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Io(std::sync::Arc<std::io::Error>),
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(std::sync::Arc::new(e))
+    }
 }
 
 impl Error {
@@ -77,6 +91,43 @@ impl Error {
             ConnectionError::LocallyClosed => Error::Closed("closed by this client".into()),
             other => Error::Closed(other.to_string()),
         }
+    }
+
+    /// A stable machine-readable code: `not_paired`, `revoked`, `mode`
+    /// (mode too low), `mode_changed`, `host_stopped`, `refused`,
+    /// `pair_refused`, `version_mismatch`, `unreachable`, `closed`,
+    /// `protocol`, `invalid`, `io`, `rpc`; for [`Error::Tool`] the host's
+    /// code (`failed` when it sent none).
+    pub fn code(&self) -> &str {
+        match self {
+            Error::NotPaired(_) => "not_paired",
+            Error::Revoked(_) => "revoked",
+            Error::ModeTooLow(_) => "mode",
+            Error::ModeChanged(_) => "mode_changed",
+            Error::HostStopped(_) => "host_stopped",
+            Error::Refused(_) => "refused",
+            Error::PairRefused(_) => "pair_refused",
+            Error::VersionMismatch(_) => "version_mismatch",
+            Error::Unreachable(_) => "unreachable",
+            Error::Tool { code, .. } => code.as_deref().unwrap_or("failed"),
+            Error::Rpc { .. } => "rpc",
+            Error::Closed(_) => "closed",
+            Error::Protocol(_) => "protocol",
+            Error::Invalid(_) => "invalid",
+            Error::Io(_) => "io",
+        }
+    }
+
+    /// For [`Error::ModeChanged`]: the device's new mode, when the host
+    /// named it (`mode=<mode>` in the close reason).
+    pub fn new_mode(&self) -> Option<crate::Mode> {
+        let Error::ModeChanged(reason) = self else {
+            return None;
+        };
+        reason
+            .split(|c: char| c == ';' || c.is_whitespace())
+            .find_map(|w| w.trim().strip_prefix("mode="))
+            .and_then(|m| m.parse().ok())
     }
 
     /// True for errors after which a new connection may work
@@ -136,14 +187,16 @@ pub(crate) fn dial_error(msg: String) -> Error {
     }
 }
 
-/// The error for an operator tool that answered `isError: true`.
-pub(crate) fn tool_error(tool: &str, message: String) -> Error {
-    if message.contains("runs in read-only mode") {
+/// The error for an operator tool that answered `isError: true`, with the
+/// host's code if it sent one.
+pub(crate) fn tool_error(tool: &str, message: String, code: Option<String>) -> Error {
+    if code.as_deref() == Some("mode") || message.contains("runs in read-only mode") {
         Error::ModeTooLow(message)
     } else {
         Error::Tool {
             tool: tool.to_string(),
             message,
+            code,
         }
     }
 }
@@ -177,6 +230,13 @@ mod tests {
         assert!(matches!(c(4, "host daemon stopped"), Error::HostStopped(_)));
         assert!(matches!(c(0, "done"), Error::Closed(_)));
         assert!(c(3, "x").is_retryable());
+        let e = c(3, "mode changed by the host; reconnect; mode=read-only");
+        assert_eq!(e.code(), "mode_changed");
+        assert_eq!(e.new_mode(), Some(crate::Mode::ReadOnly));
+        assert_eq!(c(3, "mode changed by the host; reconnect").new_mode(), None);
+        assert_eq!(c(2, "mode=full").new_mode(), None);
+        let io: Error = std::io::Error::other("disk").into();
+        assert_eq!(io.clone().code(), "io");
         assert!(!c(2, "x").is_retryable());
     }
 
@@ -185,14 +245,20 @@ mod tests {
         assert!(matches!(
             tool_error(
                 "task_add",
-                "task_add refused: this operator server runs in read-only mode".into()
+                "task_add refused: this operator server runs in read-only mode".into(),
+                None
             ),
             Error::ModeTooLow(_)
         ));
-        assert!(matches!(
-            tool_error("task_get", "no task x".into()),
-            Error::Tool { .. }
-        ));
+        let e = tool_error("task_get", "no task x".into(), Some("not_found".into()));
+        assert!(matches!(e, Error::Tool { .. }));
+        assert_eq!(e.code(), "not_found");
+        assert_eq!(e.clone().code(), "not_found");
+        assert_eq!(tool_error("x", "y".into(), None).code(), "failed");
+        assert_eq!(
+            tool_error("x", "y".into(), Some("mode".into())).code(),
+            "mode"
+        );
         assert!(matches!(
             dial_error("peer has no matching application protocol".into()),
             Error::VersionMismatch(_)

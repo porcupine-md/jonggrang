@@ -52,6 +52,11 @@ pub struct Ask {
     pub scope: Vec<String>,
     /// The target pane id, when the tool has one (a safe summary: no text).
     pub pane: Option<String>,
+    /// The confirm id the operator already told its client
+    /// (`notifications/jonggrang/confirm_pending`); the host log's
+    /// `host.confirm_pending` / `host.confirm_resolved` use it. `None`: the
+    /// broker makes one.
+    pub id: Option<String>,
 }
 
 /// The outcome of one confirm.
@@ -156,7 +161,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
-fn random_hex(bytes: usize) -> std::io::Result<String> {
+pub(crate) fn random_hex(bytes: usize) -> std::io::Result<String> {
     let mut b = vec![0u8; bytes];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -288,13 +293,15 @@ impl Broker {
         broadcast(&mut st, &line);
         // Other operator connections see it in events_wait.
         // The broker's dir name (`<pid>-<hex>`) keeps ids unique per session.
-        let host_id = format!(
-            "{}-{id}",
-            self.dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("op")
-        );
+        let host_id = ask.id.clone().unwrap_or_else(|| {
+            format!(
+                "{}-{id}",
+                self.dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("op")
+            )
+        });
         crate::operator_events::host_emit(
             &self.log,
             "confirm_pending",
@@ -450,6 +457,7 @@ mod tests {
             args: r#"{"project":"app","text":"export TOKEN=s3cret"}"#.into(),
             scope: vec!["/p/app".into()],
             pane: Some("w1-1".into()),
+            id: None,
         }
     }
 

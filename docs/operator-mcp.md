@@ -745,6 +745,28 @@ that socket instead.
 In full mode nothing is asked. In read-only mode the risky tools do not
 exist.
 
+### Granted mode, error codes and pending confirms
+
+- The `initialize` result carries a `jonggrang` block: `{mode, session,
+  projects, sessions, candi_call, confirm_timeout, device?}`: the mode and
+  scope this connection was granted.
+- An `isError: true` tool result carries `jonggrang.code`, a
+  machine-readable code: `unknown_tool`, `mode`, `confirm_denied`,
+  `confirm_timeout`, `confirm_nobody`, `project_not_found`,
+  `project_ambiguous`, `no_board`, `out_of_scope`, `refused`,
+  `bad_argument`, `not_found`, `rate_limited`, `failed` (the table is
+  `ERROR_CODES` in crates/jg-mcp/src/operator.rs). The text stays the
+  same; show it to the user.
+- When a control-mode call starts waiting for the user's confirm, the
+  server first sends the notification
+  `notifications/jonggrang/confirm_pending` `{id, request, tool, why,
+  secs}` (`request`: the JSON-RPC id of the waiting `tools/call`). The
+  result then carries `jonggrang.confirm: {id, outcome}`. `id` is also the
+  id of the `host.confirm_pending` / `host.confirm_resolved` events.
+- `host_info` (every mode): host name, jonggrang version, OS, arch,
+  uptime; in control and full mode also this tunnel device and the names of
+  the other paired devices (names only).
+
 ## The log
 
 Every call is recorded as an operator action, with the tool, the mode, the

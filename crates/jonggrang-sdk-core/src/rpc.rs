@@ -146,9 +146,13 @@ pub struct Message {
     /// The request id this answers, or a server request's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<Value>,
-    /// Set on a server request or notification (none in protocol 1).
+    /// Set on a server request or notification (the operator server sends
+    /// `notifications/jonggrang/confirm_pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    /// A notification's parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
     /// A success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,

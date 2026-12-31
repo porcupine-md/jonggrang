@@ -2,7 +2,8 @@
 //! relays off, whose operator streams run a stand-in operator server driven
 //! by the API spec (docs/api/jonggrang-api.json): it lists and refuses tools
 //! per mode exactly as the spec says, answers a control-mode confirm tool
-//! with the "nobody attached" denial (no candi here), and otherwise returns
+//! with the "nobody attached" denial (no candi here; announced first with a
+//! confirm_pending notification), and otherwise returns
 //! the tool's spec example (or an echo when the spec has none). Every call's
 //! arguments are appended to a log the test reads back.
 #![allow(dead_code)]
@@ -23,8 +24,13 @@ log = @LOG@
 def out(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
     sys.stdout.flush()
-def text(t, err=False):
-    return {"content": [{"type": "text", "text": t}], "isError": err}
+def text(t, err=False, code=None):
+    r = {"content": [{"type": "text", "text": t}], "isError": err}
+    if code:
+        r["jonggrang"] = {"code": code}
+    return r
+device = os.environ.get("JG_TUNNEL_DEVICE")
+asks = 0
 for line in sys.stdin:
     if not line.strip():
         continue
@@ -35,7 +41,9 @@ for line in sys.stdin:
     if meth == "initialize":
         r = {"protocolVersion": p["protocolVersion"], "capabilities": {"tools": {}},
              "serverInfo": {"name": "spec-operator", "version": "0"},
-             "instructions": "client=" + p["clientInfo"]["name"]}
+             "instructions": "client=" + p["clientInfo"]["name"],
+             "jonggrang": {"mode": mode, "session": "default", "projects": [], "sessions": [],
+                           "candi_call": False, "confirm_timeout": 120, "device": device}}
     elif meth == "ping":
         r = {}
     elif meth == "tools/list":
@@ -47,14 +55,26 @@ for line in sys.stdin:
             f.write(json.dumps({"tool": name, "arguments": args, "mode": mode}) + "\n")
         t = tools.get(name)
         if t is None:
-            r = text("unknown tool: " + name, True)
+            r = text("unknown tool: " + name, True, "unknown_tool")
         elif mode not in t["modes"]:
             if mode == "read-only":
-                r = text(name + " refused: this operator server runs in read-only mode", True)
+                r = text(name + " refused: this operator server runs in read-only mode", True, "mode")
             else:
-                r = text("unknown tool: " + name, True)
+                r = text("unknown tool: " + name, True, "unknown_tool")
         elif mode == "control" and t["confirm"]["control"] == "always":
-            r = text(name + " denied: nobody attached to confirm (no candi client is attached to the session)", True)
+            asks += 1
+            cid = "spec-%d" % asks
+            out({"jsonrpc": "2.0", "method": "notifications/jonggrang/confirm_pending",
+                 "params": {"id": cid, "request": m["id"], "tool": name, "why": "spec", "secs": 120}})
+            r = text(name + " denied: nobody attached to confirm (no candi client is attached to the session)", True, "confirm_nobody")
+            r["jonggrang"]["confirm"] = {"id": cid, "outcome": "no_confirmer"}
+        elif name == "host_info":
+            info = {"host": "spec", "version": "0", "os": "linux", "arch": "x86_64",
+                    "uptime_secs": 1, "mode": mode}
+            if mode != "read-only":
+                info["device"] = device
+                info["paired_devices"] = []
+            r = text(json.dumps(info))
         else:
             ex = t["result"].get("example")
             if ex is None:

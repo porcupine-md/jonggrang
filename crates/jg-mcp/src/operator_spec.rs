@@ -109,6 +109,10 @@ pub fn docs() -> Vec<ToolDoc> {
           "",
           Always("stops a project's team"), &[]),
         // sessions
+        d("host_info", "sessions", "json",
+          "`{host, version, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
+          r#"{"host": "workbox", "version": "0.9.0", "os": "linux", "arch": "x86_64", "uptime_secs": 86400, "mode": "control", "device": "phone (k3x9…)", "paired_devices": ["laptop"]}"#,
+          Never, &[]),
         d("session_list", "sessions", "json",
           "`{scope, sessions: [{name, running, default}]}`: candi sessions on the host and the one in the operator's scope.",
           r#"{"scope": "default", "sessions": [{"name": "default", "running": true, "default": true}, {"name": "work", "running": false, "default": false}]}"#,

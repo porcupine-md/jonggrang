@@ -228,7 +228,7 @@ async fn pair_save_connect_and_call_operator_tools() {
     assert_eq!(r["arguments"]["title"], "hi");
     // A refusing tool is a typed error; so is a JSON-RPC error.
     match op.task("missing").await {
-        Err(Error::Tool { tool, message }) => {
+        Err(Error::Tool { tool, message, .. }) => {
             assert_eq!(
                 (tool.as_str(), message.as_str()),
                 ("task_get", "no task missing")

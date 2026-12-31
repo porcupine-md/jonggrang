@@ -1142,6 +1142,26 @@ impl Call<'_, ReviewRejectArgs> {
     }
 }
 
+/// The arguments of `host_info` (sessions): The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HostInfoArgs {}
+
+impl HostInfoArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        HostInfoArgs {}
+    }
+}
+
+impl Tool for HostInfoArgs {
+    const NAME: &'static str = "host_info";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
 /// The arguments of `task_retry` (planning): Put a task in review or blocked back in the queue (`jonggrang task retry --json`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -3598,6 +3618,13 @@ impl<'a> Tools<'a> {
         Call::new(self.op, SessionMoveArgs::new(target))
     }
 
+    /// `host_info`: The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+    ///
+    /// Modes: read-only, control, full.
+    pub fn host_info(&self) -> Call<'a, HostInfoArgs> {
+        Call::new(self.op, HostInfoArgs::new())
+    }
+
     // --- board: One project's board: tasks, with the lead's authority. ---
 
     /// `team_status`: A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.
@@ -4205,6 +4232,15 @@ pub static TOOLS: &[ToolInfo] = &[
         output: "String",
     },
     ToolInfo {
+        name: "host_info",
+        group: "sessions",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
         name: "task_retry",
         group: "planning",
         modes: &["control", "full"],
@@ -4649,6 +4685,7 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "agent_prompt" => AgentPromptArgs::decode(text).map(|_| ()),
         "review_approve" => ReviewApproveArgs::decode(text).map(|_| ()),
         "review_reject" => ReviewRejectArgs::decode(text).map(|_| ()),
+        "host_info" => HostInfoArgs::decode(text).map(|_| ()),
         "task_retry" => TaskRetryArgs::decode(text).map(|_| ()),
         "task_revert" => TaskRevertArgs::decode(text).map(|_| ()),
         "task_import" => TaskImportArgs::decode(text).map(|_| ()),

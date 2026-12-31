@@ -21,6 +21,7 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "agent_prompt",
     "review_approve",
     "review_reject",
+    "host_info",
     "task_retry",
     "task_revert",
     "task_import",
@@ -177,6 +178,15 @@ int jg_op_session_move(jg_client *c, const jg_session_move_args *a, const char *
     jg_jw_kstr(&w, "project", a->project);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 600000u, text, len);
+}
+
+int jg_op_host_info(jg_client *c, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "host_info");
+    jg_jw_open(&w, '{');
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
 }
 
 /* --- board --- */
