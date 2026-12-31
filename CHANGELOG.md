@@ -7,7 +7,44 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-31
+
+The operator protocol version did not change: the new pane stream, frame
+tags, `events/subscribe` and error codes are additions that older clients
+ignore or must opt into.
+
 ### Added
+
+- **Peers: two jonggrang servers talk both ways** ([Peers](docs/peers.md),
+  status: partial). Over iroh by default (mDNS on the LAN, direct, relay),
+  or lite (`--lite ADDR --host ID`) for a LAN or VPN address.
+  - Pairing with one code and a yes on each side: `jonggrang peer invite`
+    / `peer add` (ticket, or a `jonggrang://pair` URI with `peer=1`); `peer
+    list`, `mode`, `scope`, `rename`, `remove`, `log`; `--as NAME` picks
+    the name you are known by on the other side. The commands that change
+    peers refuse to run for an agent. A decline shows `declined`.
+  - Messages across servers: `link_send` (and `jonggrang link send`) to
+    `name@peer`, `*@peer` or `name@peer/project`. Bodies are redacted and
+    capped at 64 KiB, queued in the project ledger and delivered when the
+    peer is reachable (events `peer.queued`, `peer.delivered`,
+    `peer.refused`; a refusal comes back as a message from `jonggrang`).
+    The receiver sees `From "name@peer"`. `link_list` and `jonggrang link
+    list` show one row per peer with its counts.
+  - Delegated tasks: a lead's `task_add {board: "@peer"}` (needs control on
+    the peer) becomes an offer there that waits for `peer accept` / `peer
+    refuse` (or `peer_tasks: auto`), then runs as a normal local task.
+    The sender keeps a proxy task `id@peer`; `task_wait` and `task_get`
+    (and `jonggrang task get id@peer`) show its status, commit, files, gate
+    result and learnings.
+  - `jonggrang status --peers`: each peer's board in the scope it grants
+    you, proxy tasks, and offline peers with last seen and queued count.
+  - Mode and scope changes reach the other side live (hello and a `mode`
+    envelope; `mode_changed` in `tunnel.log`).
+  - A peer key cannot open term, exec, ssh, candi, fwd or operator
+    streams, and a tunnel device key cannot open the peer stream. `peer
+    remove` closes live links; a peer that was offline learns it was
+    removed on its next dial and stops redialing.
+  - e2e scenarios `peers-iroh`, `peers-lite` and `peers-tasks`.
 - Operator API `host` group, read-only: `peer_list`, `peer_status`,
   `tunnel_status` (never the ticket), `tunnel_devices` (control and full),
   `autostart_status`, `disk_status` (what `jonggrang clean` would free, and
@@ -57,6 +94,128 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
   addresses saved in `machines.json`.
 - The Rust SDK example `native` and the e2e scenario `native-client-api`:
   the calls a native desktop client makes, over iroh and lite.
+- Files and git control tools: `git_diff` (structured, paged) is
+  read-only; `git_stage`, `git_unstage`, `git_commit` and
+  `git_branch_switch` need control mode (commit and switch ask on the
+  host, switch refuses a dirty tree).
+- `pane_keys` lists every key name it accepts (in its description and as
+  `key_names` in the spec).
+- `host_info` and agent summaries: `pane_list` names a pane's agent (id,
+  name, role, harness, status, project) and `team_status` agents name
+  their pane.
+- candi: `jonggrang runtime session create <name>` and `rename <name>
+  <new>`; socket methods `pane.subscribe` (snapshot + live output, never
+  resizes) and `pane.mark_seen`; `events.subscribe`/`events.wait` can
+  filter on `pane.program_status_changed`; workspaces report their git
+  branch.
+- TypeScript and Python SDKs: granted mode, error codes, `cancelled`,
+  confirm-pending callbacks, `hostInfo`/`host_info`, pairing progress and
+  cancel, the `lite` fallback list in `machines.json`, pairing from an
+  iroh URI with lite `addr`/`ws`, and the pane and term kinds over lite.
+- Rust SDK `mobile` feature (`tls-auto` + `mdns`, without the desktop
+  datapath) and CI jobs building it for Android (arm64, x86_64) and iOS.
+  [SDK](docs/sdk.md) has a "Mobile: Android and iOS" section (multicast
+  entitlement, Bonjour keys, Android `MulticastLock`).
+- Disk safety net: when the disk holding `target/` is at
+  `watchdog.disk_prune_percent` (default 85, 0 turns it off) and no cargo
+  or rustc of the project runs, the board prunes like `jonggrang clean
+  --older-than 2h` (`disk_prune_older_than`) and logs `disk.pruned`
+  ([Guards](docs/guards.md#disk)).
+
+### Changed
+
+- **Every feature ships with its API.** AGENTS.md and the worker playbook
+  say a user-facing change is not done until the operator API, every SDK
+  and the generated docs/api.md cover it.
+- An agent that called `task_handoff` cannot claim a task again until it
+  was restarted fresh (`task_next` says "restart first"); the watchdog
+  restarts it at once (event `agent.refreshed`), and a handed-off task goes
+  to another free agent first. Before, a worker at 90-100% context took
+  back the task it had just handed off.
+- Dev builds use `debug = "line-tables-only"` (`.cargo/config.toml`):
+  a jg-cli test binary went from 756 MB to 318 MB. Backtraces keep
+  file:line; debuggers no longer show variables (opt back in with
+  `--config profile.dev.debug=true`). The first build after the update
+  recompiles everything.
+- `jonggrang clean` checks again for a running build every 25 units and
+  stops when one has started.
+- Ledger events of kinds `task.`, `review.`, `agent.` and `lease.` carry
+  `data.delta` (the task, its leases, the agent). `--json` output includes
+  it; the human event lines leave it out.
+- Rust SDK: `PairTarget::Iroh` gains `addrs` and `ws` fields (breaking for
+  code that builds it by hand); `Error` is `Clone` and has `code()`.
+- A session's Rust SDK falls back to the machine's lite addresses when iroh
+  is unreachable and stays on lite; `tunnel connect --operator` can dial
+  lite machines.
+- `task_wait {on}` replies remind the worker that its gate runs isolated,
+  so other tasks' uncommitted files never fail it.
+
+### Fixed
+
+- macOS: `jonggrang clean` and the automatic prune did not see running
+  builds (no `/proc`), so they could prune mid-build; they now use `ps` and
+  `lsof`, and refuse when the process list cannot be read.
+- macOS: stale gate dirs were found by testing `/proc/<pid>`, so a running
+  gate's dir looked stale; liveness now uses `kill(pid, 0)`.
+- macOS: the file viewer's save picked the wrong file when the path went
+  through a symlink (`/var` → `/private/var`).
+- Peers: the hourly message limit never fired, a sender seq reset lost
+  messages, a narrowed scope left live links open, a project that dropped
+  out of the daemon's list blocked later messages, and an iroh decline
+  showed as "no answer".
+- Operator host events (`host.notify`, confirms) leaked across project
+  scopes and carried raw confirm arguments; they are now filtered by scope
+  and logged without arguments.
+- Operator files/git tools refuse git pathspec magic (`:/…`) and never
+  stage secret files.
+- `session_kill` / `session_rename` refuse a session that holds a project
+  outside a project-scoped operator.
+- `tunnel_status` hides device names in read-only mode and `peer_list` is
+  cut to the operator's project scope.
+- The Android CI job found no NDK; the SDK `events` test broke the
+  no-default-features clippy check; two e2e steps counted the agent copy in
+  `data.delta` as a second agent.
+
+### Security
+
+- Peer task offers whose paths would lease outside the project (absolute,
+  `~`, `..`, drive letters, backslashes, `.git` or `.jonggrang`) are
+  refused back to the sender and logged. Board reads by a peer are limited
+  to 30 a minute and their text redacted and cut to 200 characters. Threat
+  model: P8, S9, W9-W12, I35, I36.
+- The push webhook sends ids, states and redacted titles only, signed with
+  HMAC-SHA256.
+
+### Docs
+
+- New [Peers](docs/peers.md) reference with diagrams (one-way control vs
+  two-way peers, pairing, modes, transports), and [Operator
+  MCP](docs/operator-mcp.md#over-the-tunnel-another-server) explains
+  `tunnel connect <machine> --operator` step by step.
+- [API reference](docs/api.md) gains Events, Webhook and Feature → API
+  sections; [Client protocol](docs/protocol.md), [SDK](docs/sdk.md),
+  [Sessions](docs/sessions.md), [Guards](docs/guards.md),
+  [Teams](docs/teams.md), [Agent control](docs/agent-control.md),
+  [Threat model](docs/threat-model.md) and [E2E](docs/e2e.md) are updated.
+
+### Known limits
+
+- Peers: a revoke reaches the other side only over a link; the outbox has
+  no 7-day expiry yet; agent lists are never shared; the browser and SDK
+  clients do not speak `peer`; a `peer rename` is local only; an accepted
+  delegated task keeps running when the delegator revokes. Two recent
+  projects with the same directory name: only the newest is reachable by
+  peers.
+- `pane.process` events always have `exit_code: null`, and `host.notify`
+  covers only the operator's notify tool, not candi's own toasts.
+- Webhook deliveries that fail are not queued on disk; https needs `curl`.
+  Program-status pushes fire only while an operator client watches events,
+  and task pushes only from agents' MCP tools.
+- `host_info` uptime is Linux only. Operator error codes come from refusal
+  texts; a new text may report `failed`.
+- The pane stream cuts off a lagging viewer (it must reopen); over lite,
+  detaching a terminal ends the whole connection.
+- The automatic disk prune runs only while a board runs.
 
 ## [0.47.0] - 2026-12-31
 
@@ -1492,6 +1651,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.48.0]: https://github.com/porcupine-md/jonggrang/compare/v0.47.0...v0.48.0
 [0.47.0]: https://github.com/porcupine-md/jonggrang/compare/v0.46.0...v0.47.0
 [0.46.0]: https://github.com/porcupine-md/jonggrang/compare/v0.45.0...v0.46.0
 [0.45.0]: https://github.com/porcupine-md/jonggrang/compare/v0.44.0...v0.45.0
