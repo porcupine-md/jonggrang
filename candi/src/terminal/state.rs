@@ -507,18 +507,88 @@ impl TerminalState {
         if summary.is_none() {
             self.program_records_live = false;
         }
-        self.set_program_status_at(summary, observed_at)
-            .or_else(|| records_changed.then(TerminalStateMutation::default))
+        if let Some(mutation) = self.set_program_status_at(summary, observed_at) {
+            return Some(mutation);
+        }
+        if !records_changed {
+            return None;
+        }
+        // No authority changed, but a `clear` may have removed the unseen
+        // done/error record a finished program left behind.
+        let lingered = self.state == AgentState::Idle
+            && self.program_status.is_none()
+            && !self.finished_records_linger();
+        if !lingered {
+            return Some(TerminalStateMutation::default());
+        }
+        let previous_agent_label = self.effective_agent_label_with_linger(true);
+        let previous_known_agent = previous_agent_label.and_then(crate::detect::parse_agent_label);
+        let previous_agent_label = previous_agent_label.map(str::to_string);
+        let previous_state = self.state;
+        let now = Instant::now();
+        let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
+        let effective_state_change = self.recompute_effective_state(
+            previous_agent_label,
+            previous_known_agent,
+            previous_state,
+            previous_presentation,
+            now,
+        );
+        let agent_released =
+            effective_state_change.is_some() && self.effective_agent_label().is_none();
+        if agent_released {
+            self.clear_agent_name();
+        }
+        Some(TerminalStateMutation {
+            effective_state_change,
+            session_ref_changed: false,
+            agent_released,
+        })
     }
 
     /// The pane was seen: done/error records are acknowledged, and dropped
     /// when no live program owns them any more. True when records changed.
     pub(crate) fn mark_program_records_seen(&mut self) -> bool {
+        let lingered = self.finished_records_linger();
         let changed = self.program_records.mark_seen(!self.program_records_live);
         if changed {
             self.program_records_revision += 1;
         }
+        if lingered && !self.finished_records_linger() {
+            // The unseen done/error a finished program left was the pane's
+            // only state: with it seen, the pane goes back to plain shell.
+            let previous_agent_label = self.effective_agent_label_with_linger(true);
+            let previous_known_agent =
+                previous_agent_label.and_then(crate::detect::parse_agent_label);
+            let previous_agent_label = previous_agent_label.map(str::to_string);
+            let previous_state = self.state;
+            let now = Instant::now();
+            let previous_presentation =
+                self.effective_presentation_for_state_at(previous_state, now);
+            self.recompute_effective_state(
+                previous_agent_label,
+                previous_known_agent,
+                previous_state,
+                previous_presentation,
+                now,
+            );
+            if self.effective_agent_label().is_none() {
+                self.clear_agent_name();
+            }
+        }
         changed
+    }
+
+    /// A program that reported done/error is gone, nothing else decides the
+    /// pane, and the record is not seen yet: the pane keeps showing it
+    /// finished (idle, unseen) until it is seen or cleared.
+    fn finished_records_linger(&self) -> bool {
+        self.program_status.is_none()
+            && self.hook_authority.is_none()
+            && self.fallback_agent_label().is_none()
+            && self.fallback_state == AgentState::Unknown
+            && !self.fallback_visible_blocker
+            && self.program_records.has_unseen_finished()
     }
 
     fn reset_program_status_at(&mut self, observed_at: Instant) {
@@ -2284,6 +2354,10 @@ impl TerminalState {
     }
 
     pub fn effective_agent_label(&self) -> Option<&str> {
+        self.effective_agent_label_with_linger(self.finished_records_linger())
+    }
+
+    fn effective_agent_label_with_linger(&self, linger: bool) -> Option<&str> {
         if let Some(authority) = self.hook_authority_over_program_status() {
             return Some(authority.agent_label.as_str());
         }
@@ -2294,7 +2368,15 @@ impl TerminalState {
                 .or(self.program_status_fallback_agent_label.as_deref())
                 .or(Some("agent"));
         }
-        self.fallback_agent_label()
+        self.fallback_agent_label().or_else(|| {
+            linger.then(|| {
+                self.program_records
+                    .app_name()
+                    .and_then(crate::detect::parse_agent_label)
+                    .map(crate::detect::agent_label)
+                    .unwrap_or("agent")
+            })
+        })
     }
 
     fn fallback_agent_label(&self) -> Option<&str> {
@@ -2700,7 +2782,11 @@ impl TerminalState {
                 .as_ref()
                 .filter(|authority| self.hook_authority_is_effective(authority))
                 .map(|authority| authority.state)
-                .unwrap_or(self.fallback_state)
+                .unwrap_or(if self.finished_records_linger() {
+                    AgentState::Idle
+                } else {
+                    self.fallback_state
+                })
         };
         let agent_label = self.effective_agent_label().map(str::to_string);
         let known_agent = self.effective_known_agent();
@@ -2818,6 +2904,88 @@ mod tests {
         terminal.set_program_status_at(Some(status), now);
         assert_eq!(terminal.effective_agent_label(), None);
         assert_eq!(terminal.state, AgentState::Idle);
+    }
+
+    fn osc7501(payload: &str) -> crate::terminal::program_status::ProgramStatusUpdate {
+        crate::terminal::program_status::parse_program_status_payload(payload.as_bytes())
+            .expect("valid OSC 7501 payload")
+    }
+
+    #[test]
+    fn unseen_done_keeps_the_pane_finished_after_its_program_exits_until_seen() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.apply_program_status_update_at(&osc7501("state=working:app=e2eapp"), now);
+        assert_eq!(terminal.state, AgentState::Working);
+        terminal.apply_program_status_update_at(
+            &osc7501("state=done:app=e2eapp"),
+            now + Duration::from_millis(1),
+        );
+        assert_eq!(terminal.state, AgentState::Idle);
+        assert_eq!(terminal.effective_agent_label(), Some("agent"));
+
+        let mutation = terminal
+            .clear_program_status_on_exit(now + Duration::from_millis(2))
+            .expect("exit is applied");
+        assert!(!mutation.agent_released);
+        assert!(!terminal.program_status_active());
+        assert_eq!(terminal.state, AgentState::Idle);
+        assert_eq!(terminal.effective_agent_label(), Some("agent"));
+        assert!(terminal.program_records.has_unseen_finished());
+
+        assert!(terminal.mark_program_records_seen());
+        assert!(terminal.program_records.is_empty());
+        assert_eq!(terminal.state, AgentState::Unknown);
+        assert_eq!(terminal.effective_agent_label(), None);
+    }
+
+    #[test]
+    fn unseen_error_lingers_with_a_known_app_label_and_ends_on_clear() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.apply_program_status_update_at(&osc7501("state=error:app=amp"), now);
+        terminal.clear_program_status_on_exit(now + Duration::from_millis(1));
+        assert_eq!(terminal.state, AgentState::Idle);
+        assert_eq!(terminal.effective_agent_label(), Some("amp"));
+
+        let mutation = terminal
+            .apply_program_status_update_at(&osc7501("state=clear"), now + Duration::from_millis(2))
+            .expect("clear changes the records");
+        let change = mutation.effective_state_change.expect("state changes");
+        assert_eq!(change.state, AgentState::Unknown);
+        assert!(mutation.agent_released);
+        assert_eq!(terminal.effective_agent_label(), None);
+    }
+
+    #[test]
+    fn working_records_do_not_linger_after_their_program_exits() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.apply_program_status_update_at(&osc7501("state=working:app=e2eapp"), now);
+        terminal.clear_program_status_on_exit(now + Duration::from_millis(1));
+        assert!(terminal.program_records.is_empty());
+        assert_eq!(terminal.state, AgentState::Unknown);
+        assert_eq!(terminal.effective_agent_label(), None);
+    }
+
+    #[test]
+    fn a_detected_agent_replaces_a_lingering_done() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.apply_program_status_update_at(&osc7501("state=done:app=e2eapp"), now);
+        terminal.clear_program_status_on_exit(now + Duration::from_millis(1));
+        assert_eq!(terminal.effective_agent_label(), Some("agent"));
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Working,
+            false,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(2),
+        );
+        assert_eq!(terminal.effective_agent_label(), Some("pi"));
+        assert_eq!(terminal.state, AgentState::Working);
     }
 
     #[cfg(unix)]

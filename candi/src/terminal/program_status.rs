@@ -351,6 +351,13 @@ impl ProgramStatusRecords {
         changed
     }
 
+    /// True while a done/error record waits to be seen.
+    pub fn has_unseen_finished(&self) -> bool {
+        self.records
+            .values()
+            .any(|stored| !stored.seen && stored.record.state.is_finished())
+    }
+
     /// The record the pane shows: the most urgent, the root winning ties.
     pub fn headline(&self) -> Option<&StoredProgramStatusRecord> {
         self.records.values().max_by(|a, b| {
