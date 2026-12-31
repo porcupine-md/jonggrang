@@ -24,9 +24,11 @@ TOOLS: Dict[str, Any] = {
     'candi_call': (True, False, {'method': 'method', 'params': 'params'}),
     'compact': (True, True, {'action': 'action', 'project': 'project'}),
     'diff': (False, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
-    'events_wait': (True, True, {'cursor': 'cursor', 'kinds': 'kinds', 'output': 'output', 'pane': 'pane', 'project': 'project', 'timeout': 'timeout'}),
+    'events_history': (True, True, {'kinds': 'kinds', 'n': 'n', 'project': 'project', 'projects': 'projects'}),
+    'events_wait': (True, True, {'cursor': 'cursor', 'kinds': 'kinds', 'output': 'output', 'pane': 'pane', 'project': 'project', 'projects': 'projects', 'timeout': 'timeout'}),
     'files_list': (True, True, {'depth': 'depth', 'include_hidden': 'include_hidden', 'limit': 'limit', 'offset': 'offset', 'path': 'path', 'project': 'project'}),
     'files_read': (False, True, {'max_bytes': 'max_bytes', 'path': 'path', 'project': 'project'}),
+    'gate_log': (True, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
     'git_branch_switch': (True, True, {'branch': 'branch', 'create': 'create', 'project': 'project'}),
     'git_branches': (True, True, {'project': 'project', 'remotes': 'remotes'}),
     'git_commit': (True, True, {'message': 'message', 'project': 'project'}),
@@ -188,6 +190,18 @@ class DiffParams(_DiffParamsRequired, total=False):
     task: str
 
 
+class _EventsHistoryParamsRequired(TypedDict):
+    pass
+
+
+class EventsHistoryParams(_EventsHistoryParamsRequired, total=False):
+    """Parameters of ``events_history``."""
+    kinds: List[str]
+    n: int
+    project: str
+    projects: List[str]
+
+
 class _EventsWaitParamsRequired(TypedDict):
     pass
 
@@ -199,6 +213,7 @@ class EventsWaitParams(_EventsWaitParamsRequired, total=False):
     output: str
     pane: str
     project: str
+    projects: List[str]
     timeout: int
 
 
@@ -222,6 +237,16 @@ class _FilesReadParamsRequired(TypedDict):
 
 class FilesReadParams(_FilesReadParamsRequired, total=False):
     """Parameters of ``files_read``."""
+    max_bytes: int
+    project: str
+
+
+class _GateLogParamsRequired(TypedDict):
+    task: str
+
+
+class GateLogParams(_GateLogParamsRequired, total=False):
+    """Parameters of ``gate_log``."""
     max_bytes: int
     project: str
 
@@ -930,7 +955,31 @@ class AsyncTools:
         """
         return await self._tool('diff', {'max_bytes': max_bytes, 'project': project, 'task': task}, False, True)
 
-    async def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, timeout: Optional[int] = None) -> Any:
+    async def events_history(self, *, kinds: Optional[List[str]] = None, n: Optional[int] = None, project: Optional[str] = None, projects: Optional[List[str]] = None) -> Any:
+        """The last n events of the projects in scope, oldest first: the ledger's (task.*,
+        review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's
+        (host.notify, host.confirm_*), in the shapes events_wait returns. For a client
+        that opens and wants recent history before it starts waiting.
+
+        Args:
+            kinds: Only these kinds or kind prefixes, e.g. ["task", "ci"].
+            n: How many events. Default 50, at most 500.
+            project: Only events of this project (name or root path).
+            projects: Only events of these projects (names or root paths).
+
+        Returns: `{events: [...]}`: the last `n` events of the projects in scope, oldest
+        first, in events_wait's shapes: ledger events (task.*, review.*, agent.*,
+        lease.*, operator.*, ci.*, notify.*; events_wait's and events_history's own
+        operator.call entries left out) and host events (host.*) the operator may see.
+        No cursor: start events_wait or events/subscribe without one to go on from now.
+
+        Modes: read-only, control, full.
+        Errors: n must be a positive whole number; events_history takes no pane: it
+        returns ledger and host events
+        """
+        return await self._tool('events_history', {'kinds': kinds, 'n': n, 'project': project, 'projects': projects}, True, True)
+
+    async def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, projects: Optional[List[str]] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
         (workspace.created/closed/focused/renamed,
         tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree;
@@ -939,9 +988,12 @@ class AsyncTools:
         pane.process (foreground program started/exited), pane.output (new output, no
         content, at most 4/s per pane), pane.output_matched), host events (host.notify,
         host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*,
-        review.*, agent.*, lease.*, operator.* — operator actions) of the projects in
-        scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the
-        next call. Without cursor it starts now.
+        review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the
+        board's toasts) of the projects in scope, all behind one cursor. Returns
+        {cursor, events}; pass the cursor to the next call. Without cursor it starts
+        now. Cursors live in this server process (the last 32); an unknown one starts
+        over with reset: true. A client that opted in at initialize can get the same
+        events pushed instead (events/subscribe).
 
         Args:
             cursor: The cursor the previous call returned.
@@ -951,6 +1003,8 @@ class AsyncTools:
                 expression (pane.output_matched).
             pane: Only events of this pane.
             project: Only events of this project (name or root path).
+            projects: Only events of these projects (names or root paths); with project,
+                of any of them.
             timeout: Seconds to wait for an event. Default 30, at most 60; 0 returns at
                 once.
 
@@ -965,7 +1019,7 @@ class AsyncTools:
         Modes: read-only, control, full.
         Errors: output needs pane: the pane whose output to match
         """
-        return await self._tool('events_wait', {'cursor': cursor, 'kinds': kinds, 'output': output, 'pane': pane, 'project': project, 'timeout': timeout}, True, True)
+        return await self._tool('events_wait', {'cursor': cursor, 'kinds': kinds, 'output': output, 'pane': pane, 'project': project, 'projects': projects, 'timeout': timeout}, True, True)
 
     async def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
         """List a folder of a project: entries (folders first) with type, size, mtime and
@@ -1013,6 +1067,28 @@ class AsyncTools:
         max_bytes must be a positive whole number
         """
         return await self._tool('files_read', {'max_bytes': max_bytes, 'path': path, 'project': project}, False, True)
+
+    async def gate_log(self, task: str, *, max_bytes: Optional[int] = None, project: Optional[str] = None) -> Any:
+        """The end of a task's newest gate log (the output of its accept command when
+        task_done ran it), cut at max_bytes from the end at a line start, secrets
+        redacted. For a task that failed its gate.
+
+        Args:
+            max_bytes: Read at most this much of the log's end. Default 65536, at most
+                524288.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+            task: Task id.
+
+        Returns: `{task, path, bytes, truncated, text}`: the end of the task's newest
+        gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the
+        whole log's size, `truncated` when only the last `max_bytes` (from a line start)
+        are in `text`. Secrets in `text` are redacted.
+
+        Modes: read-only, control, full.
+        Errors: no gate log for task <id>; max_bytes must be a positive whole number
+        """
+        return await self._tool('gate_log', {'max_bytes': max_bytes, 'project': project, 'task': task}, True, True)
 
     async def git_branch_switch(self, branch: str, *, create: Optional[bool] = None, project: Optional[str] = None) -> Any:
         """Switch a project to another branch (create: a new one from HEAD). Refused while
@@ -2151,7 +2227,31 @@ class SyncTools:
         """
         return self._run(self._op.diff(max_bytes=max_bytes, project=project, task=task))
 
-    def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, timeout: Optional[int] = None) -> Any:
+    def events_history(self, *, kinds: Optional[List[str]] = None, n: Optional[int] = None, project: Optional[str] = None, projects: Optional[List[str]] = None) -> Any:
+        """The last n events of the projects in scope, oldest first: the ledger's (task.*,
+        review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's
+        (host.notify, host.confirm_*), in the shapes events_wait returns. For a client
+        that opens and wants recent history before it starts waiting.
+
+        Args:
+            kinds: Only these kinds or kind prefixes, e.g. ["task", "ci"].
+            n: How many events. Default 50, at most 500.
+            project: Only events of this project (name or root path).
+            projects: Only events of these projects (names or root paths).
+
+        Returns: `{events: [...]}`: the last `n` events of the projects in scope, oldest
+        first, in events_wait's shapes: ledger events (task.*, review.*, agent.*,
+        lease.*, operator.*, ci.*, notify.*; events_wait's and events_history's own
+        operator.call entries left out) and host events (host.*) the operator may see.
+        No cursor: start events_wait or events/subscribe without one to go on from now.
+
+        Modes: read-only, control, full.
+        Errors: n must be a positive whole number; events_history takes no pane: it
+        returns ledger and host events
+        """
+        return self._run(self._op.events_history(kinds=kinds, n=n, project=project, projects=projects))
+
+    def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, projects: Optional[List[str]] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
         (workspace.created/closed/focused/renamed,
         tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree;
@@ -2160,9 +2260,12 @@ class SyncTools:
         pane.process (foreground program started/exited), pane.output (new output, no
         content, at most 4/s per pane), pane.output_matched), host events (host.notify,
         host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*,
-        review.*, agent.*, lease.*, operator.* — operator actions) of the projects in
-        scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the
-        next call. Without cursor it starts now.
+        review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the
+        board's toasts) of the projects in scope, all behind one cursor. Returns
+        {cursor, events}; pass the cursor to the next call. Without cursor it starts
+        now. Cursors live in this server process (the last 32); an unknown one starts
+        over with reset: true. A client that opted in at initialize can get the same
+        events pushed instead (events/subscribe).
 
         Args:
             cursor: The cursor the previous call returned.
@@ -2172,6 +2275,8 @@ class SyncTools:
                 expression (pane.output_matched).
             pane: Only events of this pane.
             project: Only events of this project (name or root path).
+            projects: Only events of these projects (names or root paths); with project,
+                of any of them.
             timeout: Seconds to wait for an event. Default 30, at most 60; 0 returns at
                 once.
 
@@ -2186,7 +2291,7 @@ class SyncTools:
         Modes: read-only, control, full.
         Errors: output needs pane: the pane whose output to match
         """
-        return self._run(self._op.events_wait(cursor=cursor, kinds=kinds, output=output, pane=pane, project=project, timeout=timeout))
+        return self._run(self._op.events_wait(cursor=cursor, kinds=kinds, output=output, pane=pane, project=project, projects=projects, timeout=timeout))
 
     def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
         """List a folder of a project: entries (folders first) with type, size, mtime and
@@ -2234,6 +2339,28 @@ class SyncTools:
         max_bytes must be a positive whole number
         """
         return self._run(self._op.files_read(max_bytes=max_bytes, path=path, project=project))
+
+    def gate_log(self, task: str, *, max_bytes: Optional[int] = None, project: Optional[str] = None) -> Any:
+        """The end of a task's newest gate log (the output of its accept command when
+        task_done ran it), cut at max_bytes from the end at a line start, secrets
+        redacted. For a task that failed its gate.
+
+        Args:
+            max_bytes: Read at most this much of the log's end. Default 65536, at most
+                524288.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+            task: Task id.
+
+        Returns: `{task, path, bytes, truncated, text}`: the end of the task's newest
+        gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the
+        whole log's size, `truncated` when only the last `max_bytes` (from a line start)
+        are in `text`. Secrets in `text` are redacted.
+
+        Modes: read-only, control, full.
+        Errors: no gate log for task <id>; max_bytes must be a positive whole number
+        """
+        return self._run(self._op.gate_log(max_bytes=max_bytes, project=project, task=task))
 
     def git_branch_switch(self, branch: str, *, create: Optional[bool] = None, project: Optional[str] = None) -> Any:
         """Switch a project to another branch (create: a new one from HEAD). Refused while
