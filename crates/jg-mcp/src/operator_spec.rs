@@ -428,14 +428,14 @@ fn host_docs() -> Vec<ToolDoc> {
     };
     vec![
         d("peer_list",
-          "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, scope, transport, online, last seen, queued, delivered and refused counts).",
-          "[]"),
+          "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.",
+          r#"[{"name": "box", "id": "ab12…", "granted": "read-only", "received": "control", "projects": ["app"], "received_projects": ["api"], "transport": "iroh", "online": "iroh", "queued": 0, "daemon": true, "state": "active", "added": 1798723244, "expires": null}]"#),
         d("peer_status",
           "`{project, peers}`: `peers` as `jonggrang status --peers --json` prints it: per peer its board (tasks, approvals; agents only if shared) within the scope it gives us, the proxy tasks delegated to it, or offline with when it was last seen and what is queued.",
           r#"{"project": "/home/me/code/app", "peers": []}"#),
         d("tunnel_status",
-          "The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections, pairing_offers, peers, ssh and scope {projects (only those in this operator's scope), sessions}.",
-          r#"{"running": true, "node_id": "1289…", "relay": "default (n0)", "mdns": "on", "lite": ["127.0.0.1:7394"], "connections": [], "pairing_offers": 0, "peers": 0, "ssh": false, "scope": {"projects": [], "sessions": []}}"#),
+          "The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections [{device, name, kind, mode, since, transport}; in read-only mode without device and name, like host_info's device names], pairing_offers (a count), ssh and scope {projects (only those in this operator's scope), sessions}.",
+          r#"{"running": true, "node_id": "1289…", "relay": "default (n0)", "mdns": "on", "lite": ["127.0.0.1:7394"], "connections": [{"device": "e6db…", "name": "phone", "kind": "operator", "mode": "control", "since": 1798723244, "transport": "iroh"}], "pairing_offers": 0, "ssh": false, "scope": {"projects": [], "sessions": []}}"#),
         d("tunnel_devices",
           "The `jonggrang tunnel devices --json` array: id, name, mode, connected, added, expires, expired.",
           r#"[{"id": "e6db…", "name": "phone", "mode": "control", "connected": false, "added": 1798723244, "expires": 1798809644, "expired": false}]"#),

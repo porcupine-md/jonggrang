@@ -2938,24 +2938,44 @@ Read-only views of the host's own features: peers, the tunnel, autostart, disk u
 
 ### `peer_list`
 
-The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
 
 No parameters.
 
-**Result** (json): The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, scope, transport, online, last seen, queued, delivered and refused counts).
+**Result** (json): The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"peer_list"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"[]","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"[\n  {\n    \"added\": 1798723244,\n    \"daemon\": true,\n    \"expires\": null,\n    \"granted\": \"read-only\",\n    \"id\": \"ab12…\",\n    \"name\": \"box\",\n    \"online\": \"iroh\",\n    \"projects\": [\n      \"app\"\n    ],\n    \"queued\": 0,\n    \"received\": \"control\",\n    \"received_projects\": [\n      \"api\"\n    ],\n    \"state\": \"active\",\n    \"transport\": \"iroh\"\n  }\n]","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
 
 ```json
-[]
+[
+  {
+    "added": 1798723244,
+    "daemon": true,
+    "expires": null,
+    "granted": "read-only",
+    "id": "ab12…",
+    "name": "box",
+    "online": "iroh",
+    "projects": [
+      "app"
+    ],
+    "queued": 0,
+    "received": "control",
+    "received_projects": [
+      "api"
+    ],
+    "state": "active",
+    "transport": "iroh"
+  }
+]
 ```
 
 ### `peer_status`
@@ -2987,32 +3007,40 @@ The result text, parsed:
 
 ### `tunnel_status`
 
-The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections (in read-only mode without the device ids and names), pairing offers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
 
 No parameters.
 
-**Result** (json): The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections, pairing_offers, peers, ssh and scope {projects (only those in this operator's scope), sessions}.
+**Result** (json): The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections [{device, name, kind, mode, since, transport}; in read-only mode without device and name, like host_info's device names], pairing_offers (a count), ssh and scope {projects (only those in this operator's scope), sessions}.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"tunnel_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"connections\": [],\n  \"lite\": [\n    \"127.0.0.1:7394\"\n  ],\n  \"mdns\": \"on\",\n  \"node_id\": \"1289…\",\n  \"pairing_offers\": 0,\n  \"peers\": 0,\n  \"relay\": \"default (n0)\",\n  \"running\": true,\n  \"scope\": {\n    \"projects\": [],\n    \"sessions\": []\n  },\n  \"ssh\": false\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"connections\": [\n    {\n      \"device\": \"e6db…\",\n      \"kind\": \"operator\",\n      \"mode\": \"control\",\n      \"name\": \"phone\",\n      \"since\": 1798723244,\n      \"transport\": \"iroh\"\n    }\n  ],\n  \"lite\": [\n    \"127.0.0.1:7394\"\n  ],\n  \"mdns\": \"on\",\n  \"node_id\": \"1289…\",\n  \"pairing_offers\": 0,\n  \"relay\": \"default (n0)\",\n  \"running\": true,\n  \"scope\": {\n    \"projects\": [],\n    \"sessions\": []\n  },\n  \"ssh\": false\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
 
 ```json
 {
-  "connections": [],
+  "connections": [
+    {
+      "device": "e6db…",
+      "kind": "operator",
+      "mode": "control",
+      "name": "phone",
+      "since": 1798723244,
+      "transport": "iroh"
+    }
+  ],
   "lite": [
     "127.0.0.1:7394"
   ],
   "mdns": "on",
   "node_id": "1289…",
   "pairing_offers": 0,
-  "peers": 0,
   "relay": "default (n0)",
   "running": true,
   "scope": {

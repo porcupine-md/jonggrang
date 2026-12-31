@@ -2251,10 +2251,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+   * The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
    *
    * Tool `peer_list`; modes: read-only, control, full.
-   * @returns The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, scope, transport, online, last seen, queued, delivered and refused counts).
+   * @returns The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.
    */
   peerList(args?: PeerListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("peer_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -2271,10 +2271,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+   * The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections (in read-only mode without the device ids and names), pairing offers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
    *
    * Tool `tunnel_status`; modes: read-only, control, full.
-   * @returns The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections, pairing_offers, peers, ssh and scope {projects (only those in this operator's scope), sessions}.
+   * @returns The `jonggrang tunnel status --json` document without `ticket`: running, node_id, relay, mdns, lite (addresses), connections [{device, name, kind, mode, since, transport}; in read-only mode without device and name, like host_info's device names], pairing_offers (a count), ssh and scope {projects (only those in this operator's scope), sessions}.
    */
   tunnelStatus(args?: TunnelStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("tunnel_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

@@ -632,7 +632,7 @@ int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, co
 
 /* --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). --- */
 
-/* peer_list: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local. Modes: read-only, control, full. */
+/* peer_list: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local. Modes: read-only, control, full. */
 int jg_op_peer_list(jg_client *c, const char **text, size_t *len);
 
 /* peer_status: Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them. Modes: read-only, control, full. */
@@ -641,7 +641,7 @@ typedef struct {
 } jg_peer_status_args;
 int jg_op_peer_status(jg_client *c, const jg_peer_status_args *a, const char **text, size_t *len);
 
-/* tunnel_status: The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned. Modes: read-only, control, full. */
+/* tunnel_status: The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections (in read-only mode without the device ids and names), pairing offers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned. Modes: read-only, control, full. */
 int jg_op_tunnel_status(jg_client *c, const char **text, size_t *len);
 
 /* tunnel_devices: The devices paired with this host (`jonggrang tunnel devices --json`): id, name, mode, connected, added, expires, expired. Control and full mode only, like host_info's device names. Pairing, revoke and mode stay local. Modes: control, full. */

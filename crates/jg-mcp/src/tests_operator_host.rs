@@ -50,11 +50,18 @@ impl Cli {
                 {"name": "other", "path": self.outside, "running": true, "session": "scratch-op"}
             ]})
         } else if has(&["peer", "list"]) {
-            json!([{"name": "box", "id": "ab12", "online": true}])
+            json!([
+                {"name": "box", "id": "ab12", "online": true,
+                 "projects": ["app", "other"], "received_projects": ["far"]},
+                {"name": "lab", "id": "cd34", "online": false,
+                 "projects": ["other"], "received_projects": null}
+            ])
         } else if has(&["status", "--peers"]) {
             json!({"tasks": [], "peers": [{"peer": "box", "tasks": []}]})
         } else if has(&["tunnel", "status"]) {
             json!({"running": true, "ticket": "jgt1secretish", "node_id": "n1",
+                   "connections": [{"device": "d1", "name": "phone", "kind": "operator",
+                                    "mode": "control", "since": 5, "transport": "iroh"}],
                    "scope": {"projects": [self.inside, self.outside], "sessions": []}})
         } else if has(&["tunnel", "devices"]) {
             json!([{"id": "d1", "name": "phone", "mode": "control"}])
@@ -96,7 +103,14 @@ fn host_tools_run_their_commands_and_stay_in_scope() {
     let run = |argv: &[String]| cli.run(argv);
     let op = Operator::new(cfg(Mode::Control, vec![a.clone()]), &run);
 
-    assert_eq!(call(&op, "peer_list", json!({}))[0]["name"], "box");
+    // Scoped by project "app": only that project's name in each peer's
+    // scope, and "lab" (shares only "other") is left out entirely.
+    let pl = call(&op, "peer_list", json!({}));
+    assert_eq!(pl.as_array().unwrap().len(), 1, "{pl}");
+    assert_eq!(pl[0]["name"], "box");
+    assert_eq!(pl[0]["projects"], json!(["app"]));
+    assert_eq!(pl[0]["received_projects"], json!([]));
+    assert!(!pl.to_string().contains("other"), "{pl}");
     let ps = call(&op, "peer_status", json!({}));
     assert_eq!(ps["peers"][0]["peer"], "box");
     assert_eq!(ps["project"], a.display().to_string());
@@ -104,6 +118,9 @@ fn host_tools_run_their_commands_and_stay_in_scope() {
     let ts = call(&op, "tunnel_status", json!({}));
     assert!(ts.get("ticket").is_none(), "ticket leaked: {ts}");
     assert_eq!(ts["scope"]["projects"], json!([a.display().to_string()]));
+    // Control mode sees who is connected.
+    assert_eq!(ts["connections"][0]["device"], "d1");
+    assert_eq!(ts["connections"][0]["name"], "phone");
 
     assert_eq!(call(&op, "tunnel_devices", json!({}))[0]["name"], "phone");
 
@@ -171,5 +188,26 @@ fn read_only_mode_lists_host_reads_but_not_device_names() {
     let run = |argv: &[String]| cli.run(argv);
     let op = Operator::new(cfg(Mode::ReadOnly, vec![a]), &run);
     assert!(op.call("tunnel_devices", &Map::new()).is_err());
-    assert!(op.call("tunnel_status", &Map::new()).is_ok());
+    // Read-only: connections without device ids or names.
+    let ts = call(&op, "tunnel_status", json!({}));
+    let c = &ts["connections"][0];
+    assert!(c.get("device").is_none() && c.get("name").is_none(), "{ts}");
+    assert_eq!(c["transport"], "iroh");
+    assert!(!ts.to_string().contains("phone") && !ts.to_string().contains("d1"));
+}
+
+#[test]
+fn unscoped_peer_list_is_whole() {
+    let (_d, a, b) = setup();
+    let cli = Cli {
+        calls: RefCell::new(vec![]),
+        inside: a.display().to_string(),
+        outside: b.display().to_string(),
+    };
+    let run = |argv: &[String]| cli.run(argv);
+    let op = Operator::new(cfg(Mode::Control, vec![]), &run);
+    let pl = call(&op, "peer_list", json!({}));
+    assert_eq!(pl.as_array().unwrap().len(), 2);
+    assert_eq!(pl[0]["projects"], json!(["app", "other"]));
+    assert_eq!(pl[0]["received_projects"], json!(["far"]));
 }

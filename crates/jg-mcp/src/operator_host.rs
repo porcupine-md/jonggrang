@@ -30,7 +30,7 @@ pub fn defs() -> Vec<ToolSpec> {
     vec![
         spec("peer_list", true, tool(
             "peer_list",
-            "The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.",
+            "The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.",
             json!({}), &[])),
         spec("peer_status", true, tool(
             "peer_status",
@@ -38,7 +38,7 @@ pub fn defs() -> Vec<ToolSpec> {
             with_project(PROJECT), &[])),
         spec("tunnel_status", true, tool(
             "tunnel_status",
-            "The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.",
+            "The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections (in read-only mode without the device ids and names), pairing offers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.",
             json!({}), &[])),
         spec("tunnel_devices", false, tool(
             "tunnel_devices",
@@ -79,7 +79,15 @@ fn cli(op: &Operator, argv: &[&str]) -> Result<Value, String> {
 
 fn run(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
     match name {
-        "peer_list" => Ok(pretty(&cli(op, &["peer", "list", "--json"])?)),
+        "peer_list" => {
+            let doc = cli(op, &["peer", "list", "--json"])?;
+            let names = if op.cfg.projects.is_empty() && op.cfg.sessions.is_empty() {
+                None
+            } else {
+                Some(scope_names(op)?)
+            };
+            Ok(pretty(&peer_list(doc, names.as_deref())))
+        }
         "peer_status" => {
             let root = resolve(op, args, false)?;
             let r = root.display().to_string();
@@ -142,11 +150,67 @@ fn scope_paths(op: &Operator) -> Result<Vec<PathBuf>, String> {
         .collect())
 }
 
+/// The names of the projects in scope (a peer's scope lists names), and
+/// each path's last part, which is what a project is named by default.
+fn scope_names(op: &Operator) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for p in projects_in_scope(op)? {
+        let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+        let base = p
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(|x| Path::new(x).file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        out.extend(name.into_iter().chain(base));
+    }
+    Ok(out)
+}
+
+/// `peer list --json` for an operator. `scope`: the names of the projects
+/// in its scope, `None` when it has no project or session limit. With a
+/// limit, each peer's `projects` (shared with it) and `received_projects`
+/// (shared with us) keep only those names, and a peer left with neither is
+/// dropped: a scoped device never learns other projects or who has them.
+pub(crate) fn peer_list(doc: Value, scope: Option<&[String]>) -> Value {
+    let (Some(scope), Value::Array(rows)) = (scope, &doc) else {
+        return doc;
+    };
+    let keep = |v: &mut Value| -> bool {
+        match v.as_array_mut() {
+            Some(a) => {
+                a.retain(|p| p.as_str().is_some_and(|x| scope.iter().any(|s| s == x)));
+                !a.is_empty()
+            }
+            None => false,
+        }
+    };
+    let rows = rows
+        .iter()
+        .cloned()
+        .filter_map(|mut r| {
+            let ours = r.get_mut("projects").map(keep).unwrap_or(false);
+            let theirs = r.get_mut("received_projects").map(keep).unwrap_or(false);
+            (ours || theirs).then_some(r)
+        })
+        .collect();
+    Value::Array(rows)
+}
+
 /// `tunnel status --json` for an operator: no ticket (it lets anyone with a
-/// code pair), the daemon's project scope cut to the operator's own.
+/// code pair), the daemon's project scope cut to the operator's own, and in
+/// read-only mode connections without who is connected (`device`, `name`),
+/// as host_info and tunnel_devices keep device identities from read-only.
 pub(crate) fn tunnel_status(op: &Operator, mut doc: Value) -> Value {
     if let Some(o) = doc.as_object_mut() {
         o.remove("ticket");
+    }
+    if op.cfg.mode == crate::operator::Mode::ReadOnly {
+        if let Some(cs) = doc.get_mut("connections").and_then(Value::as_array_mut) {
+            for c in cs.iter_mut().filter_map(Value::as_object_mut) {
+                c.remove("device");
+                c.remove("name");
+            }
+        }
     }
     if let Some(ps) = doc
         .get_mut("scope")

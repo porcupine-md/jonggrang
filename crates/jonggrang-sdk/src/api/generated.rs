@@ -4092,7 +4092,7 @@ impl Call<'_, GitBranchSwitchArgs> {
     }
 }
 
-/// The arguments of `peer_list` (host): The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+/// The arguments of `peer_list` (host): The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PeerListArgs {}
@@ -4153,7 +4153,7 @@ impl Call<'_, PeerStatusArgs> {
     }
 }
 
-/// The arguments of `tunnel_status` (host): The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+/// The arguments of `tunnel_status` (host): The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections (in read-only mode without the device ids and names), pairing offers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TunnelStatusArgs {}
@@ -4901,7 +4901,7 @@ impl<'a> Tools<'a> {
 
     // --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). ---
 
-    /// `peer_list`: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, scope, transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+    /// `peer_list`: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
     ///
     /// Modes: read-only, control, full.
     pub fn peer_list(&self) -> Call<'a, PeerListArgs> {
@@ -4915,7 +4915,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, PeerStatusArgs::new())
     }
 
-    /// `tunnel_status`: The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections, pairing offers, peers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
+    /// `tunnel_status`: The tunnel daemon (`jonggrang tunnel status --json`): running, node id, relay, mDNS, lite addresses, connections (in read-only mode without the device ids and names), pairing offers, ssh and its scope (projects outside this operator's scope left out). The ticket is never returned.
     ///
     /// Modes: read-only, control, full.
     pub fn tunnel_status(&self) -> Call<'a, TunnelStatusArgs> {
