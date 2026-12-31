@@ -52,6 +52,9 @@ assets from GitHub Releases.
      Release for the tag with all five assets, marked as latest.
    - **Homebrew tap** pushes the new `Formula/jonggrang.rb` to the tap.
      See [Homebrew](#homebrew).
+5. Once the GitHub release is published, rebuild and push jonggrang.dev so
+   [jonggrang.dev/changelog](https://jonggrang.dev/changelog) shows the new
+   version. See [Website](#website).
 
 The first release of the Rust binary is `v0.30.0`. Versions continue the npm
 numbering. The old `v0.19.x` and `v0.20.x` releases belong to the JavaScript

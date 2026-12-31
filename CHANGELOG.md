@@ -7,6 +7,149 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-31
+
+### Added
+
+- **candi understands OSC 7501 program status.** Any program in a pane can
+  report `idle`, `working` (with progress), `blocked` (kind `permission`,
+  `question` or `auth`), `done`, `error` (`failed` accepted) or `clear`,
+  with an optional app name, message, title and hierarchical id
+  (`build/test`). The pane's most urgent record drives its tab and sidebar
+  state like candi's own agents (working spinner, "needs you", finished
+  badge). blocked and done raise toasts that name the app and carry the
+  message (`cargo needs attention (permission): …`, `cargo finished: …`;
+  error says "failed"), through the usual notification switches. An unseen
+  done or error keeps its tab ✓ and sidebar entry after the program exits,
+  until you look at the pane or it sends `clear`; working and blocked clear
+  on exit or at the next prompt. candi answers the `OSC 7501 ; ?` support
+  query. Agent hooks and OSC 21337 win over 7501 for the same pane. Limits:
+  4096-byte sequences, 256 records per terminal, base64 fields must decode
+  to UTF-8 without control characters. See
+  [Notifications](docs/notifications.md#program-status-osc-7501).
+- **Activity view** in candi (`prefix+t`, `[keys] activity`, and
+  "activity…" in the global menu): a popup listing every pane in the
+  session, across tabs and spaces, that is blocked, working (with
+  progress) or has an unseen done/error; Enter or a click focuses the pane,
+  `r` refreshes, and it refreshes itself every 2 s while open. See
+  [Keybindings](docs/keybindings.md).
+- Socket API: `pane.program_status` (one pane with `pane_id`, else every
+  pane with records) and the event `pane.program_status_changed`. See
+  [Agent control](docs/agent-control.md#program-status-osc-7501).
+- **`jonggrang open <URL|FILE>`** opens links on the machine you sit at.
+  Inside a candi pane an http(s) URL opens on the attached client (your
+  laptop, also over `attach --remote`); outside candi, with no client
+  attached, or for a file it uses this machine's opener. Panes get
+  `JONGGRANG_OPEN=1` and a `BROWSER` script that calls `jonggrang open`
+  (a `BROWSER` you set in candi's env config is kept), so OAuth logins and
+  `--web` flows land on the laptop. candi's `[open]` config (`local =
+  "allow"`, `remote = "ask"` by default) and `jonggrang attach --open
+  allow|ask|off` set the policy; ask shows the full URL in a y/n prompt.
+  Only http(s), at most 2048 bytes, 5 per minute per pane, and only the
+  most recently active client opens it. See
+  [Remote](docs/remote.md).
+- **Agents resume their own conversation.** After a crash, a server
+  restart, a reboot or a stopped session, `jonggrang up` restarts agents
+  with the session recorded from their own hooks: `claude --resume <id>`,
+  `codex … resume <id>`, `opencode --session <id>`, `pi --session <file>`
+  (other harnesses start fresh). It resumes only the agent's own session,
+  for this project root, never as root and never one session twice. An
+  agent starts fresh (event `agent.resume_skipped`) with `up --fresh`,
+  `resume_agents: false` in jonggrang.yaml, no usable recorded session, or
+  last context use above `restart_fresh_above`. When the harness says the
+  session is gone (claude's `No conversation found …` and the codex,
+  opencode and pi equivalents) `up` forgets it, logs
+  `agent.resume_failed` and restarts the agent fresh in the same pane. See
+  [Teams](docs/teams.md).
+- **`jonggrang autostart enable|disable|status`**: a user service (systemd
+  user unit on Linux, launchd agent on macOS) that at login runs `up
+  --no-interactive` in every recorded project whose team was running.
+  `disable --project P` leaves one project out, `enable --project P` takes
+  that back. See [Guide](docs/guide.md#run-on-a-server-autostart).
+- **Tunnel port forwarding:** `jonggrang tunnel forward <machine>` with
+  `-L [LADDR:]LPORT:RHOST:RPORT` and `-R [RADDR:]RPORT:LHOST:LPORT`
+  (repeatable), in the foreground, reconnecting with backoff; `--open PORT`
+  forwards a free local port to the host's `127.0.0.1:PORT` and opens it in
+  the local browser. Needs mode `control` or `full`. Control devices reach
+  only the host's loopback unless the host runs `tunnel up --forward-allow
+  CIDR|host[:port],…`; `-R` listens only on the host's loopback unless
+  `tunnel up --forward-allow-bind`. The `--session`/`--project` scope does
+  not apply to ports. See [Tunnel](docs/tunnel.md).
+- **`jonggrang tunnel cp [-r] [--force] SRC DST`** copies files both ways,
+  with `machine:path` on one side: mode bits kept, atomic writes, no
+  overwrite without `--force`. Control devices reach only the projects the
+  host shares and its drop dir, and never protected files (env files,
+  credentials, the tunnel dir …), also through symlinks. Forwards and
+  copies show in `tunnel log`; an older host answers with a "too old"
+  error.
+- `tunnel up --port PORT` pins the daemon's UDP port (kept by
+  `--service`).
+- **`jonggrang clean`** frees disk space: removes stale gate dirs under
+  `.git/jg-gate/` and prunes cargo build units in the target dir that no
+  build used for `--older-than` (default `3d`); `--dry-run`, `--gates-only`,
+  `--target-dir`, and `--force` (it refuses while cargo or rustc runs in the
+  project). `jonggrang doctor` gets a `target` check that warns when the
+  target dir is over 50 GB on a disk over 85 % full. See
+  [Commands](docs/commands.md).
+- 8 new end-to-end scenarios (`e2e/39`–`46`): program status, toasts and
+  the done badge, `jonggrang open`, auto-resume and its fallback, tunnel
+  forward/cp and forward after a host restart. The whole suite: 45 pass,
+  1 known failure (`redteam-open`).
+
+### Changed
+
+- Isolated gates run in a fixed pool of slot worktrees
+  (`.git/jg-gate/slot-N`, one lock per slot, reset to HEAD before and after
+  each gate, reclaimed after a crash) instead of a new copy per gate, so
+  cargo reuses build artifacts.
+- A restarted tunnel daemon binds the UDP port it had last time (saved in
+  `ports.json` in the tunnel dir) when it is free, else a new one with a
+  warning.
+- Relaunching an agent in its own candi pane right after it quit is
+  instant: `agent.start` no longer counts the pane's own agent as a name
+  conflict, and a pending launch ends as soon as the pane is back at the
+  shell (the e2e resume-fallback scenario went from 69 s to 12 s).
+
+### Fixed
+
+- Gates filled the disk: a gate copy nested in the project read
+  `.cargo/config.toml` twice, doubling rustflags, so every gate built a
+  second set of every crate in `target/`.
+- Direct-only tunnel clients (no relay, no mDNS) could not reach a
+  restarted host, because the daemon came back on a new random port.
+- An OSC 7501 blocked toast showed the generic text without app or message,
+  and a blocked → done program raised no "finished" toast.
+- `jg-view`'s build script read `syntaxes/` from a path baked in at compile
+  time, which broke once the gate copy that built it was gone.
+- A candi graphics-export test failed with `AlreadyExists` when several
+  test runs ran at once: export files and dirs are now created exclusively,
+  skipping to the next name on a collision.
+- The ESP32 firmware lock (`sdk/esp32-iroh/Cargo.lock`) caught up with
+  jg-tunnel's new dependencies.
+
+### Docs
+
+- The changelog is on the website,
+  [jonggrang.dev/changelog](https://jonggrang.dev/changelog) (also as
+  `/changelog.md` and an Atom feed). [Release](docs/release.md) says to
+  rebuild the site after every release so the page shows the new version.
+- [Notifications](docs/notifications.md), [Agent
+  control](docs/agent-control.md), [Keybindings](docs/keybindings.md),
+  [Remote](docs/remote.md), [Teams](docs/teams.md),
+  [Sessions](docs/sessions.md), [Guide](docs/guide.md),
+  [Tunnel](docs/tunnel.md), [Guards](docs/guards.md),
+  [Commands](docs/commands.md) and [E2E](docs/e2e.md) (the whole suite takes
+  about 15 minutes; how to run a subset) are updated to match.
+
+### Known limits
+
+- `events.subscribe` and `events.wait` cannot filter on
+  `pane.program_status_changed` yet, and the records are not part of
+  `pane.get`/`pane.list`.
+- `tunnel forward` has no background mode: run it in a pane.
+- A port another program took still needs a fresh ticket for direct-only
+  tunnel clients.
+
 ## [0.46.0] - 2026-12-30
 
 ### Added
@@ -1298,6 +1441,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.47.0]: https://github.com/porcupine-md/jonggrang/compare/v0.46.0...v0.47.0
 [0.46.0]: https://github.com/porcupine-md/jonggrang/compare/v0.45.0...v0.46.0
 [0.45.0]: https://github.com/porcupine-md/jonggrang/compare/v0.44.0...v0.45.0
 [0.44.0]: https://github.com/porcupine-md/jonggrang/compare/v0.43.0...v0.44.0
