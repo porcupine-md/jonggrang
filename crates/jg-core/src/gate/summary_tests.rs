@@ -195,3 +195,24 @@ fn run_task_gate_saves_the_log_on_failure_only() {
     assert!(ok.passed && ok.output.trim() == "fine");
     assert!(!d.path().join(".jonggrang/gates/t9-2.log").exists());
 }
+
+#[test]
+fn tail_log_reads_the_newest_log_and_cuts_at_a_line() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(latest_log(d.path(), "t1"), None);
+    assert!(tail_log(d.path(), "t1", 100).is_none());
+    save_log(d.path(), "t1", "", b"old\n").unwrap();
+    save_log(d.path(), "t1-x", "", b"other\n").unwrap();
+    save_log(d.path(), "t1", "# h\n", b"line one\nline two\nline three\n").unwrap();
+    assert_eq!(
+        latest_log(d.path(), "t1").as_deref(),
+        Some(".jonggrang/gates/t1-2.log")
+    );
+    let all = tail_log(d.path(), "t1", 1 << 20).unwrap();
+    assert!(!all.truncated);
+    assert_eq!(all.text, "# h\nline one\nline two\nline three\n");
+    assert_eq!(all.bytes, all.text.len() as u64);
+    let cut = tail_log(d.path(), "t1", 15).unwrap();
+    assert!(cut.truncated);
+    assert_eq!(cut.text, "line three\n");
+}

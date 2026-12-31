@@ -120,6 +120,14 @@ Everything a team shares is in `<project>/.jonggrang/state.db`. Tables:
 each agent). `.jonggrang/` is git-ignored in the project except
 `.jonggrang/memory/`. The event log (`jonggrang events`, NDJSON) is the
 history every report, notification and board update is built from.
+Every `task.*`, `review.*`, `agent.*` and `lease.*` event carries
+`data.delta`: the state the write that logged it left behind, so a watcher
+need not re-read the board. `delta.task` is the event's task (`id, title,
+status, assignee, role, paths, deps, updated_at`, or `null` once it is
+gone), `delta.leases` that task's leases (`glob, holder, acquired_at`) and
+`delta.agent` the event's agent (`id, name, role, kind, status, pane_id,
+context_used, last_seen`) when it is registered. The gate log of a failed
+gate is `.jonggrang/gates/<task>-<n>.log` (the newest has the highest `n`).
 
 ### Identity
 

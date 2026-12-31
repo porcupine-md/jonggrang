@@ -17,6 +17,7 @@ pub mod wait;
 // through `migrate`, so features do not have to share this file.
 pub mod agents;
 pub mod cancel;
+pub mod delta;
 pub mod fresh;
 pub mod handoff;
 pub mod leasereq;
@@ -929,7 +930,11 @@ impl SqliteLedger {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .ctx("begin")?;
+        let before = delta::last_seq(&tx);
         let v = f(&tx)?;
+        if let Some(after) = before {
+            delta::attach(&tx, after);
+        }
         tx.commit().ctx("commit")?;
         Ok(v)
     }
@@ -2395,6 +2400,36 @@ impl Ledger for SqliteLedger {
                 .ctx("events")?;
             let rows = st
                 .query_map([seq], |r| {
+                    let data: String = r.get(5)?;
+                    Ok(Event {
+                        seq: r.get(0)?,
+                        at: r.get(1)?,
+                        kind: r.get(2)?,
+                        task_id: r.get(3)?,
+                        agent: r.get(4)?,
+                        data: serde_json::from_str(&data)
+                            .unwrap_or(serde_json::Value::String(data)),
+                    })
+                })
+                .ctx("events")?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().ctx("events")
+        })
+    }
+}
+
+impl SqliteLedger {
+    /// Up to `limit` events with seq below `before` (`None`: the newest),
+    /// newest first: page backwards through the log.
+    pub fn events_page(&self, before: Option<i64>, limit: usize) -> Result<Vec<Event>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare(
+                    "SELECT seq, at, kind, task_id, agent, data FROM events \
+                     WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
+                )
+                .ctx("events")?;
+            let rows = st
+                .query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
                     let data: String = r.get(5)?;
                     Ok(Event {
                         seq: r.get(0)?,

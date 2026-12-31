@@ -1781,3 +1781,47 @@ fn finish_commits_a_resolved_merge() {
     assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
     assert_eq!(git(&root, &["show", "HEAD:a.txt"]).trim(), "resolved");
 }
+
+#[test]
+fn board_events_carry_the_state_their_write_left() {
+    let (_d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    l.add_task(nt("a", &["src/**"])).unwrap();
+    let t = l.next_task("w1").unwrap().unwrap();
+    let ev = l.events_since(0).unwrap();
+    let added = ev.iter().find(|e| e.kind == "task.added").unwrap();
+    // The write that added it saw it queued; the claim happened later.
+    assert_eq!(added.data["delta"]["task"]["status"], "queued");
+    assert_eq!(added.data["delta"]["task"]["paths"], json!(["src/**"]));
+    let claimed = ev.iter().rev().find(|e| e.kind == "task.claimed").unwrap();
+    let d = &claimed.data["delta"];
+    assert_eq!(d["task"]["id"], json!(t.id));
+    assert_eq!(d["task"]["status"], "claimed");
+    assert_eq!(d["task"]["assignee"], "w1");
+    assert_eq!(d["leases"][0]["glob"], "src/**");
+    assert_eq!(d["agent"]["name"], "w1");
+    // Other kinds are left alone.
+    let s = l
+        .emit("x.one", Some(&t.id), Some("w1"), json!({"a": 1}))
+        .unwrap();
+    let e = l.events_since(s - 1).unwrap();
+    assert_eq!(e[0].data, json!({"a": 1}));
+}
+
+#[test]
+fn events_page_walks_back_from_the_newest() {
+    let (_d, l) = setup();
+    let seqs: Vec<i64> = (0..5)
+        .map(|i| l.emit("x.n", None, None, json!({ "i": i })).unwrap())
+        .collect();
+    let p = l.events_page(None, 2).unwrap();
+    assert_eq!(
+        p.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [seqs[4], seqs[3]]
+    );
+    let p = l.events_page(Some(seqs[3]), 10).unwrap();
+    assert_eq!(
+        p.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [seqs[2], seqs[1], seqs[0]]
+    );
+}

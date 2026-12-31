@@ -45,31 +45,8 @@ impl std::fmt::Display for Exit {
 pub fn save_log(root: &Path, task: &str, header: &str, output: &[u8]) -> Option<String> {
     let dir = root.join(LOG_DIR);
     std::fs::create_dir_all(&dir).ok()?;
-    let name: String = task
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let name = if name.is_empty() { "gate".into() } else { name };
-    let prefix = format!("{name}-");
-    let next = std::fs::read_dir(&dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let f = e.file_name().to_string_lossy().into_owned();
-            f.strip_prefix(&prefix)?
-                .strip_suffix(".log")?
-                .parse::<u64>()
-                .ok()
-        })
-        .max()
-        .unwrap_or(0)
-        + 1;
+    let name = log_name(task);
+    let next = last_log_number(&dir, &name).unwrap_or(0) + 1;
     let mut n = next;
     loop {
         let rel = format!("{LOG_DIR}/{name}-{n}.log");
@@ -89,6 +66,86 @@ pub fn save_log(root: &Path, task: &str, header: &str, output: &[u8]) -> Option<
             Err(_) => return None,
         }
     }
+}
+
+/// The file-name stem of `task`'s gate logs.
+fn log_name(task: &str) -> String {
+    let name: String = task
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        "gate".into()
+    } else {
+        name
+    }
+}
+
+/// The highest `<name>-<n>.log` number in `dir`.
+fn last_log_number(dir: &Path, name: &str) -> Option<u64> {
+    let prefix = format!("{name}-");
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let f = e.file_name().to_string_lossy().into_owned();
+            f.strip_prefix(&prefix)?
+                .strip_suffix(".log")?
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+}
+
+/// The newest gate log of `task`, root-relative (`.jonggrang/gates/<task>-<n>.log`).
+pub fn latest_log(root: &Path, task: &str) -> Option<String> {
+    let name = log_name(task);
+    let n = last_log_number(&root.join(LOG_DIR), &name)?;
+    Some(format!("{LOG_DIR}/{name}-{n}.log"))
+}
+
+/// The end of a task's newest gate log ([`tail_log`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogTail {
+    /// Root-relative path of the log.
+    pub path: String,
+    /// The log's whole size in bytes.
+    pub bytes: u64,
+    /// Only the last `max_bytes` were read (cut at a line start).
+    pub truncated: bool,
+    /// The text read (lossy UTF-8, not redacted).
+    pub text: String,
+}
+
+/// The last `max_bytes` of `task`'s newest gate log (from the first line
+/// start inside them when cut); None when the task has none.
+pub fn tail_log(root: &Path, task: &str, max_bytes: u64) -> Option<LogTail> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = latest_log(root, task)?;
+    let mut f = std::fs::File::open(root.join(&path)).ok()?;
+    let bytes = f.metadata().ok()?.len();
+    let start = bytes.saturating_sub(max_bytes);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let truncated = start > 0;
+    if truncated {
+        if let Some(i) = buf.iter().position(|b| *b == b'\n') {
+            buf.drain(..=i);
+        }
+    }
+    Some(LogTail {
+        path,
+        bytes,
+        truncated,
+        text: String::from_utf8_lossy(&buf).into_owned(),
+    })
 }
 
 /// What the recognisers found.
