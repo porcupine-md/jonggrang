@@ -385,7 +385,7 @@ The device's mode on B picks the tool set, as in [Modes](#modes):
 
 | Device mode on B | Operator tools |
 |---|---|
-| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`); other tools are refused |
+| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff`); other tools are refused |
 | `control` | every tool but `candi_call`; the risky ones wait for a confirm on B |
 | `full` | every tool, no confirm (`candi_call` only with `operator.candi_call: true` in B's global team file). Note that `full` also allows a shell and the ssh stream on B, not bound by the scope ([Tunnel: Modes in practice](tunnel.md#modes-in-practice)) |
 
@@ -515,8 +515,8 @@ not built.
 
 | Mode | Tools listed | Risky actions |
 |---|---|---|
-| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read` | not listed, and refused if called |
-| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's. See [Confirm](#confirm) |
+| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
+| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
 The secret guards are on in every mode. The operator never returns env,
@@ -621,6 +621,15 @@ then watch the team with `team_status` and `events_wait`.
 | watching | `events_wait` | see [Watching](#watching) |
 | files | `diff` | the working-tree diff against HEAD, or `task`: that task's changeset; `max_bytes` (default 64 KiB, at most 512 KiB) |
 | | `files_read` | `path` inside the project; `max_bytes` as above. Env files, credentials, the bot store and `local-mcp.toml` are refused, also through a symlink |
+| | `files_list` | `path` (a folder, default the root), `depth` (default 1, at most 8), `include_hidden`, `offset`/`limit` (default 500, at most 2000): entries, folders first, with `type`, `size`, `mtime` (Unix seconds), `git` (git's two-letter status, `??` untracked) and `git_changed` on a folder holding a change. `.git` and secret files are left out; the walk stops at 20000 entries (`capped`) |
+| | `grep` | `pattern` (extended regex; `fixed` for a literal), `path`, `ignore_case`, `max` (default 100, at most 1000): `{path, line, text}` matches over tracked and untracked, not ignored, text files (git grep; `--no-index` outside git); `truncated` when there were more. Secret files are skipped |
+| git | `git_status` | branch, upstream, ahead/behind, `staged` / `unstaged` (`{path, status, from?}`), `untracked`, `conflicted`. Secret files are left out |
+| | `git_log` | `n` (default 30, at most 500), `offset`, `path`: commits newest first (`commit`, `short`, `author`, `date`, `parents`, `subject`); `next_offset` while there may be more |
+| | `git_branches` | local branches (`remotes: true` adds remote-tracking ones): current, upstream, ahead/behind, last commit |
+| | `git_diff` | the diff as JSON: files (`path`, `from`, `status`, `binary`, `additions`, `deletions`, `hunks` with `lines`). `against`: `head` (default, working tree vs HEAD), `staged`, `unstaged`; `path`; pages by `offset` (files), `max_files` (default 100) and `max_bytes` (default 64 KiB, at most 1 MiB; a file too big alone is cut, `truncated`); `next_offset` for the next page. Untracked files are in `git_status`, not here |
+| | `git_stage`, `git_unstage` | `paths`: stage (git add, deletions too) or unstage (the working tree is kept); returns `git_status`. Secret files and paths outside the project are refused |
+| | `git_commit` | `message`: commit what is staged, as your git identity; refused with nothing staged. **confirm** in control mode |
+| | `git_branch_switch` | `branch`, `create`: switch (or create from HEAD); refused while the working tree has uncommitted changes (untracked files aside). **confirm** in control mode |
 | raw | `candi_call` | `method`, `params`: any candi API method without a tool of its own; see [candi_call](#candi_call) |
 
 The candi tools see only the operator's session, and in it only the
