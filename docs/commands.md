@@ -82,7 +82,7 @@
 | `jonggrang board` | the interactive board. It runs the orchestrator loop |
 | `jonggrang board hide\|show\|toggle\|status` | take the board pane out of the layout (it keeps running) and put it back. See [Hide the board](teams.md#hide-the-board) |
 | `jonggrang watch` | the same loop as plain text. Exits when every task is done |
-| `jonggrang status` | the board once: tasks, agents, leases, recent events |
+| `jonggrang status [--watch] [--peers]` | the board once: tasks, agents, leases, recent events. `--watch` redraws every second. `--peers` adds each paired peer's board within the scope it gives us (tasks, approvals; agents only if shared), the proxy tasks delegated to it, and offline peers with when they were last seen and what is queued for them. See [Peers: combined board](peers.md#combined-board) |
 | `jonggrang files` | the read-only file viewer. `--diffs` opens on the uncommitted changes, `--changes` on recent task commits, `--issues` on the open issues. See [Files and git](files-and-git.md) |
 | `jonggrang git` | the git UI: stage, commit, branches, stash, push and pull |
 | `jonggrang tab kinds` | what candi's **New tab** choice offers here: `shell files git board`, plus `changes` / `issues` when the team file has those tabs. `--json` |

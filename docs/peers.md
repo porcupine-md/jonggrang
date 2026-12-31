@@ -1,9 +1,9 @@
 # Peers: jonggrang talking to jonggrang (design)
 
-**Status: planned.** This page is a design. **None of the commands, flags,
-files or MCP tools on this page exist yet.** `jonggrang peer …`,
-`name@peer` addresses and `status --peers` are proposals. What works today
-is the one-way [tunnel](tunnel.md).
+**Status: being built.** This page started as a design. Pairing and
+messages (phase 1), task delegation and `jonggrang status --peers` (phase
+2) exist; see [Proposed commands and tools](#proposed-commands-and-tools)
+for what is there. The one-way [tunnel](tunnel.md) is unchanged.
 
 `jonggrang peers` lets jonggrang on one server and jonggrang on another
 know each other and talk both ways. Agents send messages across servers.
@@ -294,14 +294,54 @@ B) and cannot have `deps`.
 
 ### Combined board
 
-`jonggrang status --peers` shows the local board plus each peer's board as
-far as the peer's scope allows: agents, tasks, approvals. It reads them
-over the peer stream with the existing operator read tools (`team_status`,
-`task_list`). The board gets a `peers` tab later.
+`jonggrang status --peers` shows the local board plus a **PEERS** section,
+one block per paired peer (`--json`: a `peers` array next to the local
+board; `--watch` redraws both):
+
+```
+ PEERS
+   @a  online/iroh · read-only here, control there
+     api  3 tasks · 1 approval · 1 done · 1 running
+       ✔ api-schema  done      Users schema
+       ● api-routes  running   Routes
+       ◇ api-docs    approval  Docs
+       approval api-docs  code ✔, security …
+       agents: not shared
+     delegated from here:
+       ● users-schema@a  running  Users schema
+   @c  offline, last seen 3h ago · control here, read-only there · 2 queued
+     delegated from here:
+       ◆ ci-fix@c  blocked  Users schema  (needs a token)
+     1 task offer(s) waiting here: jonggrang peer offers
+```
+
+- **Online peer**: its boards, one per project in the scope it gives us,
+  read live over the peer link (`board_get` / `board`, below) through
+  this server's tunnel daemon. Each board has the project, its tasks (id,
+  title, status, deps), approvals with their review lanes, and counts per
+  status. The peer builds it from its ledger with the same fields as the
+  operator's `team_status` and cuts it to our scope before it leaves:
+  **agents, and the assignee names that would reveal them, only when the
+  peer shares them**, which no option does yet (`agents: not shared`).
+  Leases, events, goals, paths, gates and memory never leave. A board
+  too large for one line drops its finished tasks first (`finished tasks
+  left out`).
+- **Offline peer** (or no daemon here): `offline, last seen …` from the
+  last link event in `tunnel.log`, and how many messages and task
+  envelopes from this project wait in its outbox (`N queued`).
+- **What this side knows** about each peer, online or not: the proxy
+  tasks delegated to it from here (`id@peer` and their status), and its
+  task offers waiting here. These are read from the local ledger and
+  never sent.
+- A peer whose jonggrang predates boards shows `board: the peer's
+  jonggrang does not serve boards (upgrade it)`; messages and tasks still
+  work.
+
+The board gets a `peers` tab later.
 
 ## Proposed commands and tools
 
-Phase 1 and the phase 2 delegation exist; `jonggrang status --peers` (the combined board) is still planned.
+Phase 1, the phase 2 delegation and `jonggrang status --peers` (the combined board) exist.
 
 | Command or tool | Phase | What |
 |---|---|---|
@@ -321,7 +361,7 @@ Phase 1 and the phase 2 delegation exist; `jonggrang status --peers` (the combin
 | `jonggrang peer refuse <peer/id> [--reason T]` | 2 | refuse an offer; the peer's proxy ends with the reason |
 | `task_wait {on: "id@peer"}` | 2 | wait for a peer's task |
 | `task_get {id: "id@peer"}` | 2 | a peer task's status and result |
-| `jonggrang status --peers` | 2 | the combined board |
+| `jonggrang status --peers [--watch] [--json]` | 2 | the combined board: the local board plus each peer's board in scope, proxy tasks, offline peers with last seen and queued |
 
 Every command takes `--json`. `invite`, `add`, `remove`, `mode` and `scope`
 refuse to run for an agent.
@@ -360,7 +400,16 @@ A new stream kind over the existing tunnel, both transports:
   `out_of_scope`, `mode`, `too_large`, `rate_limited`). A refusal is final:
   the sender gets it as a link message from `jonggrang`.
 - Types: `msg` (phase 1); `task_offer`, `task_accept`, `task_refuse`,
-  `task_event`, `task_result`, `board_get`, `board` (phase 2).
+  `task_event`, `task_result` (phase 2).
+- Board reads (feature `board` in the hello; sent only when both sides
+  have it): `{"type":"board_get","id":ULID,"project":P}` (empty `P`:
+  every project in our scope there) is answered on the same link with
+  `{"type":"board","id":ULID,"board":{…}}` (`{"boards":[…]}` for an empty
+  project) or `…,"error":"out_of_scope"}`. They are not stored, numbered
+  or acked: a read lost with the link just fails (10 s timeout), and
+  they do not count against the message rate limits. Logged as
+  `board_out` / `board_in` (ids and projects, not contents). The tunnel
+  control socket asks one with `{"op":"peer_board","peer":ID,"project":P}`.
 - Flow control: at most 64 unacked envelopes in flight.
 
 The pairing exchange rides the tunnel's `pair` stream (iroh, or lite on

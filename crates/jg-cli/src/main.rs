@@ -227,6 +227,12 @@ enum Cmd {
         /// Redraw every second until Ctrl-C.
         #[arg(long, short)]
         watch: bool,
+        /// Also show each paired peer's board (tasks, approvals; agents
+        /// only if shared) within the scope it gives us, proxy tasks
+        /// delegated to it, and offline peers with when they were last
+        /// seen and what is queued for them.
+        #[arg(long)]
+        peers: bool,
     },
     /// Hook entry point for agents: native JSON on stdin, decision on stdout.
     Hook {
@@ -924,7 +930,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Memory(c) => memory::run(&project::open(&root)?, c, json),
         Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
         Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),
-        Cmd::Status { watch } => board::status(&project::open(&root)?, watch, json),
+        Cmd::Status { watch, peers } => board::status(&project::open(&root)?, watch, peers, json),
         Cmd::Mcp { who, .. } => link::mcp(&root, who.agent),
         Cmd::Up(a) => {
             if cli.root.is_none() {

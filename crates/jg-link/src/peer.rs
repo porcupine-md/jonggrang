@@ -431,7 +431,77 @@ impl Outbox for LedgerPeerIo {
     }
 }
 
+/// The whole board of one project for a peer's `board_get`: the same
+/// fields as the operator's `team_status` (tasks, agents, approvals). The
+/// link cuts it to the peer's scope (`jg_tunnel::peer::board_view`)
+/// before it leaves, so nothing here is sent as is.
+pub fn board_json(l: &SqliteLedger) -> anyhow::Result<serde_json::Value> {
+    use serde_json::json;
+    let agents = l.list_agents()?;
+    let name = |id: &str| {
+        agents
+            .iter()
+            .find(|a| a.id.as_str() == id)
+            .map(|a| a.name.to_string())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let tasks = l.list_tasks(None)?;
+    let rows: Vec<serde_json::Value> = tasks
+        .iter()
+        .map(|t| {
+            let mut v = json!({"id": t.id, "title": t.title, "status": t.status.as_str()});
+            if let Some(a) = &t.assignee {
+                v["assignee"] = json!(name(a));
+            }
+            if !t.deps.is_empty() {
+                v["deps"] = json!(t.deps);
+            }
+            v
+        })
+        .collect();
+    let approvals: Vec<serde_json::Value> = tasks
+        .iter()
+        .filter(|t| t.status == jg_proto::TaskStatus::Approval)
+        .map(|t| {
+            let lanes: Vec<serde_json::Value> = l
+                .review_lanes(&t.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|x| json!({"lane": x.lane, "approved": x.approved}))
+                .collect();
+            let mut v = json!({"id": t.id, "title": t.title, "lanes": lanes});
+            if let Some(a) = &t.assignee {
+                v["assignee"] = json!(name(a));
+            }
+            v
+        })
+        .collect();
+    let task_of = |id: &str| {
+        tasks
+            .iter()
+            .find(|t| t.assignee.as_deref() == Some(id) && !t.status.is_finished())
+            .map(|t| t.id.clone())
+    };
+    let agents: Vec<serde_json::Value> = agents
+        .iter()
+        .map(|a| {
+            json!({"name": a.name, "role": a.role.as_str(), "status": a.status,
+                   "task": task_of(&a.id)})
+        })
+        .collect();
+    Ok(json!({"tasks": rows, "approvals": approvals, "agents": agents}))
+}
+
 impl Inbox for LedgerPeerIo {
+    fn board(&self, _peer: &Peer, project: &str) -> Result<serde_json::Value, String> {
+        let (_, l) = self
+            .ledgers()
+            .into_iter()
+            .find(|(r, _)| project_name(r).as_deref() == Some(project))
+            .ok_or_else(|| "out_of_scope".to_string())?;
+        board_json(&l).map_err(|e| format!("reading the board: {e}"))
+    }
+
     fn deliver(&self, peer: &Peer, env: &Envelope) -> AckStatus {
         if env.kind != "msg" && !env.kind.is_empty() {
             if env.kind.starts_with("task_") {

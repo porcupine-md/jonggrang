@@ -72,6 +72,7 @@ async fn server(base: &Path, host: &str, project: &str) -> Server {
     let io = LedgerPeerIo::new(Box::new(move || vec![r.clone()]));
     io.spawn_poller(Duration::from_millis(100));
     let tunnel = TunnelDir::new(home.join("tunnel"));
+    tunnel.ensure().unwrap();
     let mut cfg = DaemonConfig::new(tunnel.clone());
     cfg.relay = Relay::Disabled;
     cfg.address_lookup = false;
@@ -84,7 +85,10 @@ async fn server(base: &Path, host: &str, project: &str) -> Server {
         inbox: io.inbox(),
         wake: io.wake(),
     };
+    // The control socket, as `tunnel up` serves it (`status --peers`).
+    let listener = jg_tunnel::ctl::bind(&tunnel.ctl_socket()).unwrap();
     let d = Daemon::start(cfg).await.unwrap();
+    tokio::spawn(jg_tunnel::ctl::serve(d.clone(), listener));
     Server {
         d,
         root,
@@ -307,5 +311,119 @@ async fn peer_tasks_offer_accept_refuse_auto_and_revoke_across_two_servers() {
     assert_eq!(b.proxy("auto-one@a").as_task().status, TaskStatus::Blocked);
 
     a.d.shutdown().await;
+    b.d.shutdown().await;
+}
+
+/// `status --peers` across two servers: beta reads alpha's board over the
+/// link through its daemon's control socket, cut to the scope alpha gives
+/// it (`api`: tasks, approvals; no agents, no assignees); its proxy tasks
+/// to alpha show under alpha; a stopped alpha shows offline, last seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_status_board_across_two_servers() {
+    let t = tempfile::tempdir().unwrap();
+    let a = server(t.path(), "alpha", "api").await;
+    let b = server(t.path(), "beta", "web").await;
+    let addr = a.d.lite_addrs()[0];
+    let mut o = a.d.offer_peer_pair(
+        PeerMode::ReadOnly,
+        vec!["api".into()],
+        None,
+        Duration::from_secs(60),
+    );
+    let code = o.code.clone();
+    let approver = tokio::spawn(async move {
+        if let Some(r) = o.requests.recv().await {
+            r.answer(Answer::Approve);
+        }
+    });
+    let join = PeerJoin {
+        code,
+        name_there: "b".into(),
+        name_here: "a".into(),
+        transport: Some("lite".into()),
+        lite: vec![b.d.lite_addrs()[0].to_string()],
+        peer_lite: vec![addr.to_string()],
+        ..Default::default()
+    };
+    b.d.pair_peer_lite(addr, a.d.id(), &join, grant)
+        .await
+        .unwrap();
+    approver.await.unwrap();
+    let aid = a.d.id().to_string();
+
+    let l = a.ledger();
+    l.add_task(new_task("api-schema")).unwrap();
+    let claimed = l.next_task("worker-2").unwrap().unwrap();
+    assert_eq!(claimed.id, "api-schema");
+    l.add_task(new_task("api-routes")).unwrap();
+    // A delegation from beta (refused: alpha gave beta read-only).
+    b.delegate(&aid, "a", "nope");
+
+    let read = |tunnel: TunnelDir, root: PathBuf| {
+        tokio::task::spawn_blocking(move || {
+            crate::peer::board::collect(&tunnel, &SqliteLedger::open(&root).unwrap()).unwrap()
+        })
+    };
+    let mut rows = vec![];
+    for _ in 0..100 {
+        rows = read(b.tunnel.clone(), b.root.clone()).await.unwrap();
+        if rows.first().is_some_and(|r| !r.boards.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let pa = &rows[0];
+    assert_eq!(pa.name, "a");
+    assert_eq!(pa.online.as_deref(), Some("lite"));
+    assert_eq!(pa.boards.len(), 1, "{pa:?}");
+    let board = &pa.boards[0];
+    assert_eq!(board["project"], "api");
+    let ids: Vec<&str> = board["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&"api-schema") && ids.contains(&"api-routes"),
+        "{ids:?}"
+    );
+    let text = board.to_string();
+    for hidden in ["worker-2", "schema/**", "add the schema", "lead"] {
+        assert!(!text.contains(hidden), "{hidden} leaked: {text}");
+    }
+    until("proxy refused", || b.proxy("nope@a").status == "refused").await;
+    let rows = read(b.tunnel.clone(), b.root.clone()).await.unwrap();
+    assert_eq!(rows[0].proxies[0].task_id, "nope");
+    let out = crate::peer::board::peers_text(&rows, jg_tunnel::store::now());
+    assert!(out.contains("@a  online/lite"), "{out}");
+    assert!(out.contains("api-schema"), "{out}");
+    assert!(out.contains("nope@a"), "{out}");
+
+    // Alpha's board does not reach beyond the scope it gave: beta's `web`
+    // is not alpha's to show, and alpha sees beta's `web` only.
+    let back =
+        a.d.peer_board(b.d.id().to_string().as_str(), "api", Duration::from_secs(5))
+            .await;
+    assert_eq!(back.unwrap_err(), "out_of_scope");
+
+    // Alpha stops: offline, last seen, a message queued for it.
+    a.d.shutdown().await;
+    SqliteInbox::open(&b.root)
+        .unwrap()
+        .send("lead", "lead@a", "still there?")
+        .ok();
+    let mut rows = vec![];
+    for _ in 0..100 {
+        rows = read(b.tunnel.clone(), b.root.clone()).await.unwrap();
+        if rows[0].online.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(rows[0].online.is_none(), "{:?}", rows[0]);
+    assert!(rows[0].boards.is_empty());
+    let out = crate::peer::board::peers_text(&rows, jg_tunnel::store::now());
+    assert!(out.contains("offline, last seen"), "{out}");
     b.d.shutdown().await;
 }

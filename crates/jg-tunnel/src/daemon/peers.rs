@@ -744,6 +744,26 @@ impl Daemon {
         self.inner.peers.links.online(peer)
     }
 
+    /// Reads the board of `project` on the peer `peer` (its id; empty
+    /// project: its only one in our scope) over the live link, cut to the
+    /// scope it gives us. Offline: an error, and a dial is started.
+    pub async fn peer_board(
+        &self,
+        peer: &str,
+        project: &str,
+        wait: Duration,
+    ) -> Result<serde_json::Value, String> {
+        if self.peer_online(peer).is_none() {
+            self.dial_due(Some(peer));
+            return Err("offline".into());
+        }
+        let state = self.inner.peers.states.lock().unwrap().get(peer).cloned();
+        match state {
+            Some(st) => st.board(project, wait).await,
+            None => Err("offline".into()),
+        }
+    }
+
     /// Closes every live peer link (daemon shutdown).
     pub(crate) fn close_peer_links(&self) {
         let ids: Vec<String> = self

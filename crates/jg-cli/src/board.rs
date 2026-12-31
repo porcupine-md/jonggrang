@@ -332,18 +332,33 @@ fn recent_events(p: &Project, n: usize) -> anyhow::Result<Vec<Event>> {
     Ok(ev[ev.len().saturating_sub(n)..].to_vec())
 }
 
-pub fn status(p: &Project, watch: bool, json: bool) -> anyhow::Result<i32> {
+pub fn status(p: &Project, watch: bool, peers: bool, json: bool) -> anyhow::Result<i32> {
+    // The local board, plus with `--peers` each peer's board (read over
+    // the tunnel daemon) and what this side knows about it.
+    let frame = |p: &Project| -> anyhow::Result<String> {
+        let mut f = render(p, &snapshot(p, 8)?, None);
+        if peers {
+            let rows = crate::peer::board::collect_here(&p.ledger)?;
+            f.push_str(&crate::peer::board::peers_text(&rows, now() as u64));
+        }
+        Ok(f)
+    };
     if json {
         let s = snapshot(p, 8)?;
-        print_json(&snapshot_json(p, &s));
+        let mut v = snapshot_json(p, &s);
+        if peers {
+            let rows = crate::peer::board::collect_here(&p.ledger)?;
+            v["peers"] = crate::peer::board::peers_json(&rows);
+        }
+        print_json(&v);
         return Ok(0);
     }
     if !watch {
-        print!("{}", render(p, &snapshot(p, 8)?, None));
+        print!("{}", frame(p)?);
         return Ok(0);
     }
     loop {
-        let frame = render(p, &snapshot(p, 8)?, None);
+        let frame = frame(p)?;
         let mut o = std::io::stdout();
         let _ = write!(
             o,

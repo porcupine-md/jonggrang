@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::tunnel::{self, print, short, PAIR_TTL_SECS};
 
+pub mod board;
 mod tasks;
 #[cfg(all(test, unix))]
 mod tests;

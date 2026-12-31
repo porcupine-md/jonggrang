@@ -45,6 +45,14 @@ impl Inbox for RecInbox {
         self.got.lock().unwrap().push(env.clone());
         AckStatus::Delivered
     }
+
+    fn board(&self, _peer: &Peer, project: &str) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({
+            "tasks": [{"id": "t1", "title": project, "status": "running",
+                       "assignee": "worker-1", "goal": "secret"}],
+            "leases": [{"glob": "src/**"}],
+        }))
+    }
 }
 
 /// One server in a test: its id, its row for the other side, its queues.
@@ -55,6 +63,8 @@ struct Side {
     inbox: Arc<RecInbox>,
     state: Arc<PeerState>,
     v: u32,
+    /// Hello features (`None`: this build's).
+    features: Option<Vec<String>>,
 }
 
 impl Side {
@@ -66,12 +76,16 @@ impl Side {
             inbox: Arc::new(RecInbox::default()),
             state: PeerState::new(),
             v: PEER_VERSION,
+            features: None,
         }
     }
 
     fn ctx(&self, close: watch::Receiver<Option<(u32, String)>>) -> LinkCtx {
         let mut local = Hello::local(&self.id, "me");
         local.v = self.v;
+        if let Some(f) = &self.features {
+            local.features = f.clone();
+        }
         LinkCtx {
             local,
             peer: self.other.clone(),
@@ -470,8 +484,11 @@ async fn newer_protocol_is_refused_cleanly() {
 fn hello_negotiation() {
     let local = Hello::local("a", "a");
     let mut remote = Hello::local("b", "b");
-    remote.features = vec!["msg".into(), "task".into(), "board".into()];
-    assert_eq!(negotiate(&local, &remote, "b").unwrap(), ["msg", "task"]);
+    remote.features = vec!["msg".into(), "task".into(), "board".into(), "x".into()];
+    assert_eq!(
+        negotiate(&local, &remote, "b").unwrap(),
+        ["msg", "task", "board"]
+    );
     remote.features = vec!["msg".into()];
     assert_eq!(negotiate(&local, &remote, "b").unwrap(), ["msg"]);
     assert!(negotiate(&local, &remote, "c")
@@ -766,4 +783,78 @@ async fn over_iroh_peer_key_in_device_key_out() {
     ta.close().await;
     tb.close().await;
     td.close().await;
+}
+
+#[tokio::test]
+async fn peer_board_read_over_the_link_is_cut_to_scope() {
+    let (a, b) = pair();
+    // Offline: no link yet.
+    assert_eq!(
+        a.state.board("", Duration::from_secs(1)).await.unwrap_err(),
+        "offline"
+    );
+    let (ca, ea, _cb, _eb) = link(&a, &b);
+    until("link up", || a.state.link_has("board") == Some(true)).await;
+    let all = a.state.board("", Duration::from_secs(5)).await.unwrap();
+    let boards = all["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 1);
+    assert_eq!(boards[0]["project"], "api");
+    assert_eq!(boards[0]["tasks"][0]["id"], "t1");
+    let text = all.to_string();
+    for hidden in ["worker-1", "secret", "src/**"] {
+        assert!(!text.contains(hidden), "{hidden} leaked: {text}");
+    }
+    // A named project out of the scope b gives a.
+    let e = a.state.board("other", Duration::from_secs(5)).await;
+    assert_eq!(e.unwrap_err(), "out_of_scope");
+    // Both ways at once, and boards do not disturb messages.
+    a.outbox.push("host-b", msg("lead", "api", "hi")).unwrap();
+    let back = b.state.board("api", Duration::from_secs(5)).await.unwrap();
+    assert_eq!(back["project"], "api");
+    until("msg delivered", || b.inbox.got.lock().unwrap().len() == 1).await;
+    ca.send(Some((crate::daemon::CLOSE_DONE, "bye".into())))
+        .unwrap();
+    ea.await.unwrap().unwrap();
+    until("link down", || a.state.link_has("board").is_none()).await;
+}
+
+#[tokio::test]
+async fn peer_board_needs_the_feature_on_both_sides() {
+    let (a, mut b) = pair();
+    b.features = Some(vec!["msg".into(), "task".into()]);
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    until("link up", || a.state.link_has("msg") == Some(true)).await;
+    let e = a.state.board("", Duration::from_secs(1)).await.unwrap_err();
+    assert!(e.contains("upgrade"), "{e}");
+}
+
+#[test]
+fn board_lines_round_trip() {
+    let g = Line::BoardGet(BoardGet {
+        id: "01J".into(),
+        project: "api".into(),
+    });
+    let text = String::from_utf8(g.encode()).unwrap();
+    assert!(text.contains(r#""type":"board_get""#), "{text}");
+    assert_eq!(Line::decode(text.trim().as_bytes()).unwrap(), g);
+    let r = Line::Board(BoardReply {
+        id: "01J".into(),
+        board: None,
+        error: Some("out_of_scope".into()),
+    });
+    let text = String::from_utf8(r.encode()).unwrap();
+    assert!(text.contains(r#""type":"board""#), "{text}");
+    assert_eq!(Line::decode(text.trim().as_bytes()).unwrap(), r);
+}
+
+#[test]
+fn big_boards_drop_finished_tasks_first() {
+    let task = |i: usize, st: &str| serde_json::json!({"id": format!("t{i}"), "title": "x".repeat(2000), "status": st});
+    let mut tasks: Vec<_> = (0..400).map(|i| task(i, "done")).collect();
+    tasks.push(task(9999, "running"));
+    let b = fit_board(serde_json::json!({"boards": [{"project": "api", "tasks": tasks}]})).unwrap();
+    assert_eq!(b["boards"][0]["trimmed"], true);
+    assert_eq!(b["boards"][0]["tasks"].as_array().unwrap().len(), 1);
+    let small = fit_board(serde_json::json!({"tasks": [task(1, "done")]})).unwrap();
+    assert!(small.get("trimmed").is_none());
 }

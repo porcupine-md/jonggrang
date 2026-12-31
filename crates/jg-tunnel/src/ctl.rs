@@ -174,6 +174,7 @@ async fn handle(d: Daemon, s: UnixStream) -> Result<()> {
             result
         }
         "peers" => peers::list(&d, &mut w).await,
+        "peer_board" => peers::board(&d, &req, &mut w).await,
         "peer_invite" => peers::invite(&d, &req, &mut r, &mut w).await,
         "peer_add" => peers::add(&d, &req, &mut r, &mut w).await,
         other => send(&mut w, &json!({"error": format!("unknown op {other:?}")})).await,

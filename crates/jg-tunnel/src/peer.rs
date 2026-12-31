@@ -13,6 +13,10 @@
 //!   dedupe for 7 days, at most [`MAX_IN_FLIGHT`] unacked, [`MAX_BODY`]
 //!   bodies, per-peer rate limits, mode and project scope, and a close
 //!   (revoke, mode change) that the other side learns as a [`Bye`].
+//! - [`BoardGet`] / [`BoardReply`]: a read of the peer's board on the live
+//!   link (feature `board`; not stored, not acked: an answer or nothing),
+//!   asked with [`PeerState::board`], served by [`Inbox::board`] and cut to
+//!   the peer's scope by [`board_view`].
 //! - [`Outbox`] / [`Inbox`]: where envelopes come from and go to; the
 //!   messages layer backs them with the project ledger ([`MemOutbox`] is
 //!   the in-memory one).
@@ -29,7 +33,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use crate::pair_uri::{PairUri, PairUriError};
 use crate::store::{log_event, now, write_private_atomic, Devices, Event, TunnelDir};
@@ -40,7 +44,7 @@ pub const PEER_ALPN: &[u8] = b"jonggrang/peer/1";
 /// The peer protocol version in [`Hello::v`].
 pub const PEER_VERSION: u32 = 1;
 /// The features this build can carry on a link.
-pub const FEATURES: &[&str] = &["msg", "task"];
+pub const FEATURES: &[&str] = &["msg", "task", "board"];
 /// Largest envelope body, in bytes.
 pub const MAX_BODY: usize = 64 * 1024;
 /// Longest line on a peer stream (a body JSON-escaped, plus the fields).
@@ -460,12 +464,35 @@ pub struct Bye {
     pub reason: String,
 }
 
+/// `{"type":"board_get","id":…,"project":…}`: asks for the board of
+/// `project` on the other side; empty: every project in our scope there,
+/// answered as `{"boards":[…]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardGet {
+    pub id: String,
+    #[serde(default)]
+    pub project: String,
+}
+
+/// `{"type":"board","id":…,"board":{…}}` or `…,"error":…}`: the answer to
+/// the [`BoardGet`] with that id, already cut to the asker's scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardReply {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One line on the stream after the hellos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line {
     Envelope(Envelope),
     Ack(Ack),
     Bye(Bye),
+    BoardGet(BoardGet),
+    Board(BoardReply),
 }
 
 impl Line {
@@ -479,6 +506,8 @@ impl Line {
             Line::Envelope(e) => serde_json::to_value(e),
             Line::Ack(a) => serde_json::to_value(a).map(|v| tagged("ack", v)),
             Line::Bye(b) => serde_json::to_value(b).map(|v| tagged("bye", v)),
+            Line::BoardGet(b) => serde_json::to_value(b).map(|v| tagged("board_get", v)),
+            Line::Board(b) => serde_json::to_value(b).map(|v| tagged("board", v)),
         }
         .expect("serializes");
         let mut out = serde_json::to_vec(&v).expect("serializes");
@@ -491,6 +520,8 @@ impl Line {
         Ok(match v.get("type").and_then(|t| t.as_str()) {
             Some("ack") => Line::Ack(serde_json::from_value(v)?),
             Some("bye") => Line::Bye(serde_json::from_value(v)?),
+            Some("board_get") => Line::BoardGet(serde_json::from_value(v)?),
+            Some("board") => Line::Board(serde_json::from_value(v)?),
             Some(_) => Line::Envelope(serde_json::from_value(v)?),
             None => bail!("peer line without a type"),
         })
@@ -544,6 +575,103 @@ pub trait Inbox: Send + Sync {
     /// scope): `Delivered` once it is stored, or a refusal such as
     /// `UnknownAgent`.
     fn deliver(&self, peer: &Peer, env: &Envelope) -> AckStatus;
+
+    /// The whole board of `project` here (a project in `peer`'s scope,
+    /// already checked), as JSON: `tasks`, `approvals`, `agents`. The link
+    /// cuts it to the peer's scope with [`board_view`] before it leaves.
+    fn board(&self, peer: &Peer, project: &str) -> Result<serde_json::Value, String> {
+        let _ = (peer, project);
+        Err("this server does not serve boards".into())
+    }
+}
+
+/// How long [`PeerState::board`] waits for the answer by default.
+pub const BOARD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What of a board a peer may see: the project name, its tasks (id,
+/// title, status, deps), approvals (id, title, lanes) and counts per
+/// status. Agents, and the assignee names that would reveal them, only
+/// with `agents` (a peer's agents are not shared yet: `peer scope
+/// --agents` does not exist). Leases, events, memory, paths, gates and
+/// goals never leave. Unknown fields of `full` are dropped, so a richer
+/// board source cannot widen what a peer sees.
+pub fn board_view(full: &serde_json::Value, project: &str, agents: bool) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+    let pick = |v: &Value, keys: &[&str]| -> Value {
+        let mut m = Map::new();
+        for k in keys {
+            match v.get(*k) {
+                Some(x) if !x.is_null() => {
+                    m.insert((*k).to_string(), x.clone());
+                }
+                _ => {}
+            }
+        }
+        Value::Object(m)
+    };
+    let list = |k: &str| full[k].as_array().cloned().unwrap_or_default();
+    let task_keys: &[&str] = if agents {
+        &["id", "title", "status", "deps", "assignee"]
+    } else {
+        &["id", "title", "status", "deps"]
+    };
+    let tasks: Vec<Value> = list("tasks").iter().map(|t| pick(t, task_keys)).collect();
+    let mut counts = Map::new();
+    for t in &tasks {
+        if let Some(st) = t["status"].as_str() {
+            let n = counts.get(st).and_then(Value::as_u64).unwrap_or(0);
+            counts.insert(st.to_string(), json!(n + 1));
+        }
+    }
+    let approval_keys: &[&str] = if agents {
+        &["id", "title", "lanes", "assignee"]
+    } else {
+        &["id", "title", "lanes"]
+    };
+    let approvals: Vec<Value> = list("approvals")
+        .iter()
+        .map(|t| pick(t, approval_keys))
+        .collect();
+    let mut out = json!({
+        "project": project,
+        "counts": counts,
+        "tasks": tasks,
+        "approvals": approvals,
+        "agents_shared": agents,
+    });
+    if agents {
+        out["agents"] = json!(list("agents")
+            .iter()
+            .map(|a| pick(a, &["name", "role", "status", "task"]))
+            .collect::<Vec<_>>());
+    }
+    out
+}
+
+/// Fits a board answer (one board, or `{"boards":[…]}`) in one peer line:
+/// drops finished tasks (done, cancelled) first, marking each board
+/// `trimmed`; still too large: an error.
+fn fit_board(mut board: serde_json::Value) -> Result<serde_json::Value, String> {
+    let room = MAX_PEER_LINE - 1024;
+    let size = |b: &serde_json::Value| serde_json::to_vec(b).map(|v| v.len()).unwrap_or(usize::MAX);
+    if size(&board) <= room {
+        return Ok(board);
+    }
+    let trim = |b: &mut serde_json::Value| {
+        if let Some(ts) = b["tasks"].as_array_mut() {
+            ts.retain(|t| !matches!(t["status"].as_str(), Some("done" | "cancelled")));
+        }
+        b["trimmed"] = true.into();
+    };
+    match board["boards"].as_array_mut() {
+        Some(bs) => bs.iter_mut().for_each(trim),
+        None => trim(&mut board),
+    }
+    if size(&board) <= room {
+        Ok(board)
+    } else {
+        Err("the board is too large to send".into())
+    }
 }
 
 /// One peer's queue: the last `seq` given out, and the unacked envelopes.
@@ -683,11 +811,100 @@ struct RecvState {
 #[derive(Debug, Default)]
 pub struct PeerState {
     recv: Mutex<RecvState>,
+    boards: Mutex<Boards>,
+    /// Woken when a board read was queued for the live link.
+    board_wake: Notify,
 }
+
+/// Board reads to and from one peer.
+#[derive(Debug, Default)]
+struct Boards {
+    /// The live link's token and negotiated features (`None`: offline).
+    live: Option<(u64, Vec<String>)>,
+    /// Reads waiting to go out on the link.
+    queue: Vec<BoardGet>,
+    /// Reads sent (or queued), by id, and who waits for each.
+    pending: HashMap<String, oneshot::Sender<Result<serde_json::Value, String>>>,
+}
+
+static LINK_TOKENS: AtomicU64 = AtomicU64::new(1);
 
 impl PeerState {
     pub fn new() -> Arc<PeerState> {
         Arc::new(PeerState::default())
+    }
+
+    /// Whether a link is up and carries `feature`.
+    pub fn link_has(&self, feature: &str) -> Option<bool> {
+        let b = self.boards.lock().unwrap();
+        b.live.as_ref().map(|(_, f)| f.iter().any(|x| x == feature))
+    }
+
+    /// Reads the peer's board of `project` (empty: its only project in
+    /// our scope there) over the live link, cut to the scope it gives us.
+    /// Errors: offline, an older peer without `board`, its refusal (out of
+    /// scope), or no answer within `wait`.
+    pub async fn board(&self, project: &str, wait: Duration) -> Result<serde_json::Value, String> {
+        let id = new_ulid();
+        let rx = {
+            let mut b = self.boards.lock().unwrap();
+            match &b.live {
+                None => return Err("offline".into()),
+                Some((_, f)) if !f.iter().any(|x| x == "board") => {
+                    return Err("the peer's jonggrang does not serve boards (upgrade it)".into())
+                }
+                _ => {}
+            }
+            let (tx, rx) = oneshot::channel();
+            b.pending.insert(id.clone(), tx);
+            b.queue.push(BoardGet {
+                id: id.clone(),
+                project: project.to_string(),
+            });
+            rx
+        };
+        self.board_wake.notify_one();
+        let got = tokio::time::timeout(wait, rx).await;
+        self.boards.lock().unwrap().pending.remove(&id);
+        match got {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err("the link closed before the answer".into()),
+            Err(_) => Err(format!("no answer within {} s", wait.as_secs())),
+        }
+    }
+
+    fn link_up(&self, features: &[String]) -> u64 {
+        let token = LINK_TOKENS.fetch_add(1, Ordering::SeqCst);
+        self.boards.lock().unwrap().live = Some((token, features.to_vec()));
+        token
+    }
+
+    /// The link `token` ended: reads still waiting on it fail.
+    fn link_down(&self, token: u64) {
+        let mut b = self.boards.lock().unwrap();
+        if b.live.as_ref().is_some_and(|(t, _)| *t == token) {
+            b.live = None;
+            b.queue.clear();
+            for (_, tx) in b.pending.drain() {
+                let _ = tx.send(Err("the link closed before the answer".into()));
+            }
+        }
+    }
+
+    fn take_board_gets(&self) -> Vec<BoardGet> {
+        std::mem::take(&mut self.boards.lock().unwrap().queue)
+    }
+
+    fn board_answered(&self, r: BoardReply) {
+        let tx = self.boards.lock().unwrap().pending.remove(&r.id);
+        if let Some(tx) = tx {
+            let res = match (r.board, r.error) {
+                (_, Some(e)) => Err(e),
+                (Some(b), None) => Ok(b),
+                (None, None) => Err("empty board answer".into()),
+            };
+            let _ = tx.send(res);
+        }
     }
 
     /// Checks size, rate, mode and scope, then delivers. The status to ack.
@@ -959,11 +1176,28 @@ where
     });
 
     let peer_id = ctx.peer.id.clone();
+    let token = ctx.state.link_up(&features);
     // Envelopes sent on this link and not acked yet, by seq.
     let mut in_flight: BTreeMap<u64, String> = BTreeMap::new();
     let mut sent_upto = 0u64;
     let end = loop {
         // Send what fits.
+        let gets = ctx.state.take_board_gets();
+        if !gets.is_empty() {
+            let mut batch = Vec::new();
+            for g in gets {
+                ctx.log("board_out", format!("{} project {:?}", g.id, g.project));
+                batch.extend_from_slice(&Line::BoardGet(g).encode());
+            }
+            if let Err(e) = async {
+                w.write_all(&batch).await?;
+                w.flush().await
+            }
+            .await
+            {
+                break LinkEnd::Lost(format!("writing: {e}"));
+            }
+        }
         if in_flight.len() < MAX_IN_FLIGHT {
             let mut batch = Vec::new();
             for e in ctx.outbox.unacked(&peer_id) {
@@ -993,8 +1227,10 @@ where
             }
         }
         let wake = ctx.wake.clone();
+        let state = ctx.state.clone();
         tokio::select! {
             _ = wake.notified() => {}
+            _ = state.board_wake.notified() => {}
             changed = ctx.close.changed() => {
                 let v = ctx.close.borrow().clone();
                 match (changed, v) {
@@ -1033,6 +1269,18 @@ where
                             }
                         }
                     }
+                    Ok(Line::BoardGet(g)) => {
+                        let reply = answer_board_get(&ctx, &g);
+                        ctx.log(
+                            "board_in",
+                            format!("{} project {:?}: {}", g.id, g.project, reply.error.as_deref().unwrap_or("served")),
+                        );
+                        let line = Line::Board(reply).encode();
+                        if let Err(e) = async { w.write_all(&line).await?; w.flush().await }.await {
+                            break LinkEnd::Lost(format!("writing: {e}"));
+                        }
+                    }
+                    Ok(Line::Board(b)) => ctx.state.board_answered(b),
                     Ok(Line::Ack(a)) => {
                         in_flight.remove(&a.seq);
                         ctx.outbox.acked(&peer_id, &a);
@@ -1051,9 +1299,51 @@ where
         }
     };
     reader.abort();
+    ctx.state.link_down(token);
     let _ = w.shutdown().await;
     ctx.log("disconnect", format!("{end:?}"));
     Ok(end)
+}
+
+/// Answers a [`BoardGet`] from the peer: only for projects in its scope
+/// (any mode may read), each cut to that scope with [`board_view`]. An
+/// empty project: every project in scope, as `{"boards":[…]}` (one that
+/// cannot be read here shows as `{"project","error"}`).
+pub fn serve_board(
+    peer: &Peer,
+    inbox: &dyn Inbox,
+    project: &str,
+) -> Result<serde_json::Value, String> {
+    let one = |p: &str| inbox.board(peer, p).map(|full| board_view(&full, p, false));
+    if project.is_empty() {
+        let boards: Vec<serde_json::Value> = peer
+            .projects
+            .iter()
+            .filter(|p| peer.in_scope(p))
+            .map(|p| one(p).unwrap_or_else(|e| serde_json::json!({"project": p, "error": e})))
+            .collect();
+        return fit_board(serde_json::json!({ "boards": boards }));
+    }
+    match peer.in_scope(project) {
+        false => Err("out_of_scope".to_string()),
+        true => one(project).and_then(fit_board),
+    }
+}
+
+fn answer_board_get(ctx: &LinkCtx, g: &BoardGet) -> BoardReply {
+    let res = serve_board(&ctx.peer, ctx.inbox.as_ref(), &g.project);
+    match res {
+        Ok(b) => BoardReply {
+            id: g.id.clone(),
+            board: Some(b),
+            error: None,
+        },
+        Err(e) => BoardReply {
+            id: g.id.clone(),
+            board: None,
+            error: Some(e),
+        },
+    }
 }
 
 // ---- over iroh ------------------------------------------------------------------------

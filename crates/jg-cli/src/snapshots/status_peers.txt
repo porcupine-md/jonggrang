@@ -1,0 +1,15 @@
+
+ PEERS
+   @a  online/iroh · read-only here, control there
+     api  3 tasks · 1 approval · 1 done · 1 running
+       ✔ api-schema  done      Users schema
+       ● api-routes  running   Routes
+       ◇ api-docs    approval  Docs
+       approval api-docs  code ✔, security …
+       agents: not shared
+     delegated from here:
+       ● users-schema@a  running  Users schema
+   @c  offline, last seen 3h ago · control here, read-only there · 2 queued
+     delegated from here:
+       ◆ ci-fix@c  blocked  Users schema  (needs a token)
+     1 task offer(s) waiting here: jonggrang peer offers

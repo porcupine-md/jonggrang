@@ -1,6 +1,9 @@
 //! The control socket's peer ops (`jonggrang peer …`):
 //!
 //! - `{"op":"peers"}` → `{"peers":[{"id","online":"iroh"|"lite"|null,"queued":N}]}`
+//! - `{"op":"peer_board","peer":ID,"project":P|"","wait":secs}` →
+//!   `{"board":{…}}` (cut to the scope the peer gives us) or
+//!   `{"unavailable":why}` (offline, older peer, out of scope, no answer).
 //! - `{"op":"peer_invite","mode":M,"projects":[P…],"expires":secs|null,"ttl":secs,"lite":bool}`
 //!   → `{"code","ticket","ttl","host_id","name"[,"lite":[ADDR…]]}`, then for
 //!   the request that gives the code `{"request":{"device","name","mode",
@@ -69,6 +72,32 @@ pub(super) async fn list(d: &Daemon, w: &mut OwnedWriteHalf) -> Result<()> {
         })
         .collect();
     send(w, &json!({ "peers": rows })).await
+}
+
+/// `peer_board`: one peer's board over its live link.
+pub(super) async fn board(d: &Daemon, req: &Value, w: &mut OwnedWriteHalf) -> Result<()> {
+    let peer = req["peer"].as_str().unwrap_or_default();
+    let project = req["project"].as_str().unwrap_or_default();
+    let wait = Duration::from_secs(
+        req["wait"]
+            .as_u64()
+            .unwrap_or(crate::peer::BOARD_TIMEOUT.as_secs())
+            .clamp(1, 60),
+    );
+    if !project.is_empty() && !valid_project(project) {
+        return send(
+            w,
+            &json!({"error": format!("bad project name {project:?}")}),
+        )
+        .await;
+    }
+    if d.peer_store().get(peer).is_none() {
+        return send(w, &json!({"error": format!("no peer {peer}")})).await;
+    }
+    match d.peer_board(peer, project, wait).await {
+        Ok(b) => send(w, &json!({ "board": b })).await,
+        Err(e) => send(w, &json!({ "unavailable": e })).await,
+    }
 }
 
 pub(super) async fn invite<R: AsyncBufRead + Unpin>(
