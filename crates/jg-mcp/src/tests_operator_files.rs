@@ -375,3 +375,73 @@ fn operator_git_writes_need_control_and_confirm() {
     assert!(confirm_reason("git_branch_switch", &Map::new()).is_some());
     assert!(confirm_reason("git_stage", &Map::new()).is_none());
 }
+
+#[test]
+fn operator_files_refuse_pathspec_magic() {
+    let d = tempfile::tempdir().unwrap();
+    // The project is a subdirectory: `:/` would name the whole repository.
+    let outer = repo(d.path());
+    let root = outer.join("src");
+    let r = no_cli;
+    let allow = |_: &Ask| Verdict::Once;
+    let op = Operator::new(cfg(Mode::Control, vec![root.clone()]), &r).with_confirmer(&allow);
+    for bad in [":/", ":(top)", ":(glob)**", ":!x"] {
+        for (tool, a) in [
+            ("files_list", json!({"path": bad})),
+            ("grep", json!({"pattern": "needle", "path": bad})),
+            ("git_log", json!({"path": bad})),
+            ("git_diff", json!({"path": bad})),
+            ("git_stage", json!({"paths": [bad]})),
+            ("git_unstage", json!({"paths": [bad]})),
+        ] {
+            let e = op.call(tool, &args(a)).unwrap_err();
+            assert!(e.contains("refused"), "{tool} {bad}: {e}");
+        }
+    }
+    // Paths are literal: a glob names no file.
+    let l = json_of(op.call("git_log", &args(json!({"path": "*"}))));
+    assert!(l["commits"].as_array().unwrap().is_empty(), "{l}");
+    let l = json_of(op.call("git_log", &args(json!({"path": "a.txt"}))));
+    assert_eq!(l["commits"].as_array().unwrap().len(), 1, "{l}");
+}
+
+#[test]
+fn operator_git_stage_never_stages_secrets() {
+    let d = tempfile::tempdir().unwrap();
+    let root = repo(d.path());
+    // A tracked key, changed afterwards; a dir with an env file and a key.
+    std::fs::write(root.join("id_rsa"), "old").unwrap();
+    git(&root, &["add", "id_rsa"]);
+    git(&root, &["commit", "-qm", "key"]);
+    std::fs::write(root.join("id_rsa"), "new").unwrap();
+    std::fs::write(root.join(".env"), "SECRET_NEEDLE=2\n").unwrap();
+    std::fs::create_dir_all(root.join("conf")).unwrap();
+    std::fs::write(root.join("conf/.env"), "X=1\n").unwrap();
+    std::fs::write(root.join("conf/id_rsa"), "k").unwrap();
+    std::fs::write(root.join("conf/ok.txt"), "fine\n").unwrap();
+    let r = no_cli;
+    let allow = |_: &Ask| Verdict::Once;
+    let op = Operator::new(cfg(Mode::Control, vec![root.clone()]), &r).with_confirmer(&allow);
+    for p in [".", "conf"] {
+        let s = json_of(op.call("git_stage", &args(json!({"paths": [p]}))));
+        assert!(
+            names(&s, "staged").contains(&"conf/ok.txt".to_string()),
+            "{s}"
+        );
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["diff", "--cached", "--name-only"])
+        .output()
+        .unwrap();
+    let staged = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(staged.trim(), "conf/ok.txt", "{staged}");
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["ls-files", "conf"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "conf/ok.txt");
+}

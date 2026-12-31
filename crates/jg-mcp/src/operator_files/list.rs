@@ -1,6 +1,6 @@
 //! `files_list` (a paged tree walk with git flags) and `grep` (git grep,
 //! capped). Secrets are left out of both, never just masked.
-use super::{flag, inside, is_secret, num, Git, SECRET_EXCLUDES};
+use super::{flag, inside, is_secret, num, spec, Git, SECRET_EXCLUDES};
 use crate::operator::Operator;
 use crate::operator_tools::resolve;
 use crate::{opt_str, pretty, req_str, ToolOut};
@@ -186,7 +186,7 @@ pub(crate) fn grep(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         cmd.arg("-i");
     }
     cmd.args(["-e", &pattern, "--"]);
-    cmd.arg(if rel.is_empty() { "." } else { &rel });
+    cmd.arg(spec(&rel));
     cmd.args(SECRET_EXCLUDES);
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

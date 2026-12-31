@@ -62,6 +62,10 @@ pub(crate) fn inside(root: &Path, rel: &str) -> Result<String, String> {
     if Path::new(rel).is_absolute() {
         return Err("path must be relative to the project root".into());
     }
+    // `:/`, `:(top)`, `:(glob)…`: git pathspec magic escapes the root.
+    if rel.starts_with(':') {
+        return Err(format!("refused: {rel} is not a plain path"));
+    }
     if rel.split('/').any(|c| c == "..") {
         return Err(format!("refused: {rel} is outside the project"));
     }
@@ -81,6 +85,16 @@ pub(crate) fn inside(root: &Path, rel: &str) -> Result<String, String> {
         }
     }
     Ok(rel.to_string())
+}
+
+/// A path checked by [`inside`] as a git pathspec: `.` for the root, else
+/// `:(literal)<rel>` so no glob or magic in the name is interpreted.
+pub(crate) fn spec(rel: &str) -> String {
+    if rel.is_empty() || rel == "." {
+        ".".into()
+    } else {
+        format!(":(literal){rel}")
+    }
 }
 
 /// A whole-number argument: `def` when absent, at most `cap`.

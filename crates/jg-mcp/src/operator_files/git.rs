@@ -1,7 +1,7 @@
 //! The git tab: status, log, branches and a structured, paged diff (read
 //! tools), and stage, unstage, commit and branch switch (control mode).
 //! Paths are relative to the project root; secrets never show up.
-use super::{flag, inside, is_secret, num, paths, Git, SECRET_EXCLUDES};
+use super::{flag, inside, is_secret, num, paths, spec, Git, SECRET_EXCLUDES};
 use crate::operator::Operator;
 use crate::operator_tools::resolve;
 use crate::{opt_str, pretty, req_str, ToolOut};
@@ -141,14 +141,14 @@ pub(crate) fn log(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         return Ok(pretty(&json!({"commits": [], "offset": offset})));
     }
     let (n_s, skip) = (format!("-n{n}"), format!("--skip={offset}"));
-    let path = if rel.is_empty() { "." } else { &rel };
+    let path = spec(&rel);
     let out = g.run(&[
         "log",
         &n_s,
         &skip,
         "--format=%H%x1f%h%x1f%an%x1f%aI%x1f%P%x1f%s%x1e",
         "--",
-        path,
+        &path,
     ])?;
     let commits: Vec<Value> = out
         .split('\x1e')
@@ -319,11 +319,7 @@ pub(crate) fn diff(root: &Path, args: &Map<String, Value>) -> Result<Value, Stri
         a.extend(extra.iter().map(|s| s.to_string()));
         a.extend(base.iter().cloned());
         a.push("--".into());
-        a.push(if rel.is_empty() {
-            ".".into()
-        } else {
-            rel.clone()
-        });
+        a.push(spec(&rel));
         a.extend(SECRET_EXCLUDES.iter().map(|s| s.to_string()));
         a
     };
@@ -497,17 +493,81 @@ pub(crate) fn diff_tool(op: &Operator, args: &Map<String, Value>) -> ToolOut {
 pub(crate) fn stage(op: &Operator, args: &Map<String, Value>, add: bool) -> ToolOut {
     let root = resolve(op, args, false)?;
     let g = Git::open(&root)?;
-    let list = paths(&root, args)?;
-    let mut a: Vec<&str> = if add {
-        vec!["add", "--"]
-    } else if g.has_head() {
-        vec!["restore", "--staged", "--"]
-    } else {
-        vec!["rm", "--cached", "-r", "-q", "--"]
-    };
-    a.extend(list.iter().map(String::as_str));
+    let specs: Vec<String> = paths(&root, args)?.iter().map(|p| spec(p)).collect();
+    if !add {
+        let mut a: Vec<&str> = if g.has_head() {
+            vec!["restore", "--staged", "--"]
+        } else {
+            vec!["rm", "--cached", "-r", "-q", "--"]
+        };
+        a.extend(specs.iter().map(String::as_str));
+        g.run(&a)?;
+        return Ok(pretty(&status(&root)?));
+    }
+    let before = index_entries(&g, &specs)?;
+    let mut a: Vec<&str> = vec!["add", "--"];
+    a.extend(specs.iter().map(String::as_str));
+    a.extend(SECRET_EXCLUDES);
     g.run(&a)?;
-    Ok(pretty(&status(&root)?))
+    // Keys, credentials and stores the excludes miss: put their index
+    // entries back as they were before this call.
+    let mut refused = Vec::new();
+    for (path, entry) in index_entries(&g, &specs)? {
+        if before.get(&path) == Some(&entry) || !is_secret(&root, &path) {
+            continue;
+        }
+        match before.get(&path) {
+            Some(old) => {
+                let mut cmd = g.cmd();
+                cmd.args(["update-index", "-z", "--index-info"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped());
+                let mut child = cmd.spawn().map_err(|e| format!("cannot run git: {e}"))?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin
+                        .write_all(format!("{old}\0").as_bytes())
+                        .map_err(|e| format!("cannot run git: {e}"))?;
+                }
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| format!("cannot run git: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "git update-index failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+            }
+            None => {
+                g.run(&["update-index", "--force-remove", "--", &path])?;
+            }
+        }
+        refused.push(path);
+    }
+    let mut v = status(&root)?;
+    if !refused.is_empty() {
+        v["refused"] = json!(refused);
+    }
+    Ok(pretty(&v))
+}
+
+/// The index entries under `specs`: path (relative to the root) → git's
+/// `mode sha stage\tpath` line, the form `update-index --index-info` reads.
+fn index_entries(
+    g: &Git,
+    specs: &[String],
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut a: Vec<&str> = vec!["ls-files", "--stage", "-z", "--"];
+    a.extend(specs.iter().map(String::as_str));
+    let out = g.run(&a)?;
+    Ok(out
+        .split('\0')
+        .filter_map(|rec| {
+            let (_, path) = rec.split_once('\t')?;
+            Some((path.to_string(), rec.to_string()))
+        })
+        .collect())
 }
 
 fn dirty(s: &Value) -> bool {
