@@ -605,7 +605,7 @@ pub(crate) fn fresh_note(name: &str, pct: u8, old: Option<&str>) -> String {
 /// restart starts fresh. Its task, if any, stays its own with a handoff
 /// note; the lead is told why; event `agent.restart_fresh`. Returns the
 /// percent when it was too full.
-fn restart_fresh_if_full(p: &Project, info: &AgentInfo) -> Option<u8> {
+pub(crate) fn restart_fresh_if_full(p: &Project, info: &AgentInfo) -> Option<u8> {
     let above = Team::load_or_default(&p.root)
         .map(|t| t.restart_fresh_above)
         .unwrap_or(crate::team::DEFAULT_RESTART_FRESH_ABOVE);
@@ -854,9 +854,10 @@ pub struct RestartArgs {
     /// (files, git, changes, issues), whose command runs again.
     #[arg(long, value_name = "PANE", conflicts_with_all = ["idle", "all", "gone"])]
     pub pane: Option<String>,
-    /// With NAME / --pane: claude only, bring back the agent's own last
-    /// conversation (`claude --resume <its session id>`, never the folder's
-    /// newest) instead of a fresh one. Fails when no session is recorded.
+    /// With NAME / --pane: bring back the agent's own last conversation
+    /// (the session its hooks recorded: claude `--resume <id>`, codex
+    /// `resume <id>`, opencode/pi `--session …`; never the folder's newest)
+    /// instead of a fresh one. Fails when no session is recorded.
     #[arg(long, conflicts_with_all = ["idle", "all", "gone"])]
     pub resume: bool,
     /// With NAME / --pane: restart it even though its harness (or program)
@@ -1224,6 +1225,8 @@ pub(crate) fn relaunch(
     } else {
         orchestrate::kickoff_text(&m)
     };
+    // A fresh start: its old conversation must not come back later.
+    let _ = p.ledger.forget_agent_session(&m.id);
     let (pane, hname) = launch(p, r, team, &tab, &m, &kickoff)?;
     crate::compact::hide_new(p, r, team, &m.id);
     let task = p.ledger.current_task(&info.id)?.map(|t| t.id);
@@ -1901,9 +1904,12 @@ fn caller() -> Option<String> {
     std::env::var("JG_AGENT").ok().filter(|a| !a.is_empty())
 }
 
+#[path = "agentcmd/resume.rs"]
+pub(crate) mod resume;
 #[path = "agentcmd/revive.rs"]
 mod revive;
 pub(crate) use revive::record_pane_launch;
+pub(crate) use revive::resumed_note;
 
 #[cfg(test)]
 #[path = "agentcmd/revive_tests.rs"]

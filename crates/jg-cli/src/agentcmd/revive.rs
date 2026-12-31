@@ -217,33 +217,35 @@ fn stop_program(h: &Candi, pane: &str) -> anyhow::Result<PaneState> {
     bail!("pane {pane}: its program did not stop")
 }
 
-/// The harness args to resume `name`'s own conversation: `--resume <id>`
-/// with the Claude session id jonggrang recorded for it. Never
-/// `--continue`: several agents share this folder, so the newest
-/// conversation there may be another agent's.
+/// The harness args to resume `name`'s own conversation: its recorded
+/// session (claude `--resume <id>`, codex `resume <id>`, opencode/pi
+/// `--session …`; see [`super::resume`]). Never `--continue`: several
+/// agents share this folder, so the newest conversation there may be
+/// another agent's.
 pub(crate) fn resume_args(
     name: &str,
     kind: &str,
     base: &[String],
-    transcript: Option<&str>,
+    session: Option<&jg_proto::AgentSession>,
 ) -> anyhow::Result<Vec<String>> {
-    if kind != "claude" {
-        bail!("--resume works for claude agents only; {name} runs {kind}: restart it without --resume");
-    }
-    let Some(id) = transcript.and_then(jg_hook::claude_session_id) else {
+    if !jg_hook::resume::RESUMABLE.contains(&kind) {
         bail!(
-            "no Claude session recorded for {name} yet (its hooks have not reported one): \
+            "--resume works for {} agents only; {name} runs {kind}: restart it without --resume",
+            jg_hook::resume::RESUMABLE.join("/")
+        );
+    }
+    let Some(s) = session else {
+        bail!(
+            "no {kind} session recorded for {name} yet (its hooks have not reported one): \
              restart it without --resume for a fresh one"
         );
     };
-    let mut v: Vec<String> = base
-        .iter()
-        .filter(|a| *a != "--continue" && *a != "-c")
-        .cloned()
-        .collect();
-    v.push("--resume".into());
-    v.push(id);
-    Ok(v)
+    super::resume::resume_argv(kind, base, s).with_context(|| {
+        format!(
+            "{name}'s recorded session ({} {}) cannot be resumed by {kind}: restart it without --resume",
+            s.harness, s.value
+        )
+    })
 }
 
 /// The note a resumed agent gets instead of its kickoff.
@@ -325,8 +327,8 @@ pub(crate) fn restart_agent(p: &Project, agent: &str, o: One, json: bool) -> any
     }
     // Check --resume before touching anything.
     let resume = if o.resume {
-        let src = p.ledger.latest_session_source(&info.id)?;
-        Some(resume_args(&info.name, &info.kind, &[], src.as_deref())?)
+        let src = p.ledger.agent_session(&info.id)?;
+        Some(resume_args(&info.name, &info.kind, &[], src.as_ref())?)
     } else {
         None
     };
@@ -427,8 +429,8 @@ fn relaunch_here(
     let launch =
         orchestrate::agent_launch(&info.kind, &model, true, &p.root, &team.env_passthrough)?;
     let args = if resume {
-        let src = p.ledger.latest_session_source(&info.id)?;
-        resume_args(&info.name, &info.kind, &launch.args, src.as_deref())?
+        let src = p.ledger.agent_session(&info.id)?;
+        resume_args(&info.name, &info.kind, &launch.args, src.as_ref())?
     } else {
         launch.args.clone()
     };
@@ -453,6 +455,9 @@ fn relaunch_here(
         ..info.clone()
     })?;
     let task = p.ledger.current_task(&info.id)?.map(|t| t.id);
+    if !resume {
+        let _ = p.ledger.forget_agent_session(&info.id);
+    }
     let kickoff = if resume {
         resumed_note(&info.name, task.as_deref())
     } else if m.role == Role::Lead {

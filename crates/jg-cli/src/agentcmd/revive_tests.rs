@@ -29,10 +29,19 @@ fn a_gone_pane_gets_a_new_one() {
 
 const T: &str = "/h/.claude/projects/-p/0b1e2f3a-4c5d-6e7f-8a9b-0c1d2e3f4a5b.jsonl";
 
+fn rec(harness: &str, path: &str) -> jg_proto::AgentSession {
+    jg_proto::AgentSession {
+        harness: harness.into(),
+        kind: "path".into(),
+        value: path.into(),
+        root: "/p".into(),
+    }
+}
+
 #[test]
 fn resume_uses_the_agents_own_session_never_continue() {
     let base = vec!["--model".to_string(), "x".into(), "--continue".into()];
-    let v = resume_args("lead", "claude", &base, Some(T)).unwrap();
+    let v = resume_args("lead", "claude", &base, Some(&rec("claude", T))).unwrap();
     assert_eq!(
         v,
         [
@@ -48,9 +57,12 @@ fn resume_uses_the_agents_own_session_never_continue() {
 #[test]
 fn resume_without_a_session_or_on_pi_fails_clearly() {
     let e = resume_args("worker-1", "claude", &[], None).unwrap_err();
-    assert!(e.to_string().contains("no Claude session"), "{e}");
-    let e = resume_args("worker-2", "pi", &[], Some(T)).unwrap_err();
-    assert!(e.to_string().contains("claude agents only"), "{e}");
+    assert!(e.to_string().contains("no claude session"), "{e}");
+    let e = resume_args("worker-2", "gemini", &[], Some(&rec("gemini", T))).unwrap_err();
+    assert!(e.to_string().contains("agents only"), "{e}");
+    // A claude record for a pi agent: never resumed as someone else's.
+    let e = resume_args("worker-3", "pi", &[], Some(&rec("claude", T))).unwrap_err();
+    assert!(e.to_string().contains("cannot be resumed"), "{e}");
 }
 
 #[test]

@@ -21,6 +21,7 @@ pub mod handoff;
 pub mod leasereq;
 pub mod leases_park;
 pub mod review;
+pub mod sessions;
 pub mod stray;
 pub mod task;
 pub mod tasksize;
@@ -709,6 +710,7 @@ impl SqliteLedger {
                 .and_then(|_| leasereq::migrate(&conn))
                 .and_then(|_| cancel::migrate(&conn))
                 .and_then(|_| usage::migrate(&conn))
+                .and_then(|_| sessions::migrate(&conn))
                 .and_then(|_| conn.execute_batch("COMMIT;"));
             match r {
                 Ok(()) => {
@@ -2208,6 +2210,14 @@ impl Ledger for SqliteLedger {
 
     fn usage_totals(&self) -> Result<Vec<UsageRow>> {
         self.usage_totals_impl()
+    }
+
+    fn record_agent_session(&self, agent: &str, s: &AgentSession) -> Result<()> {
+        self.record_agent_session_impl(agent, s)
+    }
+
+    fn agent_session(&self, agent: &str) -> Result<Option<AgentSession>> {
+        self.agent_session_impl(agent)
     }
 
     fn emit(

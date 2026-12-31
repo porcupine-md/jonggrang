@@ -188,7 +188,7 @@ jonggrang agent add --role reviewer --focus security   # reviews the security la
 jonggrang agent stop worker-2             # closes its pane; its task goes back to the queue
 jonggrang agent restart worker-2          # a gone agent: same id, name, harness, tab; keeps its task
 jonggrang agent restart lead              # its harness quit to a shell: start it again in that pane
-jonggrang agent restart lead --resume     # ... with its own last conversation (claude)
+jonggrang agent restart lead --resume     # ... with its own last conversation
 jonggrang agent restart worker-2 --force  # still running: a fresh context, same pane; keeps its task
 jonggrang agent restart --pane w1:p4      # any pane jonggrang started: agent, board or viewer
 jonggrang agent restart --idle --dry-run  # who a fresh-context restart of the idle agents would hit
@@ -245,6 +245,46 @@ Every change is broadcast to all agents (a message to `*`), for example:
 - `worker-2 left; its task t4 is back in the queue`
 - `worker-1 is now alice (id a2); messages to the old name still arrive`
 
+### Automatic resume
+
+When `up` starts a team whose agents' panes are gone (the candi server
+died, the machine rebooted, the session was stopped, or `jonggrang down`
+ran), each agent comes back with **its own last conversation** where its
+harness can resume one, instead of a fresh kickoff. Its task and leases
+survive either way. A resumed agent gets a short "you were restarted" note.
+
+Every hook call records the harness session the agent runs (per agent, in
+the ledger), and jonggrang resumes exactly that one:
+
+| Harness | Recorded from its hooks | Resumed with |
+|---|---|---|
+| claude | `session_id` (else the transcript name) | `claude --resume <id>` |
+| codex | `session_id` | `codex … resume <id>` |
+| opencode | `session_id` | `opencode --session <id>` |
+| pi | its session file | `pi --session <file>` |
+| any other | nothing | always fresh |
+
+An agent starts fresh instead, and `up` prints why (event
+`agent.resume_skipped`), when:
+
+- `up --fresh` was given, or `resume_agents: false` is in jonggrang.yaml;
+- no session is recorded, or it was recorded for another harness or
+  another project root, or a pi session file is gone;
+- its last context use was above `restart_fresh_above` (default 70 %): it
+  starts fresh with a handoff note and a `▶ resume` prompt for its task
+  rather than resume a near-full context;
+- jonggrang runs as root;
+- the same session already runs (another process has it on its command
+  line, or another agent of this start resumes it).
+
+A resume the harness cannot do (it says the session is not found and
+quits) falls back to a fresh start with the kickoff (event
+`agent.resume_failed`). Whenever jonggrang starts an agent fresh (a
+fresh `up`, `agent restart` without `--resume`, the fresh-after-task
+round), its recorded session is forgotten, so a later restart never brings
+back a conversation it had already left. To bring teams back by themselves
+after a reboot, see [autostart](guide.md#run-on-a-server-autostart).
+
 ### Restart agents with a fresh context
 
 ![A right-click on the space in the sidebar opens the space menu; Restart agents… offers Idle agents only (safe), All agents, or Cancel; Idle agents only shows the plan of who restarts; after restart each pane starts a new claude session, which finds no task and goes idle](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/restart-agents.gif)
@@ -281,13 +321,14 @@ and gets its kickoff (the lead gets the lead kickoff). The event is
 `agent.restarted`. The pane's old exit message does not count against the
 new launch.
 
-- `--resume` (claude only) brings back the agent's own last conversation:
-  `claude --resume <session id>`, with the session id jonggrang recorded from
-  the agent's hooks (its transcript). It never uses `--continue`, because
-  the newest conversation of a folder shared by several agents may be
-  another agent's. A resumed agent gets a short "you were restarted" note
-  instead of its kickoff. With no session recorded yet, or on a harness
-  without resume, the command says so and exits non-zero.
+- `--resume` brings back the agent's own last conversation: the session
+  its hooks recorded (claude `--resume <id>`, codex `resume <id>`,
+  opencode and pi `--session …`; see [Automatic resume](#automatic-resume)).
+  It never uses `--continue`, because the newest conversation of a folder
+  shared by several agents may be another agent's. A resumed agent gets a
+  short "you were restarted" note instead of its kickoff. With no session
+  recorded yet, or on a harness without resume, the command says so and
+  exits non-zero.
 - An agent whose harness still runs is refused unless you pass `--force`:
   its harness is stopped and started again in the same pane with a fresh
   context. Its task and leases stay its own and it gets a `▶ resume`

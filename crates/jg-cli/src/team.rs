@@ -29,6 +29,7 @@
 //! reuse_gone: true      # agent add restarts a gone agent first (default)
 //! auto_restart_stale: true   # restart idle agents left on a replaced binary
 //! fresh_after_task: true     # restart a worker fresh after each accepted task
+//! resume_agents: true        # `up` resumes agents' own conversations after a crash/reboot
 //! fresh_after_task_min: 20   # ... only when its context is at 20 % or more
 //! fresh_after_reviews: 0     # restart a reviewer after N reviews (0 = off)
 //! restart_fresh_above: 70    # a gone worker above 70 % context restarts fresh
@@ -311,6 +312,12 @@ pub struct Team {
     /// (see `crate::watchdog::fresh`). On by default (then left out).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub fresh_after_task: bool,
+    /// `up` starting a team whose agents' panes are gone (server died,
+    /// reboot, stopped session) resumes each agent's own recorded
+    /// conversation where its harness can (docs/teams.md "Automatic
+    /// resume"). On by default (then left out); `up --fresh` opts out once.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub resume_agents: bool,
     /// Context use (percent) below which `fresh_after_task` skips the
     /// restart, so a tiny task does not pay for one. Default 20 (left out).
     #[serde(
@@ -620,6 +627,11 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   another task. Skipped while its context is under fresh_after_task_min
 #   (default 20 %). fresh_after_reviews: N restarts a reviewer after N
 #   reviews (default 0, off). The lead is never restarted.
+#
+# resume_agents: true (default): when `up` starts a team whose agents'
+#   panes are gone (the server died, a reboot, a stopped session), each
+#   agent with a recorded session comes back with its own conversation
+#   (claude, codex, opencode, pi). false, or `up --fresh`: always fresh.
 #
 # restart_fresh_above: 70 (default): restarting a gone worker whose last
 #   context use was above 70 % starts it fresh: its task, if any, stays its

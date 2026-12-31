@@ -2,6 +2,7 @@
 use crate::board;
 use crate::engine::Engine;
 use crate::engine::Kickoff;
+use crate::engine::JONGGRANG;
 use crate::project::Project;
 use crate::style::*;
 use crate::task::print_json;
@@ -100,6 +101,12 @@ pub struct UpArgs {
     /// jonggrang.yaml.
     #[arg(long, value_name = "tab|role|pane")]
     pub placement: Option<String>,
+    /// Start every agent with a fresh conversation, even one whose own
+    /// recorded session could be resumed (after a crash, a reboot or a
+    /// stopped session `up` resumes them by default; `resume_agents:
+    /// false` in jonggrang.yaml opts out for good).
+    #[arg(long)]
+    pub fresh: bool,
 }
 
 pub struct Member {
@@ -1443,6 +1450,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             )
         })
         .collect::<anyhow::Result<_>>()?;
+    // Automatic resume: each agent with its own recorded session comes back
+    // with that conversation instead of a fresh one (agentcmd::resume).
+    let resumes = plan_resumes(p, &team, &launches, &spec, a.fresh, json);
     let specs: Vec<PaneSpec> = team
         .iter()
         .zip(&launches)
@@ -1498,6 +1508,10 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         p.ledger.set_agent_model(&m.id, &m.model)?;
         if a.no_kickoff {
             p.ledger.take_meta(&crate::engine::kickoff_key(&m.id))?;
+        } else if resumes.contains_key(&m.id) {
+            let task = p.ledger.current_task(&m.id)?.map(|t| t.id);
+            let note = crate::agentcmd::resumed_note(&m.name, task.as_deref());
+            crate::engine::set_kickoff(p, &m.id, &note, hname)?;
         } else {
             crate::engine::set_kickoff(p, &m.id, &kickoff_text_for(m, spec.max_agents), hname)?;
         }
@@ -1527,7 +1541,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     for (((m, pane), hname), l) in team.iter().zip(&panes).zip(&hnames).zip(&launches) {
-        let args = &l.args;
+        let args = resumes.get(&m.id).unwrap_or(&l.args);
         if !json {
             println!(
                 "{} {} {} in pane {}  {}",
@@ -1544,7 +1558,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             "agent.started",
             None,
             Some(&m.id),
-            json!({"kind": m.kind, "pane": pane, "workspace": ws, "candi_name": hname}),
+            json!({"kind": m.kind, "pane": pane, "workspace": ws, "candi_name": hname,
+                   "resumed": resumes.contains_key(&m.id)}),
         );
         started.push(hname.clone());
     }
@@ -1556,6 +1571,30 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     for (((m, pane), hname), l) in team.iter().zip(&panes).zip(&started).zip(&launches) {
         let wait = Duration::from_secs(a.settle_secs);
         let mut st = settle(&h, pane, &m.name, wait, !a.ask, 0);
+        // A resume the harness could not do (session not found, quit at
+        // once): fall back to a fresh start with the kickoff, and log it.
+        if resumes.contains_key(&m.id) && st == "exited" {
+            let text = h.read(pane, 30).unwrap_or_default();
+            let not_found = crate::agentcmd::resume::resume_failed(&text);
+            eprintln!(
+                "  {} {}: its conversation could not be resumed; starting it fresh",
+                yellow("!"),
+                m.name
+            );
+            let _ = p.ledger.forget_agent_session(&m.id);
+            let _ = p.ledger.emit(
+                "agent.resume_failed",
+                None,
+                Some(&m.id),
+                json!({"name": m.name, "harness": m.kind, "not_found": not_found}),
+            );
+            crate::engine::set_kickoff(p, &m.id, &kickoff_text_for(m, spec.max_agents), hname)?;
+            let seen = agent_exits(&text);
+            match start_when_shell_ready(&h, pane, hname, &m.kind, &l.args, &l.scrub) {
+                Ok(()) => st = settle(&h, pane, &m.name, wait, !a.ask, seen),
+                Err(e) => eprintln!("  {} {}: fresh start failed: {e}", yellow("!"), m.name),
+            }
+        }
         // Quit at a dialog (e.g. a declined trust question) in full
         // automation: start it once more rather than leave a bare shell.
         // With --ask the human answered it: leave it.
@@ -1643,7 +1682,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         ready.push(
             json!({"name": m.name, "kind": m.kind, "role": m.role.as_str(),
             "pane_id": pane, "candi_name": hname, "status": st, "kickoff": kicked,
-            "kickoff_pending": pending}),
+            "kickoff_pending": pending, "resumed": resumes.contains_key(&m.id)}),
         );
     }
 
@@ -1672,6 +1711,82 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// Which agents of `team` `up` resumes, by id, with their resume args
+/// (agentcmd::resume::decide). The others start fresh: their recorded
+/// session is forgotten; one that had a session but starts fresh while it
+/// holds a task gets a `▶ resume` prompt (a too-full one also a handoff
+/// note, see `restart_fresh_if_full`). `fresh`: `up --fresh`.
+fn plan_resumes(
+    p: &Project,
+    team: &[Member],
+    launches: &[AgentLaunch],
+    spec: &crate::team::Team,
+    fresh: bool,
+    json: bool,
+) -> HashMap<String, Vec<String>> {
+    use crate::agentcmd::resume::{decide, running_as_root, session_in_use, Ask, Plan};
+    let mut out = HashMap::new();
+    let mut taken = std::collections::HashSet::new();
+    let as_root = running_as_root();
+    for (m, l) in team.iter().zip(launches) {
+        let info = p.ledger.get_agent(&m.id).ok();
+        let session = p.ledger.agent_session(&m.id).ok().flatten();
+        let too_full = info
+            .as_ref()
+            .and_then(|i| crate::agentcmd::too_full(i, spec.restart_fresh_above));
+        let plan = decide(&Ask {
+            kind: &m.kind,
+            base: &l.args,
+            session: session.as_ref(),
+            root: &p.root,
+            fresh: fresh || !spec.resume_agents,
+            as_root,
+            too_full,
+            taken: &taken,
+            in_use: &session_in_use,
+        });
+        match plan {
+            Plan::Resume { args, key } => {
+                taken.insert(key);
+                if !json {
+                    eprintln!("{} {} resumes its own conversation", dim("·"), m.name);
+                }
+                out.insert(m.id.clone(), args);
+            }
+            Plan::Fresh(why) => {
+                let _ = p.ledger.forget_agent_session(&m.id);
+                let Some(why) = why else { continue };
+                if !json {
+                    eprintln!("{} {} starts fresh: {why}", dim("·"), m.name);
+                }
+                let _ = p.ledger.emit(
+                    "agent.resume_skipped",
+                    None,
+                    Some(&m.id),
+                    json!({"name": m.name, "harness": m.kind, "why": why}),
+                );
+                if too_full.is_some() {
+                    if let Some(i) = &info {
+                        crate::agentcmd::restart_fresh_if_full(p, i);
+                    }
+                }
+                if let Ok(Some(t)) = p.ledger.current_task(&m.id) {
+                    let _ = p.inbox.send(
+                        JONGGRANG,
+                        &m.id,
+                        &format!(
+                            "▶ resume {}: you were restarted with a fresh context. Task {} and \
+                             its leases are still yours: call task_current, then continue it.",
+                            m.name, t.id
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Open the `files` tab (the file viewer at the project root) without

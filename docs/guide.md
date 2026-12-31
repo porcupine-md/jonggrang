@@ -287,6 +287,29 @@ marks its agents gone and leaves every other space alone. See
 `attach --remote <ssh-target>` joins a team on another machine, with the
 same picker over that machine's sessions (see [Remote teams](remote.md)).
 
+## Run on a server: autostart
+
+```bash
+jonggrang autostart enable                 # install the user service
+jonggrang autostart status                 # installed? which projects it would start
+jonggrang autostart disable --project ~/src/app   # leave one project out (enable --project takes it back)
+jonggrang autostart disable                # remove the service
+```
+
+`autostart enable` installs a user service: a systemd user unit
+`jonggrang-autostart.service` on Linux (in `$XDG_CONFIG_HOME/systemd/user/`),
+a launchd agent `dev.jonggrang.autostart` on macOS. At login (or boot) it
+runs `jonggrang up --no-interactive` in every recorded project
+(`jonggrang projects`) whose team was running and is not live now: its
+`.jonggrang/runtime.json` still names a space (`jonggrang down` forgets
+it). `up` starts the candi server and the team, each agent resumed with
+its own conversation ([Automatic resume](teams.md#automatic-resume)).
+Projects left out are kept in `$XDG_CONFIG_HOME/jonggrang/autostart.json`.
+
+On Linux the service runs while you are logged in. When lingering is off,
+`enable` prints the hint to start it at boot instead: `loginctl
+enable-linger $USER`. Autostart never runs as root.
+
 ## Watching the team
 
 ![The team tab in candi with the lead and the board. Three tasks are queued. The lead adds two workers. They claim store and fmt, run their gates and commit. One of them claims ui, the lead stops the idle workers, and the board says all done](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/guide/task-flow.gif)

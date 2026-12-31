@@ -26,6 +26,7 @@ pub mod localmcp;
 mod normalize;
 pub mod protected;
 mod render;
+pub mod resume;
 pub mod review_guard;
 pub mod security;
 pub mod usage;

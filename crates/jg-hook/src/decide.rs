@@ -902,6 +902,22 @@ fn heartbeat(st: &mut St, agent: &str, status: &str) {
     if let Err(e) = record_usage(st, agent) {
         st.note("usage", e);
     }
+    if let Err(e) = record_session(st, agent) {
+        st.note("session", e);
+    }
+}
+
+/// Record the harness session this payload names as `agent`'s own, so a
+/// restart can resume exactly it (see `crate::resume`).
+fn record_session(st: &St, agent: &str) -> Result<()> {
+    let Some(s) = crate::resume::session_ref(&st.input.kind, st.input, &st.id.root) else {
+        return Ok(());
+    };
+    let id = st
+        .ledger
+        .resolve_agent(agent)?
+        .unwrap_or_else(|| agent.to_string());
+    st.ledger.record_agent_session(&id, &s)
 }
 
 /// Add the tokens and cost appended to the harness's session file since the
@@ -1350,6 +1366,14 @@ fn session_start(st: &mut St) -> Block {
         return None;
     };
     let role = st.id.role.unwrap_or(Role::Worker);
+    // The session it runs, before any tool call: a crash right after start
+    // still resumes this conversation, not the one before it.
+    let registered = st.ledger.get_agent(&agent).is_ok();
+    if registered {
+        if let Err(e) = record_session(st, &agent) {
+            st.note("session", e);
+        }
+    }
     match st.ledger.get_agent(&agent) {
         Ok(_) => {}
         Err(Error::NotFound(_)) => {

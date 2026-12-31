@@ -189,10 +189,23 @@ here**: the same move, from X into this session.
 attaches to its session with the team's space focused. When the recorded
 session is stopped, `up` starts it and attaches. A restarted session has
 its tabs back but plain shells where the agents and the board ran, so `up`
-starts the team again in it, with the same agent names and tasks.
+starts the team again in it, with the same agent names and tasks, each
+agent resumed with its own last conversation where its harness can
+([Automatic resume](teams.md#automatic-resume); `up --fresh` starts them
+fresh).
 Naming another session with `--session` while the team runs asks whether
 to attach to the running team or start a second team there.
 Details: [Start the team](guide.md#start-the-team).
+
+## After a reboot
+
+A reboot (or a crashed candi server) leaves each project's
+`.jonggrang/runtime.json` naming the space its team ran in; `jonggrang
+down` is what forgets it. Run `jonggrang up` in the project and the team
+comes back in its session, with the same agents, tasks and leases, each
+agent resumed with its own conversation where it can be. `jonggrang
+autostart enable` does that for you at login/boot for every recorded
+project whose team was running ([Run on a server: autostart](guide.md#run-on-a-server-autostart)).
 
 ## On another machine
 
