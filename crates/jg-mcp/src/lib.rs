@@ -39,6 +39,7 @@ mod tools_note;
 mod tools_pane;
 mod tools_peer;
 pub mod tools_review;
+pub mod webhook;
 
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -734,6 +735,15 @@ impl Server<'_> {
             .finish_opts(&task_id, me, &commit, allow_stray.as_deref())
             .map_err(fmt_err)?;
         let has_gate = t.accept.is_some();
+        self.webhook_task(
+            if gate.passed {
+                "task.done"
+            } else {
+                "task.failed"
+            },
+            &t,
+            me,
+        );
         if gate.passed {
             let what = if has_gate { "gate passed" } else { "no gate" };
             let left = if gate.left_out.is_empty() {
@@ -789,6 +799,28 @@ impl Server<'_> {
         }
     }
 
+    /// The needs-you webhook for task `t` (no-op without `operator.webhook`).
+    fn webhook_task(&self, event: &str, t: &Task, agent: &str) {
+        let Some(cfg) = webhook::current().filter(|c| c.wants(event)) else {
+            return;
+        };
+        let names = AgentNames::of(self.ledger);
+        webhook::notify_with(
+            &cfg,
+            event,
+            json!({
+                "project": webhook::project_of(self.ledger.root()),
+                "task": {
+                    "id": t.id,
+                    "title": webhook::safe_title(&t.title),
+                    "status": t.status.as_str(),
+                },
+                "agent": names.name(agent),
+            }),
+            None,
+        );
+    }
+
     fn task_block(&self, args: &Map<String, Value>) -> ToolOut {
         let me = self.me()?;
         let reason = req_str(args, "reason")?;
@@ -797,6 +829,8 @@ impl Server<'_> {
             .ledger
             .set_status(&cur.id, TaskStatus::Blocked, Some(&reason))
             .map_err(fmt_err)?;
+        // The reason stays out of the payload: titles only.
+        self.webhook_task("task.blocked", &t, me);
         Ok(format!(
             "task {} is now {}; leases released. The lead will see the reason.",
             t.id,
@@ -1501,6 +1535,8 @@ mod tests_peer;
 mod tests_review;
 #[cfg(test)]
 mod tests_stale;
+#[cfg(test)]
+mod tests_webhook;
 
 /// JSON schema of one learning (task_done `learnings` item, mem_add input).
 fn commit_schema() -> Value {

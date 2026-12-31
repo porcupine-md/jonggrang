@@ -74,6 +74,9 @@ operator:
     - default
   candi_call: false    # true: list the raw candi_call tool (full mode only)
   confirm_timeout: 120 # seconds a confirm waits for your answer, then denies
+  webhook:             # opt-in push on needs-you events: notifications.md#webhook
+    url: https://push.example.test/jonggrang
+    secret_env: JG_WEBHOOK_SECRET
 ```
 
 A list flag (`--project`, `--allow-session`) replaces its config list.

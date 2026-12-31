@@ -137,15 +137,31 @@ pub struct OperatorArgs {
 }
 
 /// Serve `jonggrang mcp --operator` on stdin/stdout.
+/// The `operator:` block of the global team file, as JSON.
+fn operator_block() -> Option<serde_json::Value> {
+    team::global_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
+        .and_then(|v| v.get("operator").cloned())
+        .and_then(|v| serde_json::to_value(v).ok())
+}
+
+/// An agent's MCP server sends task.blocked/done/failed to
+/// `operator.webhook` (docs/notifications.md#webhook). A bad block is a
+/// warning here: it must not stop the agent's tools.
+fn install_webhook() {
+    let hook = operator_block().and_then(|b| b.get("webhook").cloned());
+    match jg_mcp::webhook::WebhookConfig::from_value(hook.as_ref()) {
+        Ok(cfg) => jg_mcp::webhook::install(cfg),
+        Err(e) => eprintln!("jonggrang: webhook off: {e}"),
+    }
+}
+
 fn operator_mcp(a: OperatorArgs) -> anyhow::Result<i32> {
     if let Some(what) = &a.dump_spec {
         return mcpspec::dump(what);
     }
-    let block = team::global_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
-        .and_then(|v| v.get("operator").cloned())
-        .and_then(|v| serde_json::to_value(v).ok());
+    let block = operator_block();
     let session = std::env::var("CANDI_SESSION")
         .ok()
         .filter(|s| !s.is_empty())
@@ -943,7 +959,10 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
         Cmd::Link(c) => link::run(&project::open(&root)?, c, json),
         Cmd::Events { since, follow } => board::events(&project::open(&root)?, since, follow),
         Cmd::Status { watch, peers } => board::status(&project::open(&root)?, watch, peers, json),
-        Cmd::Mcp { who, .. } => link::mcp(&root, who.agent),
+        Cmd::Mcp { who, .. } => {
+            install_webhook();
+            link::mcp(&root, who.agent)
+        }
         Cmd::Up(a) => {
             if cli.root.is_none() {
                 project::check_env_root_matches_cwd()?;

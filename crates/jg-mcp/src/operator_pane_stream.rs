@@ -329,6 +329,7 @@ mod tests {
             candi_call: false,
             log_file: None,
             device: None,
+            webhook: None,
             confirm_timeout: std::time::Duration::from_secs(1),
         };
         let fake = |method: &str, params: Value| -> Result<Value, String> {

@@ -885,6 +885,18 @@ pub(crate) fn collect(
             );
         }
     }
+    if let Some(hook) = &op.cfg.webhook {
+        // Before the client's filter: the webhook sees every pane in scope.
+        for e in events
+            .iter()
+            .filter(|e| match e["project"].as_str().filter(|p| !p.is_empty()) {
+                Some(p) => op.cfg.allows(std::path::Path::new(p)),
+                None => op.cfg.projects.is_empty(),
+            })
+        {
+            crate::webhook::program_event(hook, e);
+        }
+    }
     events.retain(|e| filter.keep(e));
     throttle_output(
         &mut op.events.borrow_mut().last_output,

@@ -16,6 +16,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
 - [JSON-RPC](#json-rpc)
 - [Common errors](#common-errors)
 - [Events](#events)
+- [Webhook](#webhook)
 - [Tools](#tools)
   - [projects](#projects)
   - [sessions](#sessions)
@@ -190,6 +191,19 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | `ci.*` | ledger | project, seq, at, task?, agent?, data? | The project's CI watch: ci.watch (a pushed commit is watched: sha, branch), ci.run (a workflow run's state), ci.settled (every run of sha finished), ci.fix (a fix task was added for a red run), ci.limit (the fix limit was hit). |
 | `notify.*` | ledger | project, seq, at, task?, agent?, data? | notify.sent: a notification the board sent the user (its toast): data {kinds, title, channel, results (channel → sent / not sent: why)}. |
 | `operator.call` | ledger | project, seq, at, agent, data: {tool, mode, session, client, args, ok, outcome, error?, device?} | One operator tool call (events_wait's and events_history's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device. |
+
+## Webhook
+
+An opt-in push for clients that are not connected: with `operator.webhook` set (url, secret; [Notifications](notifications.md#webhook)), jonggrang POSTs one JSON object per needs-you event. Headers: `X-Jonggrang-Event` (the event), `X-Jonggrang-Delivery` (the payload's `id`), `X-Jonggrang-Timestamp` (unix seconds) and `X-Jonggrang-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` keyed with the secret. Every payload has `version` (1), `id`, `event` and `at_ms`; titles are redacted and cut to 120 characters; reasons, messages, output and arguments are never sent.
+
+| Event | Sent by | Fields |
+|---|---|---|
+| `task.blocked` | the agent's MCP server (task_block, task_done) | project {root, name}, task {id, title, status}, agent |
+| `task.done` | the agent's MCP server (task_block, task_done) | project {root, name}, task {id, title, status}, agent |
+| `task.failed` | the agent's MCP server (task_block, task_done) | project {root, name}, task {id, title, status}, agent |
+| `confirm.pending` | the operator server | confirm {id, tool, why, client, secs, device?}, project? |
+| `program.blocked` | the operator server, while it watches events | pane, workspace, program {state, source, app?, kind?}, project? |
+| `program.error` | the operator server, while it watches events | pane, workspace, program {state, source, app?, kind?}, project? |
 
 ## Tools
 

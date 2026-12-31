@@ -84,6 +84,110 @@ the default: on, with every event.
 Each notification the board sends is logged as a `notify.sent` event, with
 the result per channel: `jonggrang events | grep notify.sent`.
 
+## Webhook
+
+An opt-in push for when you are away from the machine, for example to
+wake a phone app. jonggrang POSTs one signed JSON payload to a URL you
+own on each needs-you event. It is off unless you configure it, and no
+third-party push service is bundled: point it at your own relay, or at
+a service you choose.
+
+### Config
+
+Put a `webhook:` block in the `operator:` block of the global team file,
+`~/.config/jonggrang/jonggrang.yaml`:
+
+```yaml
+operator:
+  webhook:
+    url: https://push.example.test/jonggrang   # http:// or https://
+    secret_env: JG_WEBHOOK_SECRET   # or secret: "…"; at least 16 characters
+    timeout: 5        # seconds per attempt, 1-120 (default 5)
+    retries: 3        # attempts after the first, 0-10 (default 3)
+    events: [task.blocked, task.done, task.failed, confirm.pending,
+             program.blocked, program.error]   # default: all
+    enabled: true     # false turns it off and keeps the block
+```
+
+A secret is required. Prefer `secret_env`, which names an environment
+variable, so the secret is not in the file. Credentials in the URL are
+refused. A bad block is an error for `jonggrang mcp --operator`. An
+agent's MCP server prints a warning and runs without the webhook.
+
+`http://` is sent directly. `https://` goes through `curl`, which must be
+on `PATH`. The URL and the body go to curl on its standard input, not on
+its command line.
+
+### Events
+
+| Event | Sent by | When |
+|---|---|---|
+| `task.blocked` | the agent's MCP server | an agent called `task_block` |
+| `task.done` | the agent's MCP server | `task_done` passed its gate (`task.status` is `done` or `approval`) |
+| `task.failed` | the agent's MCP server | `task_done` failed its gate. The task went to `review` |
+| `confirm.pending` | the operator server | a control-mode action waits for your confirm in candi |
+| `program.blocked`, `program.error` | the operator server, while a client watches events (`events_wait`, `events/subscribe`) | a pane's program status turned blocked or error (OSC 7501 or the agent's status). Once per change per pane |
+
+Tasks changed from the CLI (`jonggrang task …`) send nothing.
+
+### Delivery
+
+- The caller never waits. Each delivery runs on its own thread, and at
+  most 16 run at once. Beyond that, events are dropped with a line on
+  stderr.
+- A 2xx reply is success. A 4xx reply other than 408 and 429 is final.
+  Anything else, a timeout or a connection error is retried after 1 s,
+  then 2 s, 4 s and so on, up to 60 s.
+- A delivery that still fails is reported on stderr. Nothing is queued
+  on disk.
+
+### Payload
+
+```json
+{
+  "version": 1,
+  "id": "18f3c2a1b7e-3039-0",
+  "event": "task.blocked",
+  "at_ms": 1798728860569,
+  "project": {"root": "/home/me/code/app", "name": "app"},
+  "task": {"id": "t3", "title": "parser: emit paths", "status": "blocked"},
+  "agent": "worker-1"
+}
+```
+
+`confirm.pending` carries `confirm {id, tool, why, client, secs,
+device?}` and `project` when known. `program.*` carries `pane`,
+`workspace`, `program {state, source, app?, kind?}` and `project` when
+known.
+
+Titles, app names and clients are redacted the same way as the toasts,
+cut to one line of at most 120 characters. Block reasons, messages,
+program messages, gate output and tool arguments are never sent.
+
+### Verifying the signature
+
+Each request has these headers:
+
+| Header | Value |
+|---|---|
+| `X-Jonggrang-Event` | the event |
+| `X-Jonggrang-Delivery` | the payload's `id`. The same id means the same delivery retried |
+| `X-Jonggrang-Timestamp` | unix seconds when this attempt was signed |
+| `X-Jonggrang-Signature` | `sha256=` and the hex HMAC-SHA256 of `<timestamp>.<raw body>`, keyed with the secret |
+
+To verify a request, recompute the HMAC over the raw body and compare it
+in constant time. Reject timestamps more than a few minutes old.
+
+```python
+import hmac, hashlib, time
+def ok(secret: bytes, ts: str, body: bytes, sig: str) -> bool:
+    mac = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest("sha256=" + mac, sig) and abs(time.time() - int(ts)) < 300
+```
+
+The API reference has the same contract in its [Webhook](api.md#webhook)
+section.
+
 ## Program status (OSC 7501)
 
 Any program running in a candi pane can tell candi what it is doing with

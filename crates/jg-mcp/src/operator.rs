@@ -270,6 +270,9 @@ pub struct OperatorConfig {
     /// [`DEVICE_ENV`], set by the tunnel daemon's operator stream): logged
     /// with every call and named in confirm prompts.
     pub device: Option<String>,
+    /// The opt-in push webhook on needs-you events (`operator.webhook`):
+    /// this server sends confirm.pending and program.blocked/error.
+    pub webhook: Option<crate::webhook::WebhookConfig>,
 }
 
 /// Where the tunnel daemon puts the device of an operator stream.
@@ -423,6 +426,7 @@ impl OperatorConfig {
                 }
             },
         };
+        let webhook = crate::webhook::WebhookConfig::from_value(get("webhook"))?;
         Ok(OperatorConfig {
             mode,
             session,
@@ -432,6 +436,7 @@ impl OperatorConfig {
             log_file: default_log_file(),
             confirm_timeout,
             device: device_from_env(),
+            webhook,
         })
     }
 
@@ -831,6 +836,14 @@ impl<'a> Operator<'a> {
                         },
                     }));
                 }
+                if let Some(hook) = &self.cfg.webhook {
+                    crate::webhook::notify_with(
+                        hook,
+                        "confirm.pending",
+                        self.webhook_confirm(&id, tool, why),
+                        None,
+                    );
+                }
                 let ask = Ask {
                     id: Some(id.clone()),
                     ..ask
@@ -850,6 +863,27 @@ impl<'a> Operator<'a> {
         } else {
             Err(verdict.refusal(tool, self.cfg.confirm_timeout))
         }
+    }
+
+    /// The confirm.pending payload: the confirm id, tool, its fixed reason,
+    /// who asks and the project. Never the call's arguments.
+    fn webhook_confirm(&self, id: &str, tool: &str, why: &str) -> Value {
+        let mut d = json!({
+            "confirm": {
+                "id": id,
+                "tool": tool,
+                "why": why,
+                "client": crate::webhook::safe_title(&self.client.borrow()),
+                "secs": self.cfg.confirm_timeout.as_secs(),
+            },
+        });
+        if let Some(dev) = &self.cfg.device {
+            d["confirm"]["device"] = json!(crate::webhook::safe_title(dev));
+        }
+        if let Some(root) = self.touched.borrow().as_deref() {
+            d["project"] = crate::webhook::project_of(root);
+        }
+        d
     }
 
     /// The `jonggrang` block of the `initialize` result: the granted mode

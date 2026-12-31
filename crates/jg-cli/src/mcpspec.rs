@@ -412,7 +412,7 @@ pub fn api_md() -> String {
     o.push_str("This is the reference of jonggrang's client API: every operator tool with its parameters, result, modes and confirm rule, and the protocol constants a client needs. It is generated from the server, and a test fails when it drifts. The same content as JSON, for SDK code generators, is [docs/api/jonggrang-api.json](api/jonggrang-api.json).\n\n");
     o.push_str("- New to the API? Read [Build a client](build-a-client.md) first: it walks through a whole SDK step by step.\n- The wire in prose: [Client protocol](protocol.md). The operator server's behaviour (modes, confirm, log): [Operator MCP](operator-mcp.md). Ready-made SDKs: [SDKs](sdk.md).\n\n");
     o.push_str("![Architecture: a client SDK or an embedded device reaches the host's tunnel daemon over iroh (QUIC, relay fallback) or the lite transport (TCP or WebSocket with Noise). Embedded devices use either: the ESP32 firmware sdk/esp32-iroh (ESP32-C6 and ESP32-S3) and Linux RISC-V or ARM boards over iroh; the C SDK and jonggrang-sdk-core (no_std) over lite. The daemon checks the device allowlist and mode, then runs one operator MCP server per operator stream and jonggrang attach per term stream, over candi and the project ledgers.](img/architecture.svg)\n\n");
-    o.push_str("## Contents\n\n- [Spec format](#spec-format)\n- [Protocol constants](#protocol-constants)\n- [JSON-RPC](#json-rpc)\n- [Common errors](#common-errors)\n- [Events](#events)\n- [Tools](#tools)\n");
+    o.push_str("## Contents\n\n- [Spec format](#spec-format)\n- [Protocol constants](#protocol-constants)\n- [JSON-RPC](#json-rpc)\n- [Common errors](#common-errors)\n- [Events](#events)\n- [Webhook](#webhook)\n- [Tools](#tools)\n");
     for g in op["groups"].as_array().into_iter().flatten() {
         let n = str_of(g, "name");
         let _ = writeln!(o, "  - [{n}](#{n})");
@@ -618,6 +618,7 @@ pub fn api_md() -> String {
             cell(str_of(e, "notes"))
         );
     }
+    webhook_md(&mut o);
     o.push_str("\n## Tools\n\n`project` (a name as `projects_list` shows it, or a root path) is optional when only one project is in scope. The request examples use made-up values.\n\n");
     o.push_str("| Tool | Group | Modes | Confirm in control |\n|---|---|---|---|\n");
     let tools: Vec<&Value> = op["tools"].as_array().into_iter().flatten().collect();
@@ -644,6 +645,38 @@ pub fn api_md() -> String {
         o.pop();
     }
     o
+}
+
+/// The opt-in push webhook's contract (docs/notifications.md#webhook):
+/// not an MCP event stream, so it is not in the JSON spec.
+fn webhook_md(o: &mut String) {
+    use jg_mcp::webhook as w;
+    let _ = write!(
+        o,
+        "\n## Webhook\n\nAn opt-in push for clients that are not connected: with `operator.webhook` set (url, secret; [Notifications](notifications.md#webhook)), jonggrang POSTs one JSON object per needs-you event. Headers: `{}` (the event), `{}` (the payload's `id`), `{}` (unix seconds) and `{}: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` keyed with the secret. Every payload has `version` ({}), `id`, `event` and `at_ms`; titles are redacted and cut to 120 characters; reasons, messages, output and arguments are never sent.\n\n| Event | Sent by | Fields |\n|---|---|---|\n",
+        w::EVENT_HEADER,
+        w::DELIVERY_HEADER,
+        w::TIMESTAMP_HEADER,
+        w::SIGNATURE_HEADER,
+        w::PAYLOAD_VERSION
+    );
+    for e in w::EVENTS {
+        let (by, fields) = match *e {
+            "confirm.pending" => (
+                "the operator server",
+                "confirm {id, tool, why, client, secs, device?}, project?",
+            ),
+            "program.blocked" | "program.error" => (
+                "the operator server, while it watches events",
+                "pane, workspace, program {state, source, app?, kind?}, project?",
+            ),
+            _ => (
+                "the agent's MCP server (task_block, task_done)",
+                "project {root, name}, task {id, title, status}, agent",
+            ),
+        };
+        let _ = writeln!(o, "| `{e}` | {by} | {fields} |");
+    }
 }
 
 /// `jonggrang mcp --operator --dump-spec json|md`.

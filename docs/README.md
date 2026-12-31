@@ -48,7 +48,7 @@ Forges, issues, CI and notifications.
 | [Issues](issues.md) | the `issues` tab and `jonggrang issues`: list open issues, pickup (a branch team whose lead plans the issue), open the pull request |
 | [Repository bot](bot.md) | `jonggrang bot`: a bot on its own forge account; the `bot:` config, the account and token setup, `bot login`, `bot run`, `bot status`, who may command it |
 | [CI reactions](ci.md) | watch the CI runs of pushed commits with gh or glab, turn a failed run into a fix task, `jonggrang ci status`, `jonggrang ci watch` |
-| [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test` |
+| [Notifications](notifications.md) | events, channels (candi toast, notify-send, osascript, terminal escape), the `notify:` config, `notify test`, the opt-in push webhook (`operator.webhook`) |
 
 ## Remote access
 

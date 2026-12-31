@@ -16,6 +16,7 @@ fn cfg(mode: Mode, projects: Vec<PathBuf>, log: Option<PathBuf>) -> OperatorConf
         candi_call: false,
         log_file: log,
         device: None,
+        webhook: None,
         confirm_timeout: std::time::Duration::from_secs(120),
     }
 }

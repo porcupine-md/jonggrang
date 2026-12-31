@@ -158,7 +158,7 @@ All pages live in [docs/](docs/README.md), in the same groups as below.
 | [Issues](docs/issues.md) | the `issues` tab: open issues, pick one up for a branch team, open the pull request |
 | [Repository bot](docs/bot.md) | a bot on its own forge account: assign it an issue or mention it on a pull request |
 | [CI reactions](docs/ci.md) | a failed CI run on a pushed commit becomes a fix task |
-| [Notifications](docs/notifications.md) | toast and OS notification when a gate fails, a task is rejected, the lead waits or all tasks are done |
+| [Notifications](docs/notifications.md) | toast and OS notification when a gate fails, a task is rejected, the lead waits or all tasks are done; an opt-in signed webhook for needs-you events |
 
 ### Remote access
 
