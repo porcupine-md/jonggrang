@@ -389,7 +389,8 @@ serves the new files.
 | `index.html` | the front page |
 | `docs/*.html` | these docs pages, generated |
 | `docs/docs.css` | the docs pages' style |
-| `tools/build-docs.py` | builds `docs/*.html` from this repository's `docs/` |
+| `tools/build-docs.py` | builds `docs/*.html` from this repository's `docs/`, and `changelog.html`, `changelog.md` and `changelog.xml` (Atom) from `CHANGELOG.md`, plus `llms.txt`, `llms-full.txt` and `sitemap.xml` |
+| `changelog.html` | [jonggrang.dev/changelog](https://jonggrang.dev/changelog): every release, newest first, with an anchor per release (`#v0-46-0`), generated |
 | `wrangler.jsonc` | the deploy config: Workers Builds runs `npx wrangler deploy`, which serves the folder as static files |
 | `.assetsignore` | files that are not served: `.git`, `tools`, the config |
 | `_redirects` | `/install.sh` and `/install` redirect (302) to `install.sh` on this repository's `main`, so `curl -fsSL https://jonggrang.dev/install.sh \| sh` runs the script from here |
@@ -399,20 +400,22 @@ thing to check. Workers Builds needs `wrangler.jsonc` to deploy.
 
 The front page shows no version number. It links to the latest release.
 
-After a release that changes the docs, rebuild the docs pages and push:
+After every release, once its GitHub release is published, rebuild the site
+and push: the changelog page picks up the new `CHANGELOG.md` section, and a
+version gets its `release` link only when `gh` lists its release.
 
 ```bash
 git clone https://github.com/porcupine-md/jonggrang.dev && cd jonggrang.dev
 pip install markdown-it-py
 python3 tools/build-docs.py /path/to/jonggrang
-git add docs && git commit -m "Docs: jonggrang vX.Y.Z" && git push origin main
+git add -A && git commit -m "Docs: jonggrang vX.Y.Z" && git push origin main
 gh api repos/porcupine-md/jonggrang.dev/commits/$(git rev-parse HEAD)/check-runs \
   --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'
 ```
 
-A new docs page must also be added to the sidebar list in
-`tools/build-docs.py`. The script refuses to run while a page is missing
-from it.
+A new docs page must also be listed under one `##` group in
+[docs/README.md](README.md): the sidebar comes from there, and the script
+refuses to run while a page is missing from it.
 
 ## Untested
 
