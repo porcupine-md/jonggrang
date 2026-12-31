@@ -168,19 +168,31 @@ pub(crate) fn session_in_use(value: &str) -> bool {
     })
 }
 
+/// What a harness prints when it cannot find the session it was asked to
+/// resume (claude: "No conversation found with session ID: …"; codex: "No
+/// saved session found …"; opencode/pi: "Session not found" / "session file
+/// not found"), lower-case.
+const RESUME_FAILURES: &[&str] = &[
+    "no conversation found",
+    "no saved session",
+    "session not found",
+    "session file not found",
+    "no session found",
+    "could not find session",
+    "no such session",
+    "failed to resume",
+];
+
+/// How many "could not resume the session" messages `pane_text` shows: a
+/// count, so a relaunch in the same pane can skip the ones already there.
+pub(crate) fn resume_failures(pane_text: &str) -> usize {
+    let t = pane_text.to_ascii_lowercase();
+    RESUME_FAILURES.iter().map(|p| t.matches(p).count()).sum()
+}
+
 /// The pane says the harness could not find the session to resume.
 pub(crate) fn resume_failed(pane_text: &str) -> bool {
-    let t = pane_text.to_ascii_lowercase();
-    [
-        "no conversation found",
-        "session not found",
-        "no session found",
-        "could not find session",
-        "no such session",
-        "failed to resume",
-    ]
-    .iter()
-    .any(|p| t.contains(p))
+    resume_failures(pane_text) > 0
 }
 
 #[cfg(test)]
@@ -325,5 +337,14 @@ mod tests {
         ));
         assert!(resume_failed("session not found: ses_1"));
         assert!(!resume_failed("$ claude --resume abc\n> ready"));
+        assert!(resume_failed("Error: No saved session found with ID 019a"));
+        assert!(resume_failed("Error: session file not found: /x/s.jsonl"));
+        assert_eq!(
+            resume_failures(
+                "No conversation found with session ID: a\n$ claude --resume a\n\
+                 No conversation found with session ID: a"
+            ),
+            2
+        );
     }
 }

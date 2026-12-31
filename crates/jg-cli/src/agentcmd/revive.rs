@@ -468,7 +468,7 @@ fn relaunch_here(
     crate::engine::set_kickoff(p, &m.id, &kickoff, &hname)?;
     // The pane still shows the old exit message: count it so readiness
     // does not take it for this launch's.
-    let seen = orchestrate::agent_exits(&r.h.read(pane, 30).unwrap_or_default());
+    let seen = orchestrate::launch_exits(&r.h.read(pane, 30).unwrap_or_default(), resume);
     orchestrate::start_when_shell_ready(&r.h, pane, &hname, &m.kind, &args, &launch.scrub)
         .with_context(|| format!("start {} in {pane}", m.name))?;
     let st = orchestrate::settle(
@@ -478,7 +478,27 @@ fn relaunch_here(
         std::time::Duration::from_secs(if json { 45 } else { 60 }),
         true,
         seen,
+        resume,
     );
+    if st == "exited" && resume {
+        let text = r.h.read(pane, 30).unwrap_or_default();
+        if super::resume::resume_failed(&text) {
+            let _ = p.ledger.forget_agent_session(&info.id);
+            let _ = p.ledger.emit(
+                "agent.resume_failed",
+                task.as_deref(),
+                Some(&info.id),
+                json!({"name": info.name, "harness": info.kind, "not_found": true}),
+            );
+            bail!(
+                "{} could not resume its conversation ({} no longer has the session): run \
+                 `jonggrang agent restart {}` without --resume for a fresh one",
+                m.name,
+                m.kind,
+                m.name
+            );
+        }
+    }
     if st == "exited" {
         bail!(
             "{} quit again right after starting: see its pane {pane}",

@@ -631,6 +631,19 @@ pub(crate) fn agent_exits(text: &str) -> usize {
     t.matches("didn't start because").count() + t.matches("claude code exited").count()
 }
 
+/// Exit messages of a launch: [`agent_exits`], plus, when the launch was a
+/// resume, the harness saying it cannot find the session (claude prints
+/// "No conversation found with session ID: …" and exits 1, which none of
+/// the plain exit messages cover).
+pub(crate) fn launch_exits(text: &str, resuming: bool) -> usize {
+    let resume = if resuming {
+        crate::agentcmd::resume::resume_failures(text)
+    } else {
+        0
+    };
+    agent_exits(text) + resume
+}
+
 /// The agent quit back to the shell.
 #[cfg(test)]
 fn agent_exited(text: &str) -> bool {
@@ -648,7 +661,20 @@ pub fn start_when_shell_ready(
     args: &[String],
     scrub: &jg_runtime::EnvScrub,
 ) -> jg_proto::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    start_within(h, pane, name, kind, args, scrub, Duration::from_secs(30))
+}
+
+/// [`start_when_shell_ready`], retrying a busy pane for `wait`.
+fn start_within(
+    h: &Candi,
+    pane: &str,
+    name: &str,
+    kind: &str,
+    args: &[String],
+    scrub: &jg_runtime::EnvScrub,
+    wait: Duration,
+) -> jg_proto::Result<()> {
+    let deadline = Instant::now() + wait;
     loop {
         match h.start_agent_scrubbed(pane, name, kind, args, scrub) {
             Err(e) if e.to_string().contains("agent_pane_busy") && Instant::now() < deadline => {
@@ -656,6 +682,33 @@ pub fn start_when_shell_ready(
             }
             other => return other,
         }
+    }
+}
+
+/// Start the agent again in `pane`, the pane it just quit in. candi keeps
+/// the quit agent's name on that pane (its launch still "pending", so it
+/// cannot be renamed either) and `agent.start` refuses a name in use
+/// (`agent_name_taken`), even by the target pane itself: start under `alt`
+/// then (the project-prefixed name, as `agent restart` does); `up` renames it
+/// back to `name` once it is ready. candi also keeps the quit launch
+/// "pending" (the pane busy) until that launch's 60s `agent.start` deadline,
+/// so a busy pane is retried for 70s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restart_in_pane(
+    h: &Candi,
+    pane: &str,
+    name: &str,
+    alt: &str,
+    kind: &str,
+    args: &[String],
+    scrub: &jg_runtime::EnvScrub,
+) -> jg_proto::Result<()> {
+    let wait = Duration::from_secs(70);
+    match start_within(h, pane, name, kind, args, scrub, wait) {
+        Err(e) if e.to_string().contains("agent_name_taken") && alt != name => {
+            start_within(h, pane, alt, kind, args, scrub, wait)
+        }
+        other => other,
     }
 }
 
@@ -668,7 +721,9 @@ pub fn start_when_shell_ready(
 /// ready, else the last status seen.
 ///
 /// `seen_exits`: exit messages already on screen before this launch (a
-/// restart runs in the pane the agent quit in, its old message still shown).
+/// restart runs in the pane the agent quit in, its old message still shown),
+/// counted with [`launch_exits`] and the same `resuming`. `resuming`: the
+/// launch resumes a recorded session, so "session not found" is an exit too.
 pub(crate) fn settle(
     h: &Candi,
     pane: &str,
@@ -676,6 +731,7 @@ pub(crate) fn settle(
     timeout: Duration,
     trust: bool,
     seen_exits: usize,
+    resuming: bool,
 ) -> String {
     let start = Instant::now();
     let mut answered: HashMap<&'static str, Instant> = HashMap::new();
@@ -688,7 +744,7 @@ pub(crate) fn settle(
         };
         // Only the bottom of the screen: an answered dialog may linger above.
         let text = h.read(pane, 30).unwrap_or_default();
-        if agent_exits(&text) > seen_exits {
+        if launch_exits(&text, resuming) > seen_exits {
             eprintln!("  {} {name}: the agent exited (see its pane)", yellow("!"));
             return "exited".into();
         }
@@ -1570,10 +1626,11 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     let mut ready = Vec::new();
     for (((m, pane), hname), l) in team.iter().zip(&panes).zip(&started).zip(&launches) {
         let wait = Duration::from_secs(a.settle_secs);
-        let mut st = settle(&h, pane, &m.name, wait, !a.ask, 0);
+        let resuming = resumes.contains_key(&m.id);
+        let mut st = settle(&h, pane, &m.name, wait, !a.ask, 0, resuming);
         // A resume the harness could not do (session not found, quit at
         // once): fall back to a fresh start with the kickoff, and log it.
-        if resumes.contains_key(&m.id) && st == "exited" {
+        if resuming && st == "exited" {
             let text = h.read(pane, 30).unwrap_or_default();
             let not_found = crate::agentcmd::resume::resume_failed(&text);
             eprintln!(
@@ -1590,8 +1647,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             );
             crate::engine::set_kickoff(p, &m.id, &kickoff_text_for(m, spec.max_agents), hname)?;
             let seen = agent_exits(&text);
-            match start_when_shell_ready(&h, pane, hname, &m.kind, &l.args, &l.scrub) {
-                Ok(()) => st = settle(&h, pane, &m.name, wait, !a.ask, seen),
+            let alt = candi_name(&h, &ws, &p.name(), &m.name);
+            match restart_in_pane(&h, pane, hname, &alt, &m.kind, &l.args, &l.scrub) {
+                Ok(()) => st = settle(&h, pane, &m.name, wait, !a.ask, seen, false),
                 Err(e) => eprintln!("  {} {}: fresh start failed: {e}", yellow("!"), m.name),
             }
         }
@@ -1606,8 +1664,9 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             );
             crate::claudetrust::before_launch(&m.kind, true, &p.root);
             let seen = agent_exits(&h.read(pane, 30).unwrap_or_default());
-            match start_when_shell_ready(&h, pane, hname, &m.kind, &l.args, &l.scrub) {
-                Ok(()) => st = settle(&h, pane, &m.name, wait, true, seen),
+            let alt = candi_name(&h, &ws, &p.name(), &m.name);
+            match restart_in_pane(&h, pane, hname, &alt, &m.kind, &l.args, &l.scrub) {
+                Ok(()) => st = settle(&h, pane, &m.name, wait, true, seen, false),
                 Err(e) => eprintln!("  {} {}: restart failed: {e}", yellow("!"), m.name),
             }
             if st == "exited" {
@@ -3210,6 +3269,22 @@ agents:
             detect_dialog("> try \"write a test\"\n? for shortcuts"),
             None
         );
+    }
+
+    #[test]
+    fn agent_failed_resume_counts_as_an_exit() {
+        let gone = "No conversation found with session ID: gone-1";
+        // A fresh launch does not read it as an exit (it is not a resume).
+        assert_eq!(launch_exits(gone, false), 0);
+        assert_eq!(launch_exits(gone, true), 1);
+        // The old message in a reused pane is counted before the relaunch.
+        let seen = launch_exits(gone, true);
+        assert_eq!(
+            launch_exits(&format!("{gone}\n$ claude\n{gone}"), true),
+            seen + 1
+        );
+        let quit = "Claude Code didn't start because this folder isn't trusted.";
+        assert_eq!(launch_exits(&format!("{quit}\n{gone}"), true), 2);
     }
 
     #[test]

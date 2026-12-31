@@ -277,9 +277,13 @@ An agent starts fresh instead, and `up` prints why (event
 - the same session already runs (another process has it on its command
   line, or another agent of this start resumes it).
 
-A resume the harness cannot do (it says the session is not found and
-quits) falls back to a fresh start with the kickoff (event
-`agent.resume_failed`). Whenever jonggrang starts an agent fresh (a
+A resume the harness cannot do falls back to a fresh start with the
+kickoff, in the same pane (event `agent.resume_failed`, its recorded
+session forgotten). `up` notices it when the harness quits saying the
+session is gone (claude's `No conversation found with session ID: …`,
+codex's `No saved session found …`, opencode's or pi's `session not
+found`). `agent restart --resume` does not fall back: it logs
+`agent.resume_failed` and tells you to restart without `--resume`. Whenever jonggrang starts an agent fresh (a
 fresh `up`, `agent restart` without `--resume`, the fresh-after-task
 round), its recorded session is forgotten, so a later restart never brings
 back a conversation it had already left. To bring teams back by themselves
