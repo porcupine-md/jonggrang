@@ -23,6 +23,13 @@
 //! The board row shows `stuck: <reason>` while the record ([`stuck_key`])
 //! exists. Event `agent.recovered` when it ends.
 //!
+//! An agent that holds no task but handed its last one off, or a worker at
+//! `context_handoff` % with no task, is restarted fresh at once
+//! ([`fresh_due`], event `agent.refreshed`): `next_task` refuses it a claim
+//! until then (`jg_core::fresh`), so it cannot take back the task it just
+//! gave up and sit stuck on it again. Each round stores `context_handoff`
+//! for that check (`0` while the watchdog is off).
+//!
 //! Before any of that, at `context_checkpoint` % (default 60, 0 = off) the
 //! agent is asked once per task to write a checkpoint note (`task_note`:
 //! done so far, files touched, what is left, how to verify), so the next
@@ -451,9 +458,13 @@ fn round(
         for a in agents {
             let _ = p.ledger.take_meta(&stuck_key(&a.id));
         }
+        // Nothing would restart a refused agent: no claim guard either.
+        let _ = p.ledger.set_context_limit(0);
         *st = State::default();
         return Ok(());
     }
+    // `next_task` refuses a claim at this limit (jg_core::fresh).
+    let _ = p.ledger.set_context_limit(cfg.context_handoff);
     let tokens = crate::board::usage_by_agent(&p.ledger.usage_totals().unwrap_or_default());
     let events = read_events(p, st, now, cfg)?;
     let lead = agents
@@ -468,7 +479,9 @@ fn round(
         let rec = load(p, &a.id);
         let Some(task) = task else {
             st.tracks.remove(&a.id);
-            if let Some(r) = rec {
+            if let Some(why) = fresh_due(p, cfg, a, now)? {
+                restart_fresh(p, eng, actor, a, rec.as_ref(), &why, lead.as_deref(), now)?;
+            } else if let Some(r) = rec {
                 recovered(p, eng, a, &r, "no task in hand")?;
             }
             continue;
@@ -711,6 +724,100 @@ fn requeue_and_restart(
             );
             eng.note(text.clone());
             tell_lead(&text)?;
+        }
+    }
+    Ok(())
+}
+
+/// `meta` key: when the board last restarted agent `id` fresh for
+/// [`fresh_due`], so a failed (or not yet visible) restart is not repeated
+/// every round.
+pub fn fresh_key(agent: &str) -> String {
+    format!("watchdog.fresh_at.{agent}")
+}
+
+/// Must `a`, which holds no task, be restarted fresh now? It handed its
+/// task off (`jg_core::fresh` mark), or it is a worker at the context
+/// limit: `next_task` refuses it either way. Not while it is starting, not
+/// in any task (a waiting one included), and at most once per
+/// `stuck_minutes / 2`.
+fn fresh_due(p: &Project, cfg: &Config, a: &AgentInfo, now: i64) -> anyhow::Result<Option<String>> {
+    if matches!(a.status.as_str(), "starting" | "gone") || p.ledger.current_task(&a.id)?.is_some() {
+        return Ok(None);
+    }
+    let last = p
+        .ledger
+        .get_meta(&fresh_key(&a.id))?
+        .and_then(|v| v.parse::<i64>().ok());
+    if last.is_some_and(|t| now - t < cfg.step_secs()) {
+        return Ok(None);
+    }
+    if let Some(why) = p.ledger.fresh_mark(&a.id)? {
+        return Ok(Some(why));
+    }
+    Ok(match a.context_used {
+        Some(c) if a.role == Role::Worker && c >= cfg.context_frac() => {
+            Some(format!("context {:.0}% with no task", c * 100.0))
+        }
+        _ => None,
+    })
+}
+
+/// Restart `a`, which holds no task, with a fresh session at once, so it
+/// can claim again (instead of "recovered: no task in hand"). Event
+/// `agent.refreshed`, and `agent.recovered` when it had a stuck record.
+#[allow(clippy::too_many_arguments)]
+fn restart_fresh(
+    p: &Project,
+    eng: &mut Engine,
+    actor: &dyn Restarter,
+    a: &AgentInfo,
+    rec: Option<&Record>,
+    why: &str,
+    lead: Option<&str>,
+    now: i64,
+) -> anyhow::Result<()> {
+    p.ledger.set_meta(&fresh_key(&a.id), &now.to_string())?;
+    let hidden = p
+        .ledger
+        .hidden_agents()
+        .unwrap_or_default()
+        .iter()
+        .any(|(id, _)| *id == a.id);
+    match actor.restart(&a.id) {
+        Ok(()) => {
+            if hidden {
+                let _ = actor.hide(&a.id);
+            }
+            let _ = p.ledger.clear_needs_fresh(&a.id);
+            let _ = p.ledger.emit(
+                "agent.refreshed",
+                None,
+                Some(&a.id),
+                json!({"why": why, "context": a.context_used}),
+            );
+            if let Some(r) = rec {
+                p.ledger.take_meta(&stuck_key(&a.id))?;
+                let _ = p.ledger.emit(
+                    "agent.recovered",
+                    Some(&r.task),
+                    Some(&a.id),
+                    json!({"reason": r.reason, "how": "restarted fresh"}),
+                );
+            }
+            eng.note(format!("{} restarted fresh ({why})", a.name));
+        }
+        Err(e) => {
+            let text = format!(
+                "{} must restart fresh before it claims again ({why}), but restarting it failed: \
+                 {e:#}. Try `jonggrang agent stop {}`, then `jonggrang agent restart {}`.",
+                a.name, a.name, a.name
+            );
+            eng.note(text.clone());
+            if let Some(l) = lead.filter(|l| *l != a.id) {
+                p.inbox
+                    .send(JONGGRANG, l, &format!("[jonggrang] watchdog: {text}"))?;
+            }
         }
     }
     Ok(())

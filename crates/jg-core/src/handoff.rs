@@ -259,6 +259,18 @@ fn tx_handoff(tx: &Transaction, who: &str, note: &str, to: Option<&str>) -> Resu
         )
         .ctx("rebind lease")?;
     }
+    // The giver restarts fresh before it claims again, and the task goes to
+    // another free agent first (fresh.rs).
+    let ctx = me
+        .context_used
+        .map(|c| format!(" at {:.0}% context", c * 100.0))
+        .unwrap_or_default();
+    crate::fresh::tx_mark(
+        tx,
+        &me.id,
+        &format!("{} handed off {}{ctx}", me.name, cur.id),
+    )?;
+    crate::fresh::tx_handed(tx, &cur.id, prefer.is_none().then_some(me.id.as_str()))?;
     tx_emit(
         tx,
         "task.handed",

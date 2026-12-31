@@ -250,3 +250,22 @@ fn handoff_refuses_a_stranger_and_an_empty_note() {
     let (out, err) = call("task_handoff", json!({"note": "nope"}), &who("w2"), &l, &i);
     assert!(err && out.contains("no current task"), "{out}");
 }
+
+#[test]
+fn handoff_giver_must_restart_fresh_before_task_next() {
+    let (_d, l) = setup();
+    let i = FakeInbox::default();
+    l.heartbeat("w1", Some("working"), Some(0.94)).unwrap();
+    let (out, err) = call("task_handoff", json!({"note": "full"}), &who("w1"), &l, &i);
+    assert!(!err, "{out}");
+    assert!(out.contains("End your turn now"), "{out}");
+    // The giver cannot take its task (or any task) back.
+    let (next, err) = call("task_next", json!({}), &who("w1"), &l, &i);
+    assert!(err, "{next}");
+    assert!(next.contains("restart first"), "{next}");
+    assert!(next.contains("handed off t1 at 94% context"), "{next}");
+    assert_eq!(l.get_task("t1").unwrap().status, TaskStatus::Queued);
+    // Another free agent gets it.
+    let (next, err) = call("task_next", json!({}), &who("w2"), &l, &i);
+    assert!(!err && next.contains("Claimed task t1"), "{next}");
+}

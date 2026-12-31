@@ -368,6 +368,25 @@ their own paths, gate and deps. One the assignee cannot finish goes back with
 `task_next`. Both are for the task's own assignee; the lead hears about them
 (`⑂ t3 split …`, `⇄ t3 handed off …`).
 
+### Restart fresh before claiming again
+
+An agent that called `task_handoff` may not claim any task until it has
+been restarted with a fresh session. Its `task_next` is refused with
+`restart first: worker-2 handed off t3 at 93% context. …`, and the
+handoff's own reply tells it to end its turn. The same refusal applies to a
+worker whose context is at the watchdog's `context_handoff` % (default 90),
+handoff or not: `restart first: worker-2's context is at 92% (limit 90%)`.
+This stops a worker at 90-100% context from taking back the task it just
+gave up and getting stuck on it again.
+
+The board's watchdog restarts such an agent fresh as soon as it holds no
+task (event `agent.refreshed`; see [Watchdog](teams.md#watchdog)). A fresh
+launch (`agent restart`, or the board's restart) clears the block. A task
+handed off with no `to` goes to another free agent of its role first; the
+agent that handed it off gets it back only when no one else could take it.
+With the watchdog off (`watchdog: {enabled: false}`) nothing would restart
+the agent, so there is no such refusal.
+
 ## Review
 
 With a `reviewer` agent on the team (`role: reviewer` in

@@ -42,7 +42,7 @@ pub(crate) fn defs() -> Vec<Value> {
         ),
         tool(
             "task_handoff",
-            "Give your current task up without finishing it. Uncommitted edits stay in the checkout; the touched-file list and leases stay with the task. note is stored and shown by task_next to the next assignee; omit it to reuse your latest checkpoint note (task_note). If to is set, that agent is offered the task first.",
+            "Give your current task up without finishing it. Uncommitted edits stay in the checkout; the touched-file list and leases stay with the task. note is stored and shown by task_next to the next assignee; omit it to reuse your latest checkpoint note (task_note). If to is set, that agent is offered the task first; otherwise another free agent is. Afterwards you may not claim a task until you are restarted with a fresh session: end your turn.",
             json!({
                 "note": {"type": "string", "description": "What the next assignee needs to know (left as the task note; task_next shows it). Omit to reuse the task's latest checkpoint note (task_note)."},
                 "to": {"type": "string", "description": "Agent id, name or alias who should get the task first. Omit to put it back on the queue for anyone."}
@@ -158,15 +158,19 @@ fn task_handoff(srv: &Server, args: &Map<String, Value>) -> ToolOut {
         );
         tell(srv, me, &a.id, &body)?;
         return Ok(format!(
-            "handed task {} to {} (they get it first on task_next). Note stored; leases and touched files stayed with the task.",
+            "handed task {} to {} (they get it first on task_next). Note stored; leases and touched files stayed with the task. {RESTART}",
             done.task.id, a.name
         ));
     }
     Ok(format!(
-        "handed task {} back to the queue. Note stored (task_next shows it to the next assignee); leases and touched files stayed with the task. Uncommitted edits were left in the checkout.",
+        "handed task {} back to the queue. Note stored (task_next shows it to the next assignee); leases and touched files stayed with the task. Uncommitted edits were left in the checkout. {RESTART}",
         done.task.id
     ))
 }
+
+/// After a handoff the giver claims nothing until restarted fresh
+/// (`jg_core::fresh`).
+const RESTART: &str = "Do not call task_next: you may not claim a task until you are restarted with a fresh session. End your turn now; the board restarts you.";
 
 fn parse_parts(v: &Value) -> Result<Vec<SplitPart>, String> {
     let arr = v

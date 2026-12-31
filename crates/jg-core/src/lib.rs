@@ -17,6 +17,7 @@ pub mod wait;
 // through `migrate`, so features do not have to share this file.
 pub mod agents;
 pub mod cancel;
+pub mod fresh;
 pub mod handoff;
 pub mod leasereq;
 pub mod leases_park;
@@ -1393,12 +1394,22 @@ impl Ledger for SqliteLedger {
                     cur.status.as_str()
                 )));
             }
+            // Handed off, or context at the limit: a fresh session claims next.
+            if let Some(why) = fresh::tx_refusal(tx, &info)? {
+                return Err(Error::Refused(format!(
+                    "restart first: {why}. {name} may not claim a task until it is restarted \
+                     with a fresh session. End your turn now: the board restarts you (or the \
+                     lead runs `jonggrang agent restart {name}`).",
+                    name = info.name
+                )));
+            }
             let leases = tx_leases(tx, "", &[])?;
             let profile = tx_agent_model(tx, agent)?.and_then(|m| m.profile);
             // A rejected review stays with its previous assignee.
             let mut ready = Vec::new();
             for t in tx_ready(tx)? {
-                if !review::reserved_for_other(tx, &t, agent)? {
+                // A handed-off task goes to another free agent first.
+                if !review::reserved_for_other(tx, &t, agent)? && !fresh::tx_avoid(tx, &t, &info)? {
                     ready.push(t);
                 }
             }
@@ -1412,6 +1423,7 @@ impl Ledger for SqliteLedger {
                     && !handoff::claim_blocked(&t.id, &t.paths, &leases)
             });
             let Some(t) = pick else { return Ok(None) };
+            fresh::tx_claimed(tx, &t.id)?;
             // Keep the queued note (handoff note, review rejection) for task_next.
             tx_set(
                 tx,
@@ -2094,6 +2106,12 @@ impl Ledger for SqliteLedger {
             } else {
                 tx_find_agent(tx, &info.id)?.filter(|a| a.id == info.id)
             };
+            // A (re)launch is a fresh session: it may claim again.
+            if info.status == "starting" {
+                if let Some(a) = &existing {
+                    fresh::tx_clear(tx, &a.id)?;
+                }
+            }
             match existing {
                 Some(a) => {
                     tx.execute(

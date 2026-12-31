@@ -320,13 +320,103 @@ fn stuck_with_edits_is_nudged_then_asked_to_hand_off_then_the_lead_is_told() {
         TaskStatus::Claimed
     );
 
-    // It hands off: recovered.
-    w.p.ledger
-        .set_status("t1", TaskStatus::Queued, Some("handed off"))
-        .unwrap();
+    // It hands off at 91%: restarted fresh at once, not just "recovered".
+    w.p.ledger.handoff_task("a2", "half done", None).unwrap();
     round(&w, &mut eng, &f, 1000 + 17 * MIN);
     assert!(load(&w.p, "a2").is_none());
-    assert_eq!(kinds(&w), ["agent.stuck", "agent.recovered"]);
+    assert_eq!(f.calls.borrow().as_slice(), ["restart a2"]);
+    assert_eq!(
+        kinds(&w),
+        ["agent.stuck", "agent.refreshed", "agent.recovered"]
+    );
+    let how =
+        w.p.ledger
+            .events_since(0)
+            .unwrap()
+            .into_iter()
+            .rfind(|e| e.kind == "agent.recovered")
+            .unwrap();
+    assert_eq!(how.data["how"], "restarted fresh");
+}
+
+#[test]
+fn a_handoff_restarts_the_giver_fresh_once_and_it_cannot_reclaim_before() {
+    let w = world();
+    let (mut eng, f) = (Engine::new(false), Fake::default());
+    w.p.ledger
+        .heartbeat("a2", Some("working"), Some(0.97))
+        .unwrap();
+    w.p.ledger.handoff_task("a2", "too full", None).unwrap();
+    // Before the board round: task_next refuses, the task stays queued.
+    let err = w.p.ledger.next_task("a2").unwrap_err().to_string();
+    assert!(err.contains("restart first"), "{err}");
+    assert_eq!(
+        w.p.ledger.get_task("t1").unwrap().status,
+        TaskStatus::Queued
+    );
+
+    round(&w, &mut eng, &f, 1000);
+    assert_eq!(f.calls.borrow().as_slice(), ["restart a2"]);
+    assert_eq!(kinds(&w), ["agent.refreshed"]);
+    assert!(w.p.ledger.fresh_mark("a2").unwrap().is_none());
+    // The fake restart does not reset its context: not again this soon.
+    round(&w, &mut eng, &f, 1000 + MIN);
+    assert_eq!(f.calls.borrow().len(), 1);
+    // A real restart registers it fresh (starting, no context): it claims.
+    w.p.ledger
+        .register_agent(AgentInfo {
+            status: "starting".into(),
+            ..agent("a2", "worker-1", Role::Worker)
+        })
+        .unwrap();
+    assert_eq!(w.p.ledger.next_task("a2").unwrap().unwrap().id, "t1");
+}
+
+#[test]
+fn an_idle_worker_at_the_limit_restarts_fresh_but_not_the_lead_or_a_light_one() {
+    let w = world();
+    let (mut eng, f) = (Engine::new(false), Fake::default());
+    w.p.ledger
+        .set_status("t1", TaskStatus::Done, Some("done"))
+        .unwrap();
+    w.p.ledger
+        .heartbeat("a1", Some("idle"), Some(0.99))
+        .unwrap();
+    w.p.ledger
+        .heartbeat("a2", Some("idle"), Some(0.50))
+        .unwrap();
+    round(&w, &mut eng, &f, 1000);
+    assert!(f.calls.borrow().is_empty(), "{:?}", f.calls.borrow());
+    w.p.ledger
+        .heartbeat("a2", Some("idle"), Some(0.93))
+        .unwrap();
+    round(&w, &mut eng, &f, 1000 + MIN);
+    assert_eq!(f.calls.borrow().as_slice(), ["restart a2"]);
+}
+
+#[test]
+fn watchdog_off_turns_the_claim_guard_off() {
+    let w = world();
+    let (mut eng, f) = (Engine::new(false), Fake::default());
+    w.p.ledger.heartbeat("a2", None, Some(0.97)).unwrap();
+    w.p.ledger.handoff_task("a2", "x", None).unwrap();
+    let off = Config {
+        enabled: false,
+        ..cfg()
+    };
+    let mut st = std::mem::take(&mut eng.watchdog);
+    super::round(
+        &w.p,
+        &agents(&w),
+        &HashMap::new(),
+        &mut eng,
+        &mut st,
+        &f,
+        &off,
+        1000,
+    )
+    .unwrap();
+    assert_eq!(w.p.ledger.next_task("a2").unwrap().unwrap().id, "t1");
 }
 
 #[test]

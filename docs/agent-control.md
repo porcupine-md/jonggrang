@@ -60,7 +60,7 @@ Legend: ✓ yes, — no.
 | `task get` | ✓ | `task_get` | `task_get` | |
 | `task add` | ✓ | `task_add` (lead) | `task_add` | |
 | `task import` | ✓ | — | `task_import` | a plan file inside the project; forge issues only by CLI |
-| `task next` | ✓ | `task_next` | — | an agent's own loop |
+| `task next` | ✓ | `task_next` | — | an agent's own loop; refused after a handoff or at the context limit until restarted fresh ([guards](guards.md#restart-fresh-before-claiming-again)) |
 | `task current` | ✓ | `task_current` | — | an agent's own loop |
 | `task done` | ✓ | `task_done` | — | an agent's own loop |
 | `task block` | ✓ | `task_block` | — | an agent's own loop |
