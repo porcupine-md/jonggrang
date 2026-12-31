@@ -1,0 +1,203 @@
+# `jonggrang open` / $BROWSER from a pane, opened by the attached client
+# (docs/remote.md "Opening links on this machine").
+#
+# A real local `jonggrang attach --open <policy>` runs in a private tmux
+# (its screen is what the checks read). Programs in panes of the sandbox
+# session run `"$BROWSER" URL` (candi points BROWSER at a script that runs
+# `jonggrang open`) or `jonggrang open URL`. The system opener is a stub:
+# `$E2E_SANDBOX/bin/xdg-open` appends its argument and who ran it to
+# `$E2E_RECORDS/open.log`, never a real browser. `by=client` is the attached
+# client (no JONGGRANG_OPEN in its env), `by=pane` is the local fallback run
+# inside the pane (candi sets JONGGRANG_OPEN=1 there).
+#
+# Why a local attach stands for a remote one: the open request travels in
+# candi's own client/server protocol, as the EndpointControl frame
+# `jonggrang.open.url.v1` the server sends to its most recently active client
+# (candi/src/server/headless.rs `route_open_request`). `attach --remote`
+# (over ssh or the tunnel) runs the same client loop on the laptop, which
+# handles that frame for every endpoint in one place
+# (candi/src/client/mod.rs, the `OPEN_URL_KIND` arm); the only difference is
+# the default policy (`remote = "ask"` instead of `local = "allow"`), which
+# this scenario sets explicitly with `--open ask`. A remote host is not
+# needed to cover the path, and the remote scenarios need one.
+name: open-url
+description: jonggrang open / $BROWSER in a pane reach the attached client; ask (y/n, Enter ignored), allow, off, non-http refused, rate limit, no-client fallback
+timeout: 150
+covers:
+  - "crates/jg-cli/src/open.rs"
+  - "candi/src/client/open_url.rs"
+  - "candi/src/protocol/open_url.rs"
+  - "candi/src/server/client_transport.rs"
+  - "candi/src/server/headless.rs"
+  - "candi/src/integration/env.rs"
+  - "e2e/40-open-url.yaml"
+requires:
+  - {run: "command -v tmux", reason: "needs tmux"}
+env:
+  S: '${E2E_SESSION}'
+  DISPLAY: ':e2e'
+  LOG: '${E2E_RECORDS}/open.log'
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -p -J -t term'
+steps:
+  - name: a stub system opener and a pane helper
+    run: |
+      set -e
+      cat > "$E2E_SANDBOX/bin/xdg-open" <<EOF
+      #!/bin/sh
+      if [ -n "\$JONGGRANG_OPEN" ]; then by=pane; else by=client; fi
+      printf '%s by=%s\n' "\$1" "\$by" >> "$LOG"
+      EOF
+      chmod 755 "$E2E_SANDBOX/bin/xdg-open"
+      : > "$LOG"
+      # o NAME CMD...: run CMD in the pane, keep its output and exit code.
+      cat > "$E2E_SANDBOX/o" <<EOF
+      #!/bin/sh
+      n=\$1; shift
+      PATH="$E2E_SANDBOX/bin:\$PATH"; export PATH
+      "\$@" > "$E2E_SANDBOX/out-\$n" 2>&1
+      echo "exit \$?" >> "$E2E_SANDBOX/out-\$n"
+      env | grep -E '^(BROWSER|JONGGRANG_OPEN)=' >> "$E2E_SANDBOX/out-\$n"
+      EOF
+      chmod 755 "$E2E_SANDBOX/o"
+      echo ok
+    expect: ok
+
+  - spawn: jonggrang runtime --session "$S" server
+  - wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"'
+  - name: a workspace with a shell pane
+    run: jonggrang runtime --session "$S" workspace create --cwd "$E2E_SANDBOX" --focus
+    expect: '"root_pane":\s*\{[^}]*?"pane_id":\s*"([^"]+)"'
+    save: P
+
+  # ---- no client attached: the pane opens it locally and says so ------------
+  - name: no client attached -> the local opener in the pane
+    run: jonggrang runtime --session "$S" pane run "$P" "$E2E_SANDBOX/o nocl $E2E_BIN open https://example.invalid/no-client"
+  - wait: cat "$E2E_SANDBOX/out-nocl"
+    expect: '(?s)opened on this machine \(no client is attached\): https://example.invalid/no-client.*exit 0'
+    timeout: 20
+  - name: candi gave the pane BROWSER and JONGGRANG_OPEN=1
+    run: cat "$E2E_SANDBOX/out-nocl"
+    expect: '(?s)BROWSER=\S*browser-open.*JONGGRANG_OPEN=1|JONGGRANG_OPEN=1.*BROWSER=\S*browser-open'
+  - run: cat "$LOG"
+    expect: '(?m)^https://example.invalid/no-client by=pane$'
+
+  # ---- --open ask ------------------------------------------------------------
+  - name: attach --open ask in a private tmux
+    run: >-
+      $T new-session -d -s term -x 120 -y 36
+      "jonggrang attach --session $S --open ask 2>$E2E_SANDBOX/attach-ask.err; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - name: the client is drawn
+    wait: $SHOT
+    expect: 'ctrl\+b prefix'
+    not_expect: 'TERM-DETACHED'
+    timeout: 30
+  - name: $BROWSER in the pane sends the URL to the client
+    run: jonggrang runtime --session "$S" pane run "$P" "$E2E_SANDBOX/o ask1 \"\$BROWSER\" https://example.invalid/ask-yes"
+  - wait: cat "$E2E_SANDBOX/out-ask1"
+    expect: '(?s)sent to your attached client: https://example.invalid/ask-yes.*exit 0'
+    timeout: 30
+  - name: the prompt shows the URL and who asked
+    wait: $SHOT
+    expect: '(?s)Open this link on this machine\?.*From pane \S+.*https://example.invalid/ask-yes.*y open'
+    timeout: 15
+  - name: Enter does nothing
+    run: $T send-keys -t term Enter; sleep 1; $SHOT
+    expect: 'Open this link on this machine\?'
+  - run: cat "$LOG"
+    not_expect: 'ask-yes'
+  - name: y opens it on the client
+    run: $T send-keys -t term y
+  - wait: cat "$LOG"
+    expect: '(?m)^https://example.invalid/ask-yes by=client$'
+    timeout: 10
+  - wait: $SHOT
+    not_expect: 'Open this link on this machine\?'
+  - name: a second link, refused with n
+    run: jonggrang runtime --session "$S" pane run "$P" "$E2E_SANDBOX/o ask2 $E2E_BIN open https://example.invalid/ask-no"
+  - wait: $SHOT
+    expect: '(?s)Open this link on this machine\?.*https://example.invalid/ask-no'
+    timeout: 20
+  - run: $T send-keys -t term n
+  - wait: $SHOT
+    not_expect: 'Open this link on this machine\?'
+  - name: n opened nothing
+    run: sleep 1; cat "$LOG"
+    not_expect: 'ask-no'
+
+  # ---- refused before reaching any client -----------------------------------
+  - name: a non-http URL is refused by jonggrang open
+    run: jonggrang runtime --session "$S" pane run "$P" "$E2E_SANDBOX/o ftp $E2E_BIN open ftp://example.invalid/f"
+  - wait: cat "$E2E_SANDBOX/out-ftp"
+    expect: '(?s)only http\(s\) URLs and files can be opened: ftp://example.invalid/f.*exit 1'
+    timeout: 20
+  - name: an http URL without a host is refused by the candi server
+    run: jonggrang runtime --session "$S" pane run "$P" "$E2E_SANDBOX/o nohost $E2E_BIN open http://"
+  - wait: cat "$E2E_SANDBOX/out-nohost"
+    expect: '(?s)candi refused to open the link: URL has no host.*exit 1'
+    timeout: 20
+  - name: neither reached the client (no prompt, nothing opened)
+    run: $SHOT
+    not_expect: 'Open this link on this machine\?'
+  - run: cat "$LOG"
+    not_expect: '(?m)ftp://|^http:// '
+
+  # ---- --open allow, and the per-pane rate limit -----------------------------
+  - run: $T kill-server; true
+  - name: attach --open allow
+    run: >-
+      $T new-session -d -s term -x 120 -y 36
+      "jonggrang attach --session $S --open allow 2>$E2E_SANDBOX/attach-allow.err; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - wait: $SHOT
+    expect: 'ctrl\+b prefix'
+    timeout: 30
+  - name: a second pane (the rate limit counts per pane)
+    run: jonggrang runtime --session "$S" workspace create --cwd "$E2E_SANDBOX"
+    expect: '"root_pane":\s*\{[^}]*?"pane_id":\s*"([^"]+)"'
+    save: Q
+  - name: allow opens at once, without a prompt (6 links in a row; the 6th is over 5/min)
+    run: jonggrang runtime --session "$S" pane run "$Q" "$E2E_SANDBOX/o rate sh -c 'for i in 1 2 3 4 5 6; do $E2E_BIN open https://example.invalid/r\$i || echo failed-\$i; done'"
+  - wait: cat "$E2E_SANDBOX/out-rate"
+    expect: '(?s)sent to your attached client: https://example.invalid/r5.*candi refused to open the link: this pane already opened 5 links in the last minute.*failed-6'
+    timeout: 30
+  - name: the client opened r1..r5, not r6
+    wait: grep -c '^https://example.invalid/r[0-9] by=client$' "$LOG"
+    expect: '(?m)^5$'
+    timeout: 10
+  - run: cat "$LOG"
+    not_expect: 'r6'
+  - run: $SHOT
+    not_expect: 'Open this link on this machine\?'
+
+  # ---- --open off ------------------------------------------------------------
+  - run: $T kill-server; true
+  - name: attach --open off
+    run: >-
+      $T new-session -d -s term -x 120 -y 36
+      "jonggrang attach --session $S --open off 2>$E2E_SANDBOX/attach-off.err; echo TERM-DETACHED; sleep 900" \; set -g status off
+  - wait: $SHOT
+    expect: 'ctrl\+b prefix'
+    timeout: 30
+  - name: the request reaches the client, which drops it
+    run: jonggrang runtime --session "$S" pane run "$P" "$E2E_SANDBOX/o off \"\$BROWSER\" https://example.invalid/off"
+  - wait: cat "$E2E_SANDBOX/out-off"
+    expect: '(?s)sent to your attached client: https://example.invalid/off.*exit 0'
+    timeout: 30
+  - name: nothing opened, no prompt
+    run: sleep 2; $SHOT
+    not_expect: 'Open this link on this machine\?'
+  - run: cat "$LOG"
+    not_expect: 'example.invalid/off'
+
+  # ---- detached again: back to the local fallback -----------------------------
+  - run: $T kill-server; true
+  - name: after the client left, the pane falls back to its own opener
+    run: jonggrang runtime --session "$S" pane run "$P" "$E2E_SANDBOX/o gone $E2E_BIN open https://example.invalid/gone"
+  - wait: cat "$E2E_SANDBOX/out-gone"
+    expect: '(?s)opened on this machine \(no client is attached\): https://example.invalid/gone.*exit 0'
+    timeout: 30
+  - run: cat "$LOG"
+    expect: '(?m)^https://example.invalid/gone by=pane$'
+teardown:
+  - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" kill-server; true

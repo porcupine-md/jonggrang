@@ -1,0 +1,251 @@
+# Automatic resume (docs/teams.md "Automatic resume") and autostart
+# (docs/guide.md "Run on a server: autostart"), with the fake harness.
+#
+# The fake records how it was started; a wrapper around bin/claude and
+# bin/pi also appends every launch to $E2E_RECORDS/launches.log
+# (`<agent id> <kind> <argv>`), so the checks count launches, and makes a
+# `--resume gone-…` launch print what claude prints for an unknown session
+# and quit. The harness sessions are recorded through the real hook path:
+# a step pipes the payload the harness would send to `jonggrang hook`, as
+# that agent.
+#
+# - worker-1 (claude) and worker-4 (pi) record a session: after the candi
+#   server is killed, `up --no-interactive` brings them back with
+#   `--resume <id>` / `--session <file>`;
+# - worker-2 records a session at 90 % context: it comes back fresh
+#   (agent.resume_skipped, restart_fresh_above), its session forgotten;
+# - worker-3 records a session claude no longer has: its resume is tried
+#   (the fresh fallback, agent.resume_failed, is not checked: see below);
+# - a second `up` while the team runs starts nothing (no double resume);
+# - `up --fresh` after another server stop resumes nobody, and a later
+#   plain `up` resumes nobody either (fresh starts forget the session);
+# - `autostart enable/status/run --dry-run/disable` with stub systemctl
+#   and loginctl first on PATH: the unit lands in the sandbox's
+#   XDG_CONFIG_HOME, never in the real ~/.config/systemd/user.
+name: auto-resume
+description: up resumes agents' own sessions after a server kill (claude, pi), fresh when too full / missing / --fresh, no double resume; autostart unit in the sandbox
+timeout: 240
+covers:
+  - "crates/jg-cli/src/agentcmd/resume.rs"
+  - "crates/jg-cli/src/autostart.rs"
+  - "crates/jg-cli/src/orchestrate.rs"
+  - "crates/jg-hook/src/resume.rs"
+  - "crates/jg-core/src/sessions.rs"
+  - "e2e/41-auto-resume.yaml"
+requires:
+  - {run: "command -v python3", reason: "needs python3"}
+env:
+  SID1: 'aaaa1111-${E2E_ID}'
+  SID2: 'bbbb2222-${E2E_ID}'
+  SID3: 'gone-${E2E_ID}'
+  SIDL: 'cccc3333-${E2E_ID}'
+  PIFILE: '${E2E_SANDBOX}/pi-sessions/w4.jsonl'
+  REALSD: '${HOME}/.config/systemd/user'
+  LAUNCHES: '${E2E_RECORDS}/launches.log'
+steps:
+  - name: wrap the fake claude and pi (launch log; unknown session quits)
+    run: |
+      set -e
+      for k in claude pi; do
+        mv "$E2E_SANDBOX/bin/$k" "$E2E_SANDBOX/bin/$k.fake"
+        cat > "$E2E_SANDBOX/bin/$k" <<EOF
+      #!/bin/sh
+      printf '%s %s %s\n' "\$JG_AGENT" "$k" "\$*" >> "$LAUNCHES"
+      case " \$* " in
+        *" --resume gone-"*)
+          echo "No conversation found with session ID: \$(printf '%s\n' "\$*" | sed 's/.*--resume //')"
+          exit 1;;
+      esac
+      exec "$E2E_SANDBOX/bin/$k.fake" "\$@"
+      EOF
+        chmod +x "$E2E_SANDBOX/bin/$k"
+      done
+      mkdir -p "$E2E_SANDBOX/pi-sessions"
+      echo '{"type":"session"}' > "$PIFILE"
+      echo ok
+    expect: ok
+
+  - run: >-
+      jonggrang up --no-start --no-interactive --agents claude,pi --lead claude --reviewer none
+      --workers claude,claude,claude,pi --no-files --no-git
+  - name: the team starts fresh (nothing recorded yet)
+    run: jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 90
+    not_expect: 'resumes its own conversation'
+  - agent: {name: worker-4, kind: pi}
+  - name: the agents' ids
+    run: >-
+      jonggrang --json status | python3 -c 'import json,sys; d=json.load(sys.stdin);
+      print(" ".join(a["name"]+"="+a["id"] for a in d["agents"]))'
+    expect: 'lead=(\S+)'
+    save: IDL
+  - run: jonggrang --json status | python3 -c 'import json,sys; print(" ".join(a["name"]+"="+a["id"] for a in json.load(sys.stdin)["agents"]))'
+    expect: 'worker-1=(\S+)'
+    save: ID1
+  - run: jonggrang --json status | python3 -c 'import json,sys; print(" ".join(a["name"]+"="+a["id"] for a in json.load(sys.stdin)["agents"]))'
+    expect: 'worker-2=(\S+)'
+    save: ID2
+  - run: jonggrang --json status | python3 -c 'import json,sys; print(" ".join(a["name"]+"="+a["id"] for a in json.load(sys.stdin)["agents"]))'
+    expect: 'worker-3=(\S+)'
+    save: ID3
+  - run: jonggrang --json status | python3 -c 'import json,sys; print(" ".join(a["name"]+"="+a["id"] for a in json.load(sys.stdin)["agents"]))'
+    expect: 'worker-4=(\S+)'
+    save: ID4
+  - name: first launches were fresh, one each
+    wait: cat "$LAUNCHES"
+    expect: '(?m)^${ID4} pi '
+    not_expect: '--resume|--session'
+
+  # ---- record sessions through the hook path -----------------------------------
+  - name: the lead's SessionStart records its claude session
+    run: printf '%s' '{"hook_event_name":"SessionStart","session_id":"'"$SIDL"'","cwd":"'"$E2E_ROOT"'","source":"startup"}' | jonggrang hook --agent claude session_start
+    as: lead
+  - name: worker-1's SessionStart records its session
+    run: printf '%s' '{"hook_event_name":"SessionStart","session_id":"'"$SID1"'","cwd":"'"$E2E_ROOT"'","source":"startup"}' | jonggrang hook --agent claude session_start
+    as: worker-1
+  - name: worker-2 reports its session at 90 % context (a tool call)
+    run: >-
+      printf '%s' '{"hook_event_name":"PostToolUse","session_id":"'"$SID2"'","cwd":"'"$E2E_ROOT"'","context_used":0.9,
+      "tool_name":"Read","tool_input":{"file_path":"README.md"},"tool_response":"x"}' | jonggrang hook --agent claude post_tool
+    as: worker-2
+  - name: worker-3 records a session claude will not find
+    run: printf '%s' '{"hook_event_name":"SessionStart","session_id":"'"$SID3"'","cwd":"'"$E2E_ROOT"'","source":"startup"}' | jonggrang hook --agent claude session_start
+    as: worker-3
+  - name: worker-4 (pi) records its session file
+    run: printf '%s' '{"hook_event_name":"session_start","session_file":"'"$PIFILE"'","cwd":"'"$E2E_ROOT"'"}' | jonggrang hook --agent pi session_start
+    as: worker-4
+  - name: worker-2's context use is in the ledger
+    run: >-
+      jonggrang --json agent list | python3 -c 'import json,sys;
+      print([round(a["context_used"] or 0, 2) for a in json.load(sys.stdin) if a["name"]=="worker-2"])'
+    expect: '^\[0\.9\]'
+
+  # ---- the candi server dies ---------------------------------------------------
+  - name: kill the sandbox's candi server
+    run: jonggrang runtime --session "$E2E_SESSION" server stop
+  - name: the server is gone
+    wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"[^}]*"running":\s*false'
+    timeout: 30
+  - name: autostart would bring this project back (dry run)
+    run: jonggrang --json autostart run --dry-run
+    expect: '"skip":\s*null'
+  - run: true > "$LAUNCHES"
+  - name: up brings the team back, resuming its own sessions
+    run: jonggrang up --no-interactive --no-files --no-git --settle-secs 3
+    timeout: 120
+    expect: '(?s)worker-1 resumes its own conversation.*worker-4 resumes'
+  - name: up said why worker-2 starts fresh
+    run: jonggrang --json events
+    expect: '"kind":\s*"agent.resume_skipped"[^\n]*"why":\s*"its last context was at 90% \(restart_fresh_above\)"'
+  - name: worker-1 resumed with --resume <its own id>
+    wait: cat "$LAUNCHES"
+    expect: '(?m)^${ID1} claude .*--resume ${SID1}$'
+    timeout: 30
+  - name: the lead resumed its own session
+    run: cat "$LAUNCHES"
+    expect: '(?m)^${IDL} claude .*--resume ${SIDL}$'
+  - name: worker-4 (pi) resumed with --session <its file>
+    run: cat "$LAUNCHES"
+    expect: '(?m)^${ID4} pi .*--session ${PIFILE}$'
+  - name: worker-2 (too full) came back fresh
+    run: grep "^$ID2 " "$LAUNCHES"
+    expect: '(?m)^${ID2} claude '
+    not_expect: '--resume'
+  # Not checked yet: the fallback to a fresh start. claude quits an unknown
+  # session with "No conversation found with session ID: …", but `up`'s
+  # settle() (orchestrate.rs) only counts "didn't start because" / "claude
+  # code exited" as an exit, so no agent.resume_failed and worker-3 is left
+  # on a bare shell. Reported to the lead; add the checks once it is fixed.
+  - name: worker-3's resume of the unknown session was tried
+    wait: grep "^$ID3 " "$LAUNCHES"
+    expect: '(?m)--resume ${SID3}$'
+    timeout: 30
+  - name: one launch for each resumed agent
+    run: for i in $IDL $ID1 $ID4; do grep -c "^$i " "$LAUNCHES"; done | tr '\n' ' '
+    expect: '^1 1 1 '
+  - name: the fakes run (each pane says ready)
+    pane: {agent: worker-1}
+    expect: 'e2e-fake: claude agent ${ID1} role worker ready'
+
+  # ---- up again while it runs: no double resume -----------------------------
+  - name: a second up joins the running team, starts nothing
+    run: jonggrang up --no-interactive --no-files --no-git --settle-secs 1
+    expect: 'team already running'
+    not_expect: 'resumes'
+  - run: for i in $IDL $ID1 $ID4; do grep -c "^$i " "$LAUNCHES"; done | tr '\n' ' '
+    expect: '^1 1 1 '
+
+  # ---- --fresh forces fresh, and forgets the sessions ---------------------------
+  - run: jonggrang runtime --session "$E2E_SESSION" server stop
+  - wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"[^}]*"running":\s*false'
+    timeout: 30
+  - run: true > "$LAUNCHES"
+  - name: up --fresh resumes nobody
+    run: jonggrang up --fresh --no-interactive --no-files --no-git --settle-secs 1
+    timeout: 120
+    not_expect: 'resumes its own conversation'
+  - wait: cat "$LAUNCHES"
+    expect: '(?m)^${ID4} pi '
+    not_expect: '--resume|--session'
+    timeout: 30
+  - run: jonggrang runtime --session "$E2E_SESSION" server stop
+  - wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"[^}]*"running":\s*false'
+    timeout: 30
+  - run: true > "$LAUNCHES"
+  - name: a later plain up has nothing to resume (fresh starts forgot them)
+    run: jonggrang up --no-interactive --no-files --no-git --settle-secs 1
+    timeout: 120
+    not_expect: 'resumes its own conversation'
+  - wait: cat "$LAUNCHES"
+    expect: '(?m)^${ID4} pi '
+    not_expect: '--resume|--session'
+    timeout: 30
+
+  # ---- autostart, in the sandbox only -------------------------------------------
+  - name: stub systemctl, loginctl and launchctl; fingerprint the real user units
+    run: |
+      set -e
+      for c in systemctl loginctl launchctl; do
+        cat > "$E2E_SANDBOX/bin/$c" <<EOF
+      #!/bin/sh
+      printf '%s %s\n' "$c" "\$*" >> "$E2E_RECORDS/systemd.log"
+      case "\$*" in *Linger*) echo Linger=no;; esac
+      EOF
+        chmod +x "$E2E_SANDBOX/bin/$c"
+      done
+      { find "$REALSD" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/sd.before"
+      echo ok
+    expect: ok
+  - name: autostart enable writes the unit into the sandbox's XDG_CONFIG_HOME
+    run: jonggrang autostart enable
+    expect: '(?s)autostart installed \(${E2E_SANDBOX}/\S*systemd/user/jonggrang-autostart\.service\).*loginctl enable-linger'
+  - name: the unit runs this binary's autostart run once per login
+    run: cat "$XDG_CONFIG_HOME/systemd/user/jonggrang-autostart.service"
+    expect: '(?s)\[Service\]\nType=oneshot\nRemainAfterExit=yes\nExecStart=\S+ autostart run\n\n\[Install\]\nWantedBy=default.target'
+  - name: it only reloaded and enabled the user unit (never --now)
+    run: cat "$E2E_RECORDS/systemd.log"
+    expect: '(?s)systemctl --user daemon-reload\nsystemctl --user enable jonggrang-autostart.service\nloginctl show-user \S+ --property=Linger'
+    not_expect: '--now|start '
+  - name: status says enabled; the running team is not started again
+    run: jonggrang autostart status
+    expect: '(?s)autostart: \S*enabled.*already running'
+  - name: disable --project leaves it out
+    run: jonggrang autostart disable --project "$E2E_ROOT"
+    expect: 'left out of autostart'
+  - run: jonggrang --json autostart status
+    expect: 'left out'
+  - run: jonggrang autostart enable --project "$E2E_ROOT"
+    expect: 'comes back with autostart'
+  - name: disable removes the unit
+    run: jonggrang autostart disable
+    expect: 'autostart removed'
+  - run: test ! -e "$XDG_CONFIG_HOME/systemd/user/jonggrang-autostart.service" && grep -c 'systemctl --user disable' "$E2E_RECORDS/systemd.log"
+    expect: '(?m)^1$'
+  - name: the real ~/.config/systemd/user is untouched
+    run: |
+      { find "$REALSD" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/sd.after"
+      diff "$E2E_SANDBOX/sd.before" "$E2E_SANDBOX/sd.after" && echo same
+    expect: same

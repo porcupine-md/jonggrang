@@ -349,8 +349,8 @@ steps:
   - wait: $T capture-pane -p -t term
     expect: 'MCP servers…'
     timeout: 10
-  - name: MCP servers… (fifth item)
-    run: $T send-keys -t term Down Down Down Down Enter
+  - name: MCP servers… (sixth item, after activity…)
+    run: $T send-keys -t term Down Down Down Down Down Enter
   - name: the dialog lists the servers on this machine with their status here
     wait: $T capture-pane -p -t term
     expect: '(?s)MCP servers on this machine.*demo\s.*forwarded.*second\s.*disabled.*conf\s.*forwarded'

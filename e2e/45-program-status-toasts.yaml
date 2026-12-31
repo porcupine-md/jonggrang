@@ -1,0 +1,63 @@
+# OSC 7501 toasts (docs/notifications.md#program-status-osc-7501, the
+# "Notifications" paragraph), set up as in e2e/39-program-status.yaml: a
+# program in the background tab `two` reports blocked, then done.
+# The docs: blocked raises the "needs attention" toast and done raises
+# "finished", each with the record's message (the app labels it).
+name: program-status-toasts
+description: OSC 7501 blocked/done raise toasts that carry the record's app and message
+timeout: 90
+covers:
+  - "candi/src/server/headless/notifications.rs"
+  - "candi/src/app/actions.rs"
+  - "candi/src/terminal/program_status.rs"
+  - "e2e/45-program-status-toasts.yaml"
+requires:
+  - {run: "command -v tmux && command -v python3", reason: "needs tmux and python3"}
+env:
+  CANDI_CONFIG_PATH: '${E2E_SANDBOX}/candi.toml'
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -p -J -t term'
+  OSC: 'python3 ${E2E_DIR}/program_status_osc.py'
+  G: '${E2E_SANDBOX}/gate'
+steps:
+  - name: in-app toasts, no delay; the session; space ps with tabs 1 and two
+    run: |
+      set -e
+      mkdir -p "$G"
+      printf '[ui.toast]\ndelivery = "candi"\ndelay_seconds = 0\n' > "$CANDI_CONFIG_PATH"
+  - spawn: jonggrang runtime --session "$E2E_SESSION" server
+  - wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}"'
+  - run: jonggrang e2e api workspace.create '{"cwd":"'"$E2E_ROOT"'","label":"ps","focus":true}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P1
+  - run: jonggrang e2e api tab.create '{"cwd":"'"$E2E_ROOT"'","label":"two","focus":false}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P2
+  - wait: jonggrang e2e screen "$P2"
+    expect: '\$\s*$'
+  - name: a real client attached in a private tmux
+    run: $T new-session -d -s term -x 150 -y 40 "jonggrang attach --session $E2E_SESSION; echo TERM-DETACHED; sleep 600" \; set -g status off
+  - wait: $SHOT
+    expect: '(?s)two.*· ps.*tab 1/2'
+    timeout: 30
+  - name: P2 blocks on a permission, then is done
+    run: >-
+      $OSC type "$P2" "$OSC emit 'state=blocked:kind=permission:app=e2eapp:msg+allow rm?'
+      @wait:$G/b1 'state=done:app=e2eapp:msg+built ok' --hold-file $G/b2"
+  - wait: $OSC records "$P2"
+    expect: 'state=blocked kind=permission'
+  - name: the blocked toast carries the record's message
+    wait: $SHOT
+    expect: 'allow rm\?'
+    timeout: 15
+  - run: touch "$G/b1"
+  - wait: $OSC records "$P2"
+    expect: 'state=done'
+  - name: done raises a finished toast with its message
+    wait: $SHOT
+    expect: '(?s)finished.*built ok|built ok.*finished'
+    timeout: 15
+  - run: touch "$G/b2"
+teardown:
+  - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" -f /dev/null kill-server; true

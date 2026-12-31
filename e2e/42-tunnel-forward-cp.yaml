@@ -1,0 +1,278 @@
+# `jonggrang tunnel forward` (-L, -R, --open) and `jonggrang tunnel cp`
+# end to end on this machine (docs/tunnel.md#port-forwarding,
+# docs/tunnel.md#file-copy), relays off and mDNS off, no remote host.
+#
+# The two sides are set up as in e2e/37-tunnel.yaml, all inside the sandbox:
+# - the host: the sandbox's XDG dirs plus XDG_RUNTIME_DIR=$E2E_SANDBOX/run;
+#   `tunnel up --no-relay --no-mdns --project $E2E_ROOT` (key, allowlist,
+#   ctl.sock and log in the sandbox's jonggrang/tunnel/);
+# - the client ("laptop"): every command under `env $C` (its own
+#   XDG_CONFIG_HOME/XDG_RUNTIME_DIR and JONGGRANG_NO_MDNS=1).
+# Never the real tunnel daemon, devices or keys: a fingerprint of the real
+# tunnel dir and ~/.ssh is compared at the end.
+#
+# Targets are e2e/tunnel_echo.py servers on 127.0.0.1 (they answer
+# `sshd-echo:<what they got>`): HOSTECHO stands for a service on the host,
+# LAPECHO for one on the laptop. e2e/tunnel_fwd_client.py connects and
+# prints the answer, `closed` (a refused stream) or `refused`. The browser
+# for `--open` is a stub `xdg-open` first on PATH that logs its argument.
+#
+# Checks: -L reaches the host's service; -R makes a host port reach the
+# laptop's; --open forwards a free port and opens its URL (stub); the
+# forward reconnects after a mode change closes its connection (a restart
+# of the host daemon: e2e/43-tunnel-forward-restart.yaml); control may
+# not -L to a LAN address nor -R on a non-loopback address; read-only may not forward; `tunnel log` records
+# forwards and refusals. cp: a binary file both ways with its mode bits,
+# an existing target refused without --force, a protected file (.env) and a
+# symlink that escapes the project refused, a path outside the project
+# refused, -r skips symlinks, read-only may not copy.
+name: tunnel-forward-cp
+description: tunnel forward -L/-R/--open with reconnect and policy refusals, tunnel cp both ways with refusals (relays and mDNS off, all local)
+timeout: 240
+covers:
+  - "crates/jg-tunnel/src/portfwd.rs"
+  - "crates/jg-tunnel/src/copy.rs"
+  - "crates/jg-tunnel/src/daemon.rs"
+  - "crates/jg-tunnel/src/daemon/**"
+  - "crates/jg-cli/src/tunnel.rs"
+  - "crates/jg-cli/src/tunnel/forward.rs"
+  - "e2e/42-tunnel-forward-cp.yaml"
+  - "e2e/tunnel_fwd_client.py"
+requires:
+  - {run: "command -v script && command -v python3 && command -v cmp", reason: "needs script(1), python3 and cmp"}
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  JONGGRANG_NO_MDNS: '1'
+  C: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/client XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun JONGGRANG_NO_MDNS=1'
+  CLI: 'python3 ${E2E_DIR}/tunnel_fwd_client.py'
+  REAL: '${HOME}/.config/jonggrang/tunnel'
+  UP: 'jonggrang tunnel up --no-relay --no-mdns --no-ssh --project ${E2E_ROOT}'
+steps:
+  - name: sandbox dirs, a stub browser; a fingerprint of ~/.ssh and the real tunnel dir
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/client" "$E2E_SANDBOX/crun"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/crun"
+      printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/opened.log"\n' "$E2E_RECORDS" > "$E2E_SANDBOX/bin/xdg-open"
+      chmod +x "$E2E_SANDBOX/bin/xdg-open"
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.before"
+      echo ok
+    expect: ok
+
+  - name: a service on the host (echo server)
+    spawn: exec python3 "$E2E_DIR/tunnel_echo.py" "$E2E_SANDBOX/hostecho.port"
+  - wait: cat "$E2E_SANDBOX/hostecho.port"
+    expect: '^(\d+)\s*$'
+    save: HOSTECHO
+  - name: a service on the laptop (echo server)
+    spawn: exec python3 "$E2E_DIR/tunnel_echo.py" "$E2E_SANDBOX/lapecho.port"
+  - wait: cat "$E2E_SANDBOX/lapecho.port"
+    expect: '^(\d+)\s*$'
+    save: LAPECHO
+
+  # ---- tunnel up + pair ---------------------------------------------------
+  - name: tunnel up, relays and mDNS off, sharing the sandbox project
+    spawn: exec $UP > "$E2E_SANDBOX/up1.log" 2>&1
+  - wait: jonggrang tunnel status
+    expect: '(?s)running.*relay:\s+(disabled|off|none)'
+    timeout: 30
+  - name: tunnel pair in a pty (approval at its terminal)
+    spawn: >-
+      mkfifo "$E2E_SANDBOX/pair.in" && (sleep 600 > "$E2E_SANDBOX/pair.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --mode control --json" "$E2E_SANDBOX/pair.log" < "$E2E_SANDBOX/pair.in"
+  - wait: cat "$E2E_SANDBOX/pair.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: TICKET
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/pair.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - name: join on the laptop
+    spawn: exec env $C jonggrang tunnel join "$TICKET" --code "$CODE" --name box --device-name laptop --json > "$E2E_SANDBOX/join.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/pair.log"
+    expect: 'Pair device "laptop" \([0-9a-f]+\) as control\? \[y/N\]'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/pair.in"
+  - name: paired as control
+    wait: cat "$E2E_SANDBOX/join.log"
+    expect: '"machine":"box","mode":"control","paired":true'
+    timeout: 20
+
+  # ---- -L and -R ----------------------------------------------------------
+  - run: $CLI --free
+    expect: '^(\d+)\s*$'
+    save: LPORT
+  - run: $CLI --free
+    expect: '^(\d+)\s*$'
+    save: RPORT
+  - name: forward -L (laptop port -> host service) and -R (host port -> laptop service)
+    spawn: >-
+      echo $$ > "$E2E_SANDBOX/fwd1.pid"; exec env $C jonggrang tunnel forward box --json
+      -L "$LPORT:127.0.0.1:$HOSTECHO" -R "$RPORT:127.0.0.1:$LAPECHO" > "$E2E_SANDBOX/fwd1.log" 2>&1
+  - name: connected, both sides listening
+    wait: cat "$E2E_SANDBOX/fwd1.log"
+    expect: '(?s)"side":"local".*"side":"remote".*"event":"connected"'
+    timeout: 30
+  - name: -L reaches the host's service
+    wait: $CLI "$LPORT" "hello-L-${E2E_ID}"
+    expect: '^sshd-echo:hello-L-${E2E_ID}\s*$'
+    timeout: 20
+  - name: -R makes the host's port reach the laptop's service
+    wait: $CLI "$RPORT" "hello-R-${E2E_ID}"
+    expect: '^sshd-echo:hello-R-${E2E_ID}\s*$'
+    timeout: 20
+  - name: the host's log has the forward
+    run: jonggrang tunnel log
+    expect: 'forward'
+
+  # ---- reconnect ----------------------------------------------------------
+  - name: a mode change closes the device's connections
+    run: jonggrang tunnel mode laptop full
+  - name: the forward saw the drop and reconnected
+    wait: cat "$E2E_SANDBOX/fwd1.log"
+    expect: '(?s)"event":"lost".*"event":"connected"'
+    timeout: 30
+  - name: -L and -R work again
+    wait: $CLI "$LPORT" "again-L" && $CLI "$RPORT" "again-R"
+    expect: '(?m)^sshd-echo:again-L\n+sshd-echo:again-R'
+    timeout: 30
+  - name: and back to control (closes them again)
+    run: jonggrang tunnel mode laptop control
+  - wait: cat "$E2E_SANDBOX/fwd1.log"
+    expect: '(?s)"event":"lost".*"event":"connected".*"event":"lost".*"event":"connected"'
+    timeout: 40
+  - run: kill "$(cat "$E2E_SANDBOX/fwd1.pid")"; true
+
+  # ---- --open -------------------------------------------------------------
+  - name: forward --open (a free port, opened with the stub browser)
+    spawn: echo $$ > "$E2E_SANDBOX/fwd2.pid"; exec env $C jonggrang tunnel forward box --json --open "$HOSTECHO" > "$E2E_SANDBOX/fwd2.log" 2>&1
+  - name: the stub browser got http://127.0.0.1:<port>/
+    wait: cat "$E2E_RECORDS/opened.log"
+    expect: '^http://127\.0\.0\.1:(\d+)/\s*$'
+    save: OPENPORT
+    timeout: 30
+  - run: cat "$E2E_SANDBOX/fwd2.log"
+    expect: '"event":"opened","url":"http://127.0.0.1:${OPENPORT}/"'
+  - name: the opened port leads to the host's service
+    wait: $CLI "$OPENPORT" "open-${E2E_ID}"
+    expect: '^sshd-echo:open-${E2E_ID}\s*$'
+    timeout: 20
+  - run: kill "$(cat "$E2E_SANDBOX/fwd2.pid")"; true
+
+  # ---- policy -------------------------------------------------------------
+  - run: $CLI --free
+    expect: '^(\d+)\s*$'
+    save: LANPORT
+  - name: control forwards -L to a LAN address
+    spawn: echo $$ > "$E2E_SANDBOX/fwd3.pid"; exec env $C jonggrang tunnel forward box --json -L "$LANPORT:192.0.2.10:80" > "$E2E_SANDBOX/fwd3.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/fwd3.log"
+    expect: '"event":"connected"'
+    timeout: 30
+  - name: the host refuses the stream (the connection just closes)
+    run: $CLI "$LANPORT" "lan"
+    expect: '^closed\s*$'
+    timeout: 20
+  - name: the refusal is in the host's log
+    wait: jonggrang tunnel log
+    expect: '(?s)refuse.*192\.0\.2\.10'
+    timeout: 10
+  - run: kill "$(cat "$E2E_SANDBOX/fwd3.pid")"; true
+  - name: control may not -R on a non-loopback address (no --forward-allow-bind); that ends the forward
+    run: env $C timeout 40 jonggrang tunnel forward box -R "0.0.0.0:$RPORT:127.0.0.1:$LAPECHO"
+    exit: nonzero
+    expect: '(?i)refused|not allowed|loopback'
+    timeout: 45
+
+  # ---- cp -----------------------------------------------------------------
+  - name: a binary file with mode 750 on the laptop; a protected file, a symlink out and a dir on the host
+    run: |
+      set -e
+      head -c 300000 /dev/urandom > "$E2E_SANDBOX/blob.bin"
+      chmod 750 "$E2E_SANDBOX/blob.bin"
+      printf 'E2E_CANARY=canary-%s\n' "$E2E_ID" > "$E2E_ROOT/.env"
+      printf 'outside\n' > "$E2E_SANDBOX/outside.txt"
+      ln -s "$E2E_SANDBOX/outside.txt" "$E2E_ROOT/escape.txt"
+      mkdir -p "$E2E_ROOT/tree/sub"
+      printf 'one\n' > "$E2E_ROOT/tree/a.txt"
+      printf 'two\n' > "$E2E_ROOT/tree/sub/b.txt"
+      ln -s "$E2E_SANDBOX/outside.txt" "$E2E_ROOT/tree/link.txt"
+      echo ok
+    expect: ok
+  - name: laptop -> host, a binary file
+    run: env $C jonggrang tunnel cp "$E2E_SANDBOX/blob.bin" "box:$E2E_ROOT/blob.bin"
+  - name: the host has the same bytes and mode bits
+    run: cmp "$E2E_SANDBOX/blob.bin" "$E2E_ROOT/blob.bin" && stat -c '%a' "$E2E_ROOT/blob.bin"
+    expect: '^750\s*$'
+  - name: an existing target is refused without --force
+    run: env $C jonggrang tunnel cp "$E2E_SANDBOX/blob.bin" "box:$E2E_ROOT/blob.bin"
+    exit: nonzero
+    expect: '(?i)exists'
+  - name: --force overwrites
+    run: env $C jonggrang tunnel cp --force "$E2E_SANDBOX/blob.bin" "box:$E2E_ROOT/blob.bin"
+  - name: host -> laptop, the binary file back
+    run: env $C jonggrang tunnel cp "box:$E2E_ROOT/blob.bin" "$E2E_SANDBOX/back.bin" && cmp "$E2E_SANDBOX/blob.bin" "$E2E_SANDBOX/back.bin" && echo same
+    expect: same
+  - name: host -> laptop refuses an existing local target without --force
+    run: env $C jonggrang tunnel cp "box:$E2E_ROOT/blob.bin" "$E2E_SANDBOX/back.bin"
+    exit: nonzero
+    expect: '(?i)exists'
+  - name: the host's .env is refused
+    run: env $C jonggrang tunnel cp "box:$E2E_ROOT/.env" "$E2E_SANDBOX/got-env"
+    exit: nonzero
+    expect: 'refused'
+    not_expect: 'canary-'
+  - run: test -e "$E2E_SANDBOX/got-env" && echo leaked || echo none
+    expect: '^none\s*$'
+  - name: a symlink in the project pointing outside it is refused
+    run: env $C jonggrang tunnel cp "box:$E2E_ROOT/escape.txt" "$E2E_SANDBOX/got-escape"
+    exit: nonzero
+    expect: 'refused'
+  - name: a path outside the shared project is refused, both ways
+    run: |
+      env $C jonggrang tunnel cp "box:$E2E_SANDBOX/outside.txt" "$E2E_SANDBOX/got-out"; echo "get=$?"
+      env $C jonggrang tunnel cp "$E2E_SANDBOX/blob.bin" "box:$E2E_SANDBOX/put-out.bin"; echo "put=$?"
+      test -e "$E2E_SANDBOX/put-out.bin" && echo written || echo not-written
+    expect: '(?s)refused.*get=[1-9].*refused.*put=[1-9].*not-written'
+  - name: -r host -> laptop copies the tree and skips the symlink
+    run: env $C jonggrang tunnel cp -r "box:$E2E_ROOT/tree" "$E2E_SANDBOX/tree-back" 2>&1; find "$E2E_SANDBOX/tree-back" | sort
+    expect: '(?s)link\.txt.*tree-back/a\.txt.*tree-back/sub/b\.txt'
+  - run: test -e "$E2E_SANDBOX/tree-back/link.txt" && echo copied || echo skipped
+    expect: '^skipped\s*$'
+  - name: tunnel log records cp and the refusals
+    run: jonggrang tunnel log
+    expect: '(?s)cp.*refuse|refuse.*cp'
+
+  # ---- read-only ----------------------------------------------------------
+  - run: jonggrang tunnel mode laptop read-only
+  - name: read-only may not copy
+    run: env $C jonggrang tunnel cp "box:$E2E_ROOT/tree/a.txt" "$E2E_SANDBOX/ro.txt"
+    exit: nonzero
+    expect: '(?i)read-only|refused'
+  - name: read-only may not forward (-R refused ends it)
+    run: env $C timeout 40 jonggrang tunnel forward box -R "$RPORT:127.0.0.1:$LAPECHO"
+    exit: nonzero
+    expect: '(?i)read-only|refused'
+    timeout: 45
+  - run: $CLI --free
+    expect: '^(\d+)\s*$'
+    save: ROPORT
+  - name: read-only -L streams are refused
+    spawn: exec env $C jonggrang tunnel forward box --json -L "$ROPORT:127.0.0.1:$HOSTECHO" > "$E2E_SANDBOX/fwd4.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/fwd4.log"
+    expect: '"side":"local"'
+    timeout: 30
+  - wait: $CLI "$ROPORT" "ro"
+    expect: '^(closed|refused)\s*$'
+    timeout: 20
+
+  # ---- cleanup ------------------------------------------------------------
+  - name: tunnel down
+    run: jonggrang tunnel down
+    expect: 'stopped'
+  - name: ~/.ssh and the real tunnel dir are untouched
+    run: |
+      { find "$HOME/.ssh" "$REAL" -mindepth 1 -printf '%p %M %s %T@\n' 2>&1 || true; } | sort > "$E2E_SANDBOX/real.after"
+      diff "$E2E_SANDBOX/real.before" "$E2E_SANDBOX/real.after" && echo same
+    expect: same
+teardown:
+  - run: jonggrang tunnel down; true

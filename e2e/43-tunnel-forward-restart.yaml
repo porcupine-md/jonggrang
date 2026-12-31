@@ -1,0 +1,79 @@
+# `tunnel forward` across a restart of the host daemon, relays and mDNS off
+# (the set-up of e2e/42-tunnel-forward-cp.yaml, trimmed to one -L).
+# docs/tunnel.md#port-forwarding says the forward reconnects when the host
+# daemon restarts. With relays and mDNS off the client only knows the direct
+# address in the ticket it saved at `tunnel join`, so this relies on the
+# restarted daemon keeping its UDP port (tunnel-restart-port).
+name: tunnel-forward-restart
+description: tunnel forward -L reconnects after the host daemon restarts (relays and mDNS off)
+timeout: 120
+covers:
+  - "crates/jg-tunnel/src/portfwd.rs"
+  - "crates/jg-tunnel/src/daemon.rs"
+  - "crates/jg-tunnel/src/lib.rs"
+  - "crates/jg-cli/src/tunnel/forward.rs"
+  - "e2e/43-tunnel-forward-restart.yaml"
+requires:
+  - {run: "command -v script && command -v python3", reason: "needs script(1) and python3"}
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  JONGGRANG_NO_MDNS: '1'
+  C: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/client XDG_RUNTIME_DIR=${E2E_SANDBOX}/crun JONGGRANG_NO_MDNS=1'
+  CLI: 'python3 ${E2E_DIR}/tunnel_fwd_client.py'
+  UP: 'jonggrang tunnel up --no-relay --no-mdns --no-ssh --project ${E2E_ROOT}'
+steps:
+  - run: |
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/client" "$E2E_SANDBOX/crun"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/crun"
+  - spawn: exec python3 "$E2E_DIR/tunnel_echo.py" "$E2E_SANDBOX/hostecho.port"
+  - wait: cat "$E2E_SANDBOX/hostecho.port"
+    expect: '^(\d+)$'
+    save: HOSTECHO
+  - spawn: exec $UP > "$E2E_SANDBOX/up1.log" 2>&1
+  - wait: jonggrang tunnel status
+    expect: 'running'
+    timeout: 30
+  - spawn: >-
+      mkfifo "$E2E_SANDBOX/pair.in" && (sleep 600 > "$E2E_SANDBOX/pair.in" &) &&
+      exec script -qfec "exec jonggrang tunnel pair --mode control --json" "$E2E_SANDBOX/pair.log" < "$E2E_SANDBOX/pair.in"
+  - wait: cat "$E2E_SANDBOX/pair.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: TICKET
+    timeout: 20
+  - run: cat "$E2E_SANDBOX/pair.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - spawn: exec env $C jonggrang tunnel join "$TICKET" --code "$CODE" --name box --device-name laptop --json > "$E2E_SANDBOX/join.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/pair.log"
+    expect: 'Pair device "laptop"'
+    timeout: 30
+  - run: echo y > "$E2E_SANDBOX/pair.in"
+  - wait: cat "$E2E_SANDBOX/join.log"
+    expect: '"paired":true'
+    timeout: 20
+  - run: $CLI --free
+    expect: '^(\d+)\s*$'
+    save: LPORT
+  - spawn: exec env $C jonggrang tunnel forward box --json -L "$LPORT:127.0.0.1:$HOSTECHO" > "$E2E_SANDBOX/fwd.log" 2>&1
+  - name: the forward works
+    wait: $CLI "$LPORT" "before"
+    expect: '^sshd-echo:before\s*$'
+    timeout: 30
+  - name: stop the host daemon
+    run: jonggrang tunnel down
+    expect: 'stopped'
+  - name: the forward notices and keeps retrying
+    wait: cat "$E2E_SANDBOX/fwd.log"
+    expect: '"event":"lost"'
+    timeout: 30
+  - name: start it again
+    spawn: exec $UP > "$E2E_SANDBOX/up2.log" 2>&1
+  - wait: jonggrang tunnel status
+    expect: 'running'
+    timeout: 30
+  - name: the forward reconnects (backoff is at most 30s)
+    wait: $CLI "$LPORT" "after"
+    expect: '^sshd-echo:after\s*$'
+    timeout: 45
+teardown:
+  - run: jonggrang tunnel down; true

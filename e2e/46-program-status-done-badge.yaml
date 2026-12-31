@@ -1,0 +1,67 @@
+# The finished badge of an OSC 7501 done record
+# (docs/notifications.md#program-status-osc-7501, "What candi shows" and
+# "Lifetimes"), set up as in e2e/39-program-status.yaml: a program in the
+# background tab `two` reports done and exits. The docs: done shows the
+# finished badge until you look at the pane, and done records stay until
+# the pane is seen.
+name: program-status-done-badge
+description: an unseen OSC 7501 done keeps the tab's finished badge after its program exits
+timeout: 90
+covers:
+  - "candi/src/terminal/program_status.rs"
+  - "candi/src/pane/terminal.rs"
+  - "candi/src/detect/mod.rs"
+  - "e2e/46-program-status-done-badge.yaml"
+requires:
+  - {run: "command -v tmux && command -v python3", reason: "needs tmux and python3"}
+env:
+  CANDI_CONFIG_PATH: '${E2E_SANDBOX}/candi.toml'
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -p -J -t term'
+  OSC: 'python3 ${E2E_DIR}/program_status_osc.py'
+  G: '${E2E_SANDBOX}/gate'
+steps:
+  - name: in-app toasts, no delay; the session; space ps with tabs 1 and two
+    run: |
+      set -e
+      mkdir -p "$G"
+      printf '[ui.toast]\ndelivery = "candi"\ndelay_seconds = 0\n' > "$CANDI_CONFIG_PATH"
+  - spawn: jonggrang runtime --session "$E2E_SESSION" server
+  - wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}"'
+  - run: jonggrang e2e api workspace.create '{"cwd":"'"$E2E_ROOT"'","label":"ps","focus":true}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P1
+  - run: jonggrang e2e api tab.create '{"cwd":"'"$E2E_ROOT"'","label":"two","focus":false}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P2
+  - wait: jonggrang e2e screen "$P2"
+    expect: '\$\s*$'
+  - name: a real client attached in a private tmux
+    run: $T new-session -d -s term -x 150 -y 40 "jonggrang attach --session $E2E_SESSION; echo TERM-DETACHED; sleep 600" \; set -g status off
+  - wait: $SHOT
+    expect: '(?s)two.*· ps.*tab 1/2'
+    timeout: 30
+  - name: P2 works, then reports done
+    run: $OSC type "$P2" "$OSC emit 'state=working:app=e2eapp' @wait:$G/b0 'state=done:app=e2eapp:msg+built ok' --hold-file $G/b1"
+  - wait: $OSC status "$P2"
+    expect: 'agent_status=working'
+  - run: touch "$G/b0"
+  - wait: $OSC records "$P2"
+    expect: 'state=done .*seen=false'
+  - name: tab two shows ✓
+    wait: $SHOT
+    expect: '✓ two'
+    timeout: 15
+  - name: the program exits
+    run: touch "$G/b1"
+  - wait: jonggrang e2e screen "$P2"
+    expect: '(?m)^emit-exit'
+  - name: the record is still unseen
+    run: sleep 1; $OSC records "$P2"
+    expect: 'state=done .*seen=false'
+  - name: and tab two still shows ✓
+    run: $SHOT
+    expect: '✓ two'
+teardown:
+  - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" -f /dev/null kill-server; true

@@ -1,0 +1,71 @@
+# Automatic resume's fallback (docs/teams.md#automatic-resume): when the
+# harness no longer has the recorded session, `up` starts the agent fresh
+# and logs agent.resume_failed. Same set-up as e2e/41-auto-resume.yaml,
+# trimmed to one worker whose recorded session claude will not find (the
+# wrapper prints claude's "No conversation found with session ID: …" and
+# exits 1).
+name: resume-fallback
+description: a resume of a session the harness no longer has falls back to a fresh start (agent.resume_failed)
+timeout: 150
+covers:
+  - "crates/jg-cli/src/agentcmd/resume.rs"
+  - "crates/jg-cli/src/orchestrate.rs"
+  - "crates/jg-hook/src/resume.rs"
+  - "e2e/44-resume-fallback.yaml"
+requires:
+  - {run: "command -v python3", reason: "needs python3"}
+env:
+  SID: 'gone-${E2E_ID}'
+  LAUNCHES: '${E2E_RECORDS}/launches.log'
+steps:
+  - name: wrap the fake claude (launch log; an unknown session quits)
+    run: |
+      set -e
+      mv "$E2E_SANDBOX/bin/claude" "$E2E_SANDBOX/bin/claude.fake"
+      cat > "$E2E_SANDBOX/bin/claude" <<EOF
+      #!/bin/sh
+      printf '%s %s\n' "\$JG_AGENT" "\$*" >> "$LAUNCHES"
+      case " \$* " in
+        *" --resume gone-"*)
+          echo "No conversation found with session ID: \$(printf '%s\n' "\$*" | sed 's/.*--resume //')"
+          exit 1;;
+      esac
+      exec "$E2E_SANDBOX/bin/claude.fake" "\$@"
+      EOF
+      chmod +x "$E2E_SANDBOX/bin/claude"
+      echo ok
+    expect: ok
+  - run: >-
+      jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none
+      --workers claude --no-files --no-git
+  - run: jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 90
+  - agent: {name: worker-1, kind: claude}
+  - run: jonggrang --json status | python3 -c 'import json,sys; print(" ".join(a["name"]+"="+a["id"] for a in json.load(sys.stdin)["agents"]))'
+    expect: 'worker-1=(\S+)'
+    save: ID1
+  - name: worker-1 records a session claude will not find
+    run: printf '%s' '{"hook_event_name":"SessionStart","session_id":"'"$SID"'","cwd":"'"$E2E_ROOT"'","source":"startup"}' | jonggrang hook --agent claude session_start
+    as: worker-1
+  - run: jonggrang runtime --session "$E2E_SESSION" server stop
+  - wait: jonggrang runtime session list --json
+    expect: '"name":\s*"${E2E_SESSION}"[^}]*"running":\s*false'
+    timeout: 30
+  - run: true > "$LAUNCHES"
+  - run: jonggrang up --no-interactive --no-files --no-git --settle-secs 3
+    timeout: 120
+  - name: the resume was tried
+    wait: grep "^$ID1 " "$LAUNCHES"
+    expect: '--resume ${SID}'
+    timeout: 30
+  - name: up logged agent.resume_failed
+    wait: jonggrang --json events
+    expect: '"kind":\s*"agent.resume_failed"'
+    timeout: 30
+  - name: worker-1 was started again, fresh
+    wait: echo "fresh=$(grep "^$ID1 " "$LAUNCHES" | grep -vc -- '--resume')"
+    expect: 'fresh=[1-9]'
+    timeout: 30
+  - name: the fake runs
+    pane: {agent: worker-1}
+    expect: 'e2e-fake: claude agent ${ID1} role worker ready'

@@ -1,0 +1,235 @@
+# OSC 7501 program status (docs/notifications.md#program-status-osc-7501)
+# and the Activity view (docs/keybindings.md#activity), end to end: real
+# programs in the panes of the sandbox's candi session write the escape
+# sequences, and the checks read candi's socket API (`pane.program_status`,
+# `pane.get`) and the screen of a real client attached in a private tmux
+# (tab bar, sidebar, status bar, toasts, the Activity popup).
+#
+# The programs are `e2e/program_status_osc.py emit …`, typed into the panes;
+# `@wait:FILE` pauses them so a step can check each state before the next.
+# Layout: space `ps` with tab 1 (pane P1, the active one) and tab `two`
+# (pane P2, in the background, so its toasts are not suppressed and its
+# done record stays unseen). The client runs with in-app toasts on and no
+# delay (a sandbox config through CANDI_CONFIG_PATH).
+#
+# Checks:
+# - the `?` feature query is answered with the supported states and kinds,
+#   with the query's own terminator (ST and BEL);
+# - working with progress -> blocked kind=permission -> done in P2: the
+#   records (app, progress, kind, message, title), the pane's agent state,
+#   the tab bar marks (! and ✓), the status bar counts, the "needs
+#   attention" toast;
+# - done persists unseen after the program exits;
+# - Activity (ctrl+b t) lists the blocked pane in tab 1 first, then the
+#   unseen done pane in tab `two`; ↓ ↵ focuses that pane, which marks it
+#   seen (and drops it: no live program owns it);
+# - malformed reports are ignored as a whole (unknown state or kind,
+#   progress over 100, bad id, bad base64, oversized app, a sequence of
+#   4097 bytes), while one of exactly 4096 bytes is taken;
+# - clear removes a record and its children;
+# - OSC 133 A (a new prompt) ends working records while the program still
+#   runs (and drops its done record, already seen in the visible pane);
+# - working ends when the program exits;
+# - an agent hook report (pane.report_agent, a custom source) wins over
+#   OSC 7501: the pane's state follows the hook while the record stays.
+#
+# Not covered yet, product gaps found by this scenario (see the steps):
+# - the toasts do not carry the record (docs: "e2eapp needs attention:
+#   allow rm?"); candi shows "agent needs attention", and done raises no
+#   "finished" toast at all;
+# - the tab's ✓ mark and the sidebar entry vanish when the program exits,
+#   although the done record is still unseen;
+# - the `pane.program_status_changed` event: candi emits it to its event
+#   hub, but neither `events.subscribe` nor `events.wait` accepts it (it is
+#   missing from their Subscription / EventMatch enums), so no socket client
+#   can receive it.
+name: program-status
+description: OSC 7501 records, states, the ? query, limits, clear, lifetimes, tab/status marks, toast, hook precedence in a real candi session
+timeout: 150
+covers:
+  - "candi/src/terminal/program_status.rs"
+  - "candi/src/terminal/state.rs"
+  - "candi/src/pane/osc.rs"
+  - "candi/src/pane/terminal.rs"
+  - "candi/src/client/shell/activity.rs"
+  - "candi/src/app/actions.rs"
+  - "candi/src/server/headless/notifications.rs"
+  - "e2e/39-program-status.yaml"
+  - "e2e/program_status_osc.py"
+requires:
+  - {run: "command -v tmux && command -v python3", reason: "needs tmux and python3"}
+env:
+  CANDI_CONFIG_PATH: '${E2E_SANDBOX}/candi.toml'
+  T: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null'
+  SHOT: 'env -u TMUX tmux -S ${E2E_SANDBOX}/term.sock -f /dev/null capture-pane -p -J -t term'
+  OSC: 'python3 ${E2E_DIR}/program_status_osc.py'
+  G: '${E2E_SANDBOX}/gate'
+steps:
+  - name: in-app toasts, no delay; the session; space ps with tabs 1 and two
+    run: |
+      set -e
+      mkdir -p "$G"
+      printf '[ui.toast]\ndelivery = "candi"\ndelay_seconds = 0\n' > "$CANDI_CONFIG_PATH"
+  - spawn: jonggrang runtime --session "$E2E_SESSION" server
+  - wait: jonggrang e2e api session.list
+    expect: '"name": "${E2E_SESSION}"'
+  - run: jonggrang e2e api workspace.create '{"cwd":"'"$E2E_ROOT"'","label":"ps","focus":true}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P1
+  - run: jonggrang e2e api tab.create '{"cwd":"'"$E2E_ROOT"'","label":"two","focus":false}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P2
+  - wait: jonggrang e2e screen "$P1"
+    expect: '\$\s*$'
+  - wait: jonggrang e2e screen "$P2"
+    expect: '\$\s*$'
+  - name: a real client attached in a private tmux
+    run: $T new-session -d -s term -x 150 -y 40 "jonggrang attach --session $E2E_SESSION; echo TERM-DETACHED; sleep 600" \; set -g status off
+  - wait: $SHOT
+    expect: '(?s)two.*· ps.*tab 1/2'
+    timeout: 30
+
+  # ---- the feature query ---------------------------------------------------------
+  - name: "? (ST) is answered with the states and kinds, ended by ST"
+    run: $OSC type "$P1" "QUERY_OUT=$E2E_SANDBOX/q-st $OSC emit @query"
+  - wait: cat "$E2E_SANDBOX/q-st"
+    expect: '^<ESC>\]7501;\?:states=idle,working,done,blocked,error:kinds=permission,question,auth<ESC>\\\s*$'
+  - name: "? (BEL) is answered ended by BEL"
+    run: $OSC type "$P1" "QUERY_OUT=$E2E_SANDBOX/q-bel $OSC emit --bel @query"
+  - wait: cat "$E2E_SANDBOX/q-bel"
+    expect: '^<ESC>\]7501;\?:states=idle,working,done,blocked,error:kinds=permission,question,auth<BEL>\s*$'
+  - name: a query alone makes no record
+    run: $OSC records "$P1"
+    expect: '^records=0'
+
+  # ---- working -> blocked -> done in the background tab ----------------------------
+  - name: P2 runs a program that reports working 10%
+    run: >-
+      $OSC type "$P2" "$OSC emit 'state=working:progress=10:app=e2eapp:title+build'
+      @wait:$G/b1 'state=working:progress=60:app=e2eapp:title+build'
+      @wait:$G/b2 'state=blocked:kind=permission:app=e2eapp:msg+allow rm?'
+      @wait:$G/b3 'state=done:app=e2eapp:msg+built ok' --hold-file $G/b4"
+  - wait: $OSC records "$P2"
+    expect: '(?m)^records=1\nid=/ state=working progress=10 app=e2eapp title=build seen=true tab=w1:t2$'
+  - wait: $OSC status "$P2"
+    expect: 'agent_status=working'
+  - name: the status bar counts it as working
+    wait: $SHOT
+    expect: '1 agent · 1 working · 0 idle · 0 blocked'
+  - run: touch "$G/b1"
+  - wait: $OSC records "$P2"
+    expect: 'id=/ state=working progress=60 app=e2eapp'
+  - name: blocked kind=permission
+    run: touch "$G/b2"
+  - wait: $OSC records "$P2"
+    expect: '(?m)^id=/ state=blocked kind=permission app=e2eapp message=allow rm\? seen=true'
+    not_expect: 'progress='
+  - wait: $OSC status "$P2"
+    expect: 'agent_status=blocked'
+  - name: the needs-attention toast; tab two marked blocked (!); the bar counts it
+    wait: $SHOT
+    expect: '(?s)1 +! two.*│● agent needs attention +│.*1 agent · 0 working · 0 idle · 1 blocked'
+    timeout: 15
+  - name: done
+    run: touch "$G/b3"
+  - wait: $OSC records "$P2"
+    expect: '(?m)^id=/ state=done app=e2eapp message=built ok seen=false tab=w1:t2$'
+  - wait: $OSC status "$P2"
+    expect: 'agent_status=done'
+  - name: tab two marked done (✓); the bar counts it done
+    wait: $SHOT
+    expect: '(?s)1 +✓ two.*0 blocked · 1 done'
+    timeout: 15
+  - name: the program exits; done stays, still unseen
+    run: touch "$G/b4"
+  - wait: jonggrang e2e screen "$P2"
+    expect: '(?m)^emit-exit'
+  - run: sleep 1; $OSC records "$P2"
+    expect: '(?m)^records=1\nid=/ state=done app=e2eapp message=built ok seen=false'
+
+  # ---- limits, clear, prompt mark in the active tab -------------------------------
+  - name: P1 runs a program with valid and malformed reports
+    run: >-
+      $OSC type "$P1" "clear; $OSC emit 'state=working:id=job:app=e2eapp'
+      'state=bogus:id=bad1' 'state=blocked:kind=nope:id=bad2'
+      'state=working:progress=101:id=bad3' 'state=working:id=a//b'
+      'state=working:id=bad5:msg=%%%%' 'state=working:id=bad6:app=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      '@sized:4097:state=blocked:kind=auth:id=big' '@sized:4096:state=working:id=fits'
+      'state=working:id=build/test' 'state=working:id=build/lint'
+      @wait:$G/c1 'state=clear:id=build' @wait:$G/c2 'state=done:id=job:msg+job done'
+      @wait:$G/c3 @prompt --hold-file $G/c4"
+  - name: only the valid reports made records (4096 bytes fits, 4097 does not)
+    wait: $OSC records "$P1"
+    expect: '(?m)^records=4\nid=build/lint state=working seen=true tab=w1:t1\nid=build/test state=working .*\nid=fits state=working .*\nid=job state=working app=e2eapp seen=true'
+  - run: $OSC records "$P1"
+    not_expect: 'bad|big|a//b|blocked'
+  - name: clear removes build and its children
+    run: touch "$G/c1"
+  - wait: $OSC records "$P1"
+    expect: '(?m)^records=2\nid=fits state=working .*\nid=job state=working'
+  - name: done in the visible pane is seen at once
+    run: touch "$G/c2"
+  - wait: $OSC records "$P1"
+    expect: '(?m)^id=job state=done message=job done seen=true'
+  - name: a new prompt (OSC 133 A) ends the working record while the program still runs
+    run: touch "$G/c3"
+  - name: and the done one goes too (seen, no live program owns it)
+    wait: $OSC records "$P1"
+    expect: '^records=0'
+  - run: jonggrang e2e screen "$P1"
+    not_expect: 'emit-exit'
+  - run: touch "$G/c4"
+  - wait: jonggrang e2e screen "$P1"
+    expect: '(?m)^emit-exit'
+
+  # ---- working ends with the program --------------------------------------------
+  - name: a working program
+    run: $OSC type "$P1" "clear; $OSC emit 'state=working:progress=5:app=e2eapp' --hold-file $G/x1"
+  - wait: $OSC records "$P1"
+    expect: 'state=working progress=5'
+  - wait: $OSC status "$P1"
+    expect: 'agent_status=working'
+  - name: it exits; the working record goes with it
+    run: touch "$G/x1"
+  - wait: $OSC records "$P1"
+    not_expect: 'state=working'
+  - wait: $OSC status "$P1"
+    not_expect: 'agent_status=working'
+
+  # ---- done persists until the pane is seen; Activity ------------------------------
+  - name: P1 blocks on a question (P2 still has its unseen done)
+    run: $OSC type "$P1" "clear; $OSC emit 'state=blocked:kind=question:app=e2eapp:msg+which branch?' --hold-file $G/q1"
+  - wait: $OSC records "$P1"
+    expect: 'state=blocked kind=question'
+  - run: $OSC records "$P2"
+    expect: '(?m)^records=1\nid=/ state=done .*seen=false'
+  - name: ctrl+b t opens Activity
+    run: $T send-keys -t term C-b t
+  - name: blocked (tab 1) first, then the unseen done (tab two)
+    wait: $SHOT
+    expect: '(?s)! blocked: question .*ps › 1 +which branch\?.*✓ done +.*ps › two +built ok'
+    timeout: 15
+  - name: down, enter focuses the done pane in tab two
+    run: $T send-keys -t term Down && sleep 0.3 && $T send-keys -t term Enter
+  - wait: $OSC status "$P2"
+    expect: 'focused=true'
+  - wait: $SHOT
+    expect: 'tab 2/2'
+  - name: seen now, and dropped (its program is gone)
+    wait: $OSC records "$P2"
+    expect: '^records=0'
+
+  # ---- agent hooks win -----------------------------------------------------------
+  - name: without a hook the program's blocked decides the pane
+    run: $OSC status "$P1"
+    expect: 'agent_status=blocked'
+  - name: a hook reports the pane idle
+    run: jonggrang e2e api pane.report_agent '{"pane_id":"'"$P1"'","source":"e2e","agent":"claude","state":"idle"}'
+  - name: the hook wins (idle, shown as done in a background tab); the record stays blocked
+    wait: $OSC status "$P1"
+    expect: 'agent_status=(idle|done) agent=claude'
+  - run: $OSC records "$P1"
+    expect: 'id=/ state=blocked kind=question'
+  - run: touch "$G/q1"
+teardown:
+  - run: env -u TMUX tmux -S "$E2E_SANDBOX/term.sock" -f /dev/null kill-server; true
