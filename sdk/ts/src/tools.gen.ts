@@ -57,7 +57,17 @@ export const TOOL_NAMES = [
   "events_wait",
   "diff",
   "files_read",
-  "candi_call"
+  "candi_call",
+  "files_list",
+  "grep",
+  "git_status",
+  "git_log",
+  "git_branches",
+  "git_diff",
+  "git_stage",
+  "git_unstage",
+  "git_commit",
+  "git_branch_switch"
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -117,6 +127,16 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   diff: { json: false, modes: ["read-only","control","full"], project: true },
   files_read: { json: false, modes: ["read-only","control","full"], project: true },
   candi_call: { json: true, modes: ["full"], project: false },
+  files_list: { json: true, modes: ["read-only","control","full"], project: true },
+  grep: { json: true, modes: ["read-only","control","full"], project: true },
+  git_status: { json: true, modes: ["read-only","control","full"], project: true },
+  git_log: { json: true, modes: ["read-only","control","full"], project: true },
+  git_branches: { json: true, modes: ["read-only","control","full"], project: true },
+  git_diff: { json: true, modes: ["read-only","control","full"], project: true },
+  git_stage: { json: true, modes: ["control","full"], project: true },
+  git_unstage: { json: true, modes: ["control","full"], project: true },
+  git_commit: { json: true, modes: ["control","full"], project: true },
+  git_branch_switch: { json: true, modes: ["control","full"], project: true },
 };
 
 /**
@@ -756,9 +776,17 @@ export interface PaneListArgs {
  */
 export interface PaneReadArgs {
   /**
-   * Last N lines. Default 200, at most 2000.
+   * Keep ANSI escapes (colours, attributes) instead of plain text. Default false.
+   */
+  ansi?: boolean;
+  /**
+   * Last N lines (after skipping offset). Default 200, at most 2000.
    */
   lines?: number;
+  /**
+   * Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen.
+   */
+  offset?: number;
   /**
    * Pane id (see pane_list).
    */
@@ -967,6 +995,202 @@ export interface CandiCallArgs {
    * Its params object.
    */
   params?: Record<string, unknown>;
+}
+
+/**
+ * Arguments of `files_list`.
+ */
+export interface FilesListArgs {
+  /**
+   * Levels to walk. Default 1, at most 8.
+   */
+  depth?: number;
+  /**
+   * Include dot files and folders (never .git).
+   */
+  include_hidden?: boolean;
+  /**
+   * Entries per page. Default 500, at most 2000.
+   */
+  limit?: number;
+  /**
+   * Skip this many entries (the previous page's next_offset).
+   */
+  offset?: number;
+  /**
+   * Folder relative to the project root. Default: the root.
+   */
+  path?: string;
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `grep`.
+ */
+export interface GrepArgs {
+  /**
+   * pattern is a literal string.
+   */
+  fixed?: boolean;
+  /**
+   * Case-insensitive.
+   */
+  ignore_case?: boolean;
+  /**
+   * Most matches returned. Default 100, at most 1000.
+   */
+  max?: number;
+  /**
+   * Folder or file to search, relative to the project root. Default: the root.
+   */
+  path?: string;
+  /**
+   * Extended regular expression (or a fixed string with fixed).
+   */
+  pattern: string;
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `git_status`.
+ */
+export interface GitStatusArgs {
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `git_log`.
+ */
+export interface GitLogArgs {
+  /**
+   * Commits per page. Default 30, at most 500.
+   */
+  n?: number;
+  /**
+   * Skip this many commits (the previous page's next_offset).
+   */
+  offset?: number;
+  /**
+   * Only commits touching this path.
+   */
+  path?: string;
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `git_branches`.
+ */
+export interface GitBranchesArgs {
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+  /**
+   * Include remote-tracking branches.
+   */
+  remotes?: boolean;
+}
+
+/**
+ * Arguments of `git_diff`.
+ */
+export interface GitDiffArgs {
+  /**
+   * head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index.
+   */
+  against?: "head" | "staged" | "unstaged";
+  /**
+   * Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true).
+   */
+  max_bytes?: number;
+  /**
+   * Most files per page. Default 100, at most 500.
+   */
+  max_files?: number;
+  /**
+   * First file (the previous page's next_offset).
+   */
+  offset?: number;
+  /**
+   * Only this folder or file.
+   */
+  path?: string;
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `git_stage`.
+ */
+export interface GitStageArgs {
+  /**
+   * Paths relative to the project root (a folder means everything in it).
+   */
+  paths: string[];
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `git_unstage`.
+ */
+export interface GitUnstageArgs {
+  /**
+   * Paths relative to the project root (a folder means everything in it).
+   */
+  paths: string[];
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `git_commit`.
+ */
+export interface GitCommitArgs {
+  /**
+   * The commit message.
+   */
+  message: string;
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `git_branch_switch`.
+ */
+export interface GitBranchSwitchArgs {
+  /**
+   * Branch name.
+   */
+  branch: string;
+  /**
+   * Create the branch.
+   */
+  create?: boolean;
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
 }
 
 /** The typed operator methods; each calls the tool of the same (snake_case) name. */
@@ -1375,10 +1599,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Read a pane: its recent output with scrollback (default) or only the screen.
+   * Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.
    *
    * Tool `pane_read`; modes: read-only, control, full.
-   * @returns The pane's last `lines` lines of output with scrollback (or only the visible screen with `screen: true`), plain text, at most 256 KiB.
+   * @returns The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.
    */
   paneRead(args: PaneReadArgs, opts?: CallOptions): Promise<string> {
     return this.callTool("pane_read", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<string>;
@@ -1395,7 +1619,7 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as pane_send.
+   * Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
    *
    * Tool `pane_keys`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is not an agent's (input to a shell pane or the board)).
    * @returns `(ok)`.
@@ -1502,6 +1726,106 @@ export abstract class ToolMethods {
    */
   candiCall(args: CandiCallArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("candi_call", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * List a folder of a project: entries (folders first) with type, size, mtime and git status, walked to `depth`, paged. .git, hidden entries (unless include_hidden) and secret files are left out.
+   *
+   * Tool `files_list`; modes: read-only, control, full.
+   * @returns `{path, depth, total, offset, entries: [{path, name, type: file|dir|symlink, size?, mtime, git?, git_changed?}], next_offset?, capped?}`. `git` is git's two-letter status (`" M"`, `"A "`, `"??"` …); `git_changed: true` marks a folder holding a change. `mtime` is Unix seconds; `capped`: the walk stopped at 20000 entries.
+   */
+  filesList(args?: FilesListArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("files_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Search a project's text files (git grep: tracked and untracked, not ignored; binary and secret files skipped). Capped at `max` matches.
+   *
+   * Tool `grep`; modes: read-only, control, full.
+   * @returns `{pattern, path, matches: [{path, line, text}], truncated}`; `truncated`: more matches than `max`. Lines longer than 400 characters are shortened.
+   */
+  grep(args: GrepArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("grep", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * A project's git status: branch, upstream, ahead/behind, staged, unstaged, untracked and conflicted files.
+   *
+   * Tool `git_status`; modes: read-only, control, full.
+   * @returns `{branch, detached, commit, upstream, ahead, behind, staged: [{path, status, from?}], unstaged: [...], untracked: [path], conflicted: [path]}`; `status` is modified, added, deleted, renamed, copied or typechange. Secret files are left out.
+   */
+  gitStatus(args?: GitStatusArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * A project's recent commits (newest first), optionally only those touching a path. Paged.
+   *
+   * Tool `git_log`; modes: read-only, control, full.
+   * @returns `{offset, commits: [{commit, short, author, date, parents, subject}], next_offset?}`; `date` is the author date (ISO 8601). An unborn branch gives no commits.
+   */
+  gitLog(args?: GitLogArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_log", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * A project's local branches (and with remotes its remote-tracking ones): current, upstream, ahead/behind, last commit.
+   *
+   * Tool `git_branches`; modes: read-only, control, full.
+   * @returns `{current, branches: [{name, remote, current, commit, upstream, upstream_gone, ahead, behind, date, subject}]}`; `current` is null when detached.
+   */
+  gitBranches(args?: GitBranchesArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_branches", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * A project's diff as structured JSON: changed files with status, counts and hunks, paged by file (offset) and size (max_bytes). Untracked files are not in it (see git_status).
+   *
+   * Tool `git_diff`; modes: read-only, control, full.
+   * @returns `{against, total_files, offset, files: [{path, from?, status, binary, additions, deletions, hunks: [{header, old_start, old_lines, new_start, new_lines, lines}], truncated?}], next_offset?}`. Each of `lines` keeps its ` `/`+`/`-` prefix. A page holds whole files until `max_bytes`; `next_offset` is the next call's `offset`. Env files, keys and local-mcp.toml are left out.
+   */
+  gitDiff(args?: GitDiffArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_diff", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Stage paths of a project (git add; deletions too). Returns git_status. Secret files are refused.
+   *
+   * Tool `git_stage`; modes: control, full.
+   * @returns The git_status document after staging.
+   */
+  gitStage(args: GitStageArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_stage", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Unstage paths of a project (the working tree is kept). Returns git_status.
+   *
+   * Tool `git_unstage`; modes: control, full.
+   * @returns The git_status document after unstaging.
+   */
+  gitUnstage(args: GitUnstageArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_unstage", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Commit what is staged in a project, as the user's git identity. Needs the user's confirm in control mode.
+   *
+   * Tool `git_commit`; modes: control, full; in control mode it waits for a confirm in candi (always).
+   * @returns `{commit, short, subject, branch}` of the new commit.
+   */
+  gitCommit(args: GitCommitArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_commit", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Switch a project to another branch (create: a new one from HEAD). Refused while the working tree has uncommitted changes. Needs the user's confirm in control mode.
+   *
+   * Tool `git_branch_switch`; modes: control, full; in control mode it waits for a confirm in candi (always).
+   * @returns The git_status document on the new branch.
+   */
+  gitBranchSwitch(args: GitBranchSwitchArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("git_branch_switch", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
 }

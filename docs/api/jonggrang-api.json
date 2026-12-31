@@ -3300,6 +3300,54 @@
         "name": "my phone"
       }
     },
+    "pane_stream": {
+      "alpn": "jonggrang/pane/1",
+      "frame": "[tag u8][len u32 big-endian][payload]",
+      "frames": [
+        {
+          "direction": "host→client",
+          "name": "snapshot",
+          "payload": "first frame: JSON {cols, rows, alternate_screen, cursor?{x,y,visible,shape}, scrollback, screen, title?}; scrollback and screen are ANSI rows joined by newlines",
+          "tag": 6
+        },
+        {
+          "direction": "host→client",
+          "name": "data",
+          "payload": "the pane's raw output (VT), starting exactly where the snapshot ends",
+          "tag": 1
+        },
+        {
+          "direction": "host→client",
+          "name": "resize",
+          "payload": "the pane's new size: cols u16 BE, rows u16 BE",
+          "tag": 5
+        },
+        {
+          "direction": "host→client",
+          "name": "exit",
+          "payload": "i32 BE 0: the pane is gone; last frame",
+          "tag": 3
+        },
+        {
+          "direction": "host→client",
+          "name": "lagged",
+          "payload": "empty: the viewer fell behind and was cut off (open the stream again); last frame",
+          "tag": 7
+        },
+        {
+          "direction": "host→client",
+          "name": "error",
+          "payload": "UTF-8 reason (bad id, pane outside the scope, candi down); last frame",
+          "tag": 4
+        }
+      ],
+      "max_frame_bytes": 1048576,
+      "request": {
+        "pane": "w1:p2",
+        "scrollback_lines": 1000
+      },
+      "request_notes": "one JSON line after the header: the pane id from pane_list, scrollback_lines optional (default 1000, at most 10000); the client sends nothing more and finishes its side to stop watching"
+    },
     "stream_header": {
       "bytes_hex": "4a475401",
       "text": "JGT\\x01",
@@ -3380,6 +3428,17 @@
           "read-only": "refused"
         },
         "name": "term"
+      },
+      {
+        "alpn": "jonggrang/pane/1",
+        "client": "yes: a viewer of one pane (snapshot, raw output, resize; never resizes it)",
+        "lite": false,
+        "modes": {
+          "control": "yes",
+          "full": "yes",
+          "read-only": "yes (viewing only)"
+        },
+        "name": "pane"
       }
     ],
     "term_stream": {

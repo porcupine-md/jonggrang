@@ -105,6 +105,7 @@ jonggrang://pair?v=1&lite=1&host=<host id>&addr=<ip:port>[&addr=…]…[&ws=<url
 |---|---|---|---|---|---|
 | operator | `jonggrang/operator/1` | yes (read tools only) | yes (risky tools need a confirm in candi) | yes | **yes**: the API |
 | term | `jonggrang/term/1` | refused | yes | yes | **yes**: the UI |
+| pane | `jonggrang/pane/1` | yes (viewing only) | yes | yes | **yes**: watch one pane |
 | pair | `jonggrang/pair/1` | (unpaired too) | | | yes |
 | candi, exec, fwd, ssh | `jonggrang/<kind>/1` | refused | partly | yes | internal ([Tunnel: the wire](tunnel.md#the-wire)); may change |
 
@@ -169,6 +170,39 @@ in a pty of that size. Both directions then carry frames of the form
 
 To detach, finish the send side or close the connection. The host sends
 SIGHUP to the attach (SIGKILL 3 s later); the candi session keeps running.
+
+## pane stream
+
+A viewer of one candi pane, for clients that draw panes themselves (the
+term stream is the whole composited candi UI). After the header the
+client sends one JSON line: `{"pane": "w1:p2", "scrollback_lines": 1000}`.
+`pane` is a pane id from the operator's `pane_list`; `scrollback_lines`
+is optional (history rows in the snapshot, default 1000, at most 10000).
+The client sends nothing more. The host runs `jonggrang mcp --operator
+--mode M … --pane-stream ID` (the same mode and scope as an operator
+stream), which checks that the pane is in the scope and subscribes to it
+on candi (`pane.subscribe`, [Agent control](agent-control.md#watching-one-pane-panesubscribe)).
+The host then sends frames, `[tag u8][len u32 big-endian][payload]`, at
+most 1 MiB each:
+
+| Tag | Payload |
+|---|---|
+| 6 snapshot | first frame, JSON: `cols`, `rows`, `alternate_screen`, `cursor` {`x`, `y`, `visible`, `shape`} (optional), `scrollback` and `screen` (ANSI rows joined by `\n`), `title` (optional). A scrollback over 1 MiB loses its oldest rows |
+| 1 data | the pane's raw output (VT sequences), starting exactly where the snapshot ends |
+| 5 resize | the pane's new size: cols `u16` BE, rows `u16` BE |
+| 3 exit | `i32` BE 0: the pane is gone; last frame |
+| 7 lagged | empty: this viewer fell behind and was cut off; open a new stream; last frame |
+| 4 error | refused (bad pane id, pane outside the scope, candi not running), UTF-8; last frame |
+
+**Viewing only, in every mode.** Watching never resizes the pane: render
+it at the snapshot's size and follow resize frames. Send input with the
+operator's `pane_send` / `pane_keys`, which the mode gates (read-only
+devices cannot type). That is why read-only devices may open pane
+streams: they see what `pane_read` already shows them, live.
+
+To stop watching, finish the send side or close the connection: the host
+ends the viewer. Each pane stream is its own connection. The tunnel log
+records a `pane` event per stream (the pane id in `reason`).
 
 ## Lite transport (embedded clients)
 

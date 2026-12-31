@@ -1,10 +1,11 @@
 //! Framing on a stream, after [`crate::STREAM_HEADER`]:
 //!
 //! - a request starts with one `\n`-terminated JSON line (pair:
-//!   [`crate::PairRequest`]; term: [`crate::TermRequest`]);
+//!   [`crate::PairRequest`]; term: [`crate::TermRequest`]; pane:
+//!   [`crate::PaneRequest`]);
 //! - an operator stream has no request line: newline-delimited JSON-RPC
 //!   both ways ([`crate::rpc`]);
-//! - term and exec streams then carry frames `[tag u8][len u32 BE][payload]`
+//! - term, pane and exec streams then carry frames `[tag u8][len u32 BE][payload]`
 //!   of at most [`MAX_FRAME`] bytes.
 //!
 //! Sans-I/O: [`encode`] appends a frame to a buffer, [`decode`] takes one
@@ -26,7 +27,14 @@ pub const TAG_ERROR: u8 = 4;
 /// Term frames: terminal bytes, both ways (same value as [`TAG_STDOUT`]).
 pub const TAG_DATA: u8 = 1;
 /// Term frames, client to host: the new size, cols `u16` BE then rows `u16` BE.
+/// Pane frames, host to client: the pane's new size (same payload).
 pub const TAG_RESIZE: u8 = 5;
+/// Pane frames, host to client: the first frame, a [`crate::PaneSnapshot`]
+/// as JSON.
+pub const TAG_SNAPSHOT: u8 = 6;
+/// Pane frames, host to client: the viewer fell behind the pane's output
+/// and was cut off (empty payload); last frame. Open the stream again.
+pub const TAG_LAGGED: u8 = 7;
 
 /// Longest frame payload.
 pub const MAX_FRAME: usize = 1 << 20;

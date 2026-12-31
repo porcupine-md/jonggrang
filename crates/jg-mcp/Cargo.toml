@@ -10,6 +10,8 @@ jg-core.workspace = true
 jg-hook.workspace = true
 jg-runtime.workspace = true
 jg-link.workspace = true
+# The pane stream's frames and snapshot type (protocol 1).
+jonggrang-sdk-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

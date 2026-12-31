@@ -5,7 +5,7 @@
 //! so the committed files are checked against the code by this module's
 //! test (`JG_UPDATE_SPEC=1 cargo test -p jg-cli mcpspec` rewrites them).
 use jg_mcp::operator_spec as ops;
-use jg_tunnel::wire::{self, PairReply, PairRequest, TermRequest};
+use jg_tunnel::wire::{self, PairReply, PairRequest, PaneRequest, TermRequest};
 use jg_tunnel::StreamKind;
 use serde_json::{json, Map, Value};
 use std::fmt::Write as _;
@@ -25,6 +25,11 @@ fn kind_row(k: StreamKind) -> Value {
         StreamKind::Term => (
             "yes: the full candi UI",
             json!({"read-only": "refused", "control": "yes", "full": "yes"}),
+            false,
+        ),
+        StreamKind::Pane => (
+            "yes: a viewer of one pane (snapshot, raw output, resize; never resizes it)",
+            json!({"read-only": "yes (viewing only)", "control": "yes", "full": "yes"}),
             false,
         ),
         StreamKind::Pair => (
@@ -111,6 +116,21 @@ pub fn spec() -> Value {
                     {"tag": wire::TAG_RESIZE, "name": "resize", "direction": "client→host", "payload": "cols u16 BE, rows u16 BE"},
                     {"tag": wire::TAG_EXIT, "name": "exit", "direction": "host→client", "payload": "exit status i32 BE (128 + signal); last frame"},
                     {"tag": wire::TAG_ERROR, "name": "error", "direction": "host→client", "payload": "UTF-8 reason the request was refused; last frame"},
+                ],
+            },
+            "pane_stream": {
+                "alpn": String::from_utf8_lossy(StreamKind::Pane.alpn()),
+                "request": serde_json::to_value(PaneRequest::new("w1:p2").scrollback_lines(1000)).unwrap(),
+                "request_notes": "one JSON line after the header: the pane id from pane_list, scrollback_lines optional (default 1000, at most 10000); the client sends nothing more and finishes its side to stop watching",
+                "frame": "[tag u8][len u32 big-endian][payload]",
+                "max_frame_bytes": wire::MAX_FRAME,
+                "frames": [
+                    {"tag": wire::TAG_SNAPSHOT, "name": "snapshot", "direction": "host→client", "payload": "first frame: JSON {cols, rows, alternate_screen, cursor?{x,y,visible,shape}, scrollback, screen, title?}; scrollback and screen are ANSI rows joined by newlines"},
+                    {"tag": wire::TAG_DATA, "name": "data", "direction": "host→client", "payload": "the pane's raw output (VT), starting exactly where the snapshot ends"},
+                    {"tag": wire::TAG_RESIZE, "name": "resize", "direction": "host→client", "payload": "the pane's new size: cols u16 BE, rows u16 BE"},
+                    {"tag": wire::TAG_EXIT, "name": "exit", "direction": "host→client", "payload": "i32 BE 0: the pane is gone; last frame"},
+                    {"tag": wire::TAG_LAGGED, "name": "lagged", "direction": "host→client", "payload": "empty: the viewer fell behind and was cut off (open the stream again); last frame"},
+                    {"tag": wire::TAG_ERROR, "name": "error", "direction": "host→client", "payload": "UTF-8 reason (bad id, pane outside the scope, candi down); last frame"},
                 ],
             },
             "lite": {
@@ -400,6 +420,7 @@ pub fn api_md() -> String {
 | `protocol.pairing` | ALPN, code format, `request` / `reply_approved` / `reply_refused` examples, rate limit |\n\
 | `protocol.operator_stream` | ALPN, framing, `max_line_bytes` |\n\
 | `protocol.term_stream` | ALPN, `request` example, frame layout, `frames[]` (`tag`, `name`, `direction`, `payload`), `max_frame_bytes` |\n\
+| `protocol.pane_stream` | the same fields for the pane stream |\n\
 | `protocol.lite` | Noise pattern, prologue, Hello/Reply layout, `record_types[]`, port, WebSocket path, kinds |\n\
 | `protocol.close_codes[]` | `code`, `name`, `meaning` |\n\
 | `operator.rpc` | framing, `protocolVersions` (MCP), `methods[]`, JSON-RPC `errors[]` (`code`, `message`, `when`) |\n\
@@ -497,6 +518,24 @@ pub fn api_md() -> String {
     );
     o.push_str("| Tag | Name | Direction | Payload |\n|---|---|---|---|\n");
     for f in tr["frames"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} |",
+            f["tag"],
+            str_of(f, "name"),
+            str_of(f, "direction"),
+            str_of(f, "payload")
+        );
+    }
+    let ps = &p["pane_stream"];
+    let _ = writeln!(
+        o,
+        "\nPane (`{}`): request `{}`, then frames from the host:\n",
+        str_of(ps, "alpn"),
+        serde_json::to_string(&ps["request"]).unwrap()
+    );
+    o.push_str("| Tag | Name | Direction | Payload |\n|---|---|---|---|\n");
+    for f in ps["frames"].as_array().into_iter().flatten() {
         let _ = writeln!(
             o,
             "| {} | {} | {} | {} |",

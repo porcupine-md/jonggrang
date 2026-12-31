@@ -29,7 +29,9 @@ pub fn check_kind(mode: Option<Mode>, kind: StreamKind, ssh: bool) -> Result<(),
         };
     };
     match (kind, mode) {
-        (Pair | Operator, _) => Ok(()),
+        // Watching a pane is viewing only (input goes through the operator's
+        // pane_send/pane_keys, which the mode gates): read-only may watch.
+        (Pair | Operator | Pane, _) => Ok(()),
         (Term, Mode::ReadOnly) => Err("the term stream needs mode control or full".into()),
         (Term, Mode::Control | Mode::Full) => Ok(()),
         (Candi, Mode::ReadOnly) => {
@@ -123,6 +125,10 @@ mod tests {
             (None, Ssh, true, false),
             (None, Operator, true, false),
             (None, Term, true, false),
+            (None, Pane, true, false),
+            (Some(Mode::ReadOnly), Pane, false, true),
+            (Some(Mode::Control), Pane, false, true),
+            (Some(Mode::Full), Pane, false, true),
             (Some(Mode::ReadOnly), Operator, false, true),
             (Some(Mode::ReadOnly), Term, false, false),
             (Some(Mode::Control), Operator, false, true),

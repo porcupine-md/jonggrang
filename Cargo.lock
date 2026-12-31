@@ -2489,6 +2489,7 @@ dependencies = [
  "jg-link",
  "jg-proto",
  "jg-runtime",
+ "jonggrang-sdk-core",
  "serde",
  "serde_json",
  "tempfile",

@@ -26,6 +26,7 @@ mod operator_candi;
 pub mod operator_confirm;
 mod operator_events;
 mod operator_files;
+pub mod operator_pane_stream;
 mod operator_plan;
 pub mod operator_spec;
 mod operator_tools;

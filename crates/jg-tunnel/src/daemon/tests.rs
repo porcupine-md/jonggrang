@@ -860,3 +860,97 @@ async fn no_mdns_leaves_discovery_off() {
 mod fwdcp;
 mod peers;
 mod ports;
+
+/// The pane stream over iroh: any mode may watch; the host runs the
+/// operator's `--pane-stream` child with the request, copies its frames,
+/// and kills it when the client finishes its side.
+#[cfg(unix)]
+#[tokio::test]
+async fn pane_stream_runs_the_viewer_child_and_stops_it_with_the_client() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let exe = bin.path().join("fake-jonggrang");
+    let out = bin.path().display().to_string();
+    std::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\necho \"$*\" > {out}/argv\necho $$ > {out}/pid\n\
+             printf '\\006\\000\\000\\000\\002{{}}'\nexec sleep 30\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let h = host_with(Duration::from_secs(10), |cfg| {
+        cfg.exe = exe;
+        cfg.operator_projects = vec!["/srv/p".into()];
+    })
+    .await;
+    let ticket = h.d.ticket();
+    let c = paired(&h, Mode::ReadOnly).await;
+
+    // A bad pane id: refused by the host before any child runs.
+    let conn = crate::client::dial_kind(&c, &ticket, StreamKind::Pane)
+        .await
+        .unwrap();
+    let mut s = Tunnel::open_on(conn.clone(), StreamKind::Pane)
+        .await
+        .unwrap();
+    wire::write_json(&mut s.send, &PaneRequest::new("a b"))
+        .await
+        .unwrap();
+    let (tag, p) = tokio::time::timeout(Duration::from_secs(10), wire::read_frame(&mut s.recv))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(tag, wire::TAG_ERROR);
+    assert!(String::from_utf8_lossy(&p).contains("bad pane id"));
+    conn.close(CLOSE_DONE.into(), b"done");
+
+    let conn = crate::client::dial_kind(&c, &ticket, StreamKind::Pane)
+        .await
+        .unwrap();
+    let mut s = Tunnel::open_on(conn.clone(), StreamKind::Pane)
+        .await
+        .unwrap();
+    wire::write_json(&mut s.send, &PaneRequest::new("w1:p2").scrollback_lines(7))
+        .await
+        .unwrap();
+    let (tag, p) = tokio::time::timeout(Duration::from_secs(10), wire::read_frame(&mut s.recv))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!((tag, p.as_slice()), (wire::TAG_SNAPSHOT, &b"{}"[..]));
+    let argv = std::fs::read_to_string(bin.path().join("argv")).unwrap();
+    assert_eq!(
+        argv.trim(),
+        "mcp --operator --mode read-only --project /srv/p --pane-stream w1:p2 --pane-scrollback 7"
+    );
+    let pid = std::fs::read_to_string(bin.path().join("pid")).unwrap();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive());
+    // The client stops watching: the host ends the stream and the child.
+    s.send.finish().unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(10), wire::read_frame(&mut s.recv))
+        .await
+        .unwrap();
+    assert!(matches!(end, Ok(None) | Err(_)), "{end:?}");
+    let t0 = std::time::Instant::now();
+    while alive() && t0.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive(), "the viewer child outlived its stream");
+    conn.close(CLOSE_DONE.into(), b"done");
+    let ev = events(&h, "pane");
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].mode.as_deref(), Some("read-only"));
+    h.d.shutdown().await;
+}

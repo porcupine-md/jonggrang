@@ -23,6 +23,7 @@ use crate::error::dial_error;
 use crate::error::{close, Error, Result};
 use crate::lite::{self, LiteAddr, LiteConn};
 use crate::operator::Operator;
+use crate::pane::{PaneOptions, PaneStream};
 #[cfg(feature = "iroh")]
 use crate::terminal::{TermOptions, Terminal};
 use crate::wire;
@@ -528,6 +529,25 @@ impl Session {
     pub async fn operator(&self) -> Result<Operator> {
         let (conn, send, recv) = self.stream(StreamKind::Operator).await?;
         Operator::start(conn, send, recv, &self.client_name).await
+    }
+
+    /// Watches one candi pane (its id from the operator's `pane_list`): a
+    /// [`crate::PaneEvent::Snapshot`], then its raw output, resizes and exit.
+    /// Viewing only (any mode): send input with the operator's `pane_send`
+    /// / `pane_keys`; watching never resizes the pane. The host checks
+    /// that the pane is in its tunnel's scope ([`Error::Refused`] if not).
+    pub async fn pane_stream(&self, pane_id: &str) -> Result<PaneStream> {
+        self.pane_stream_with(PaneOptions::new(pane_id)).await
+    }
+
+    /// As [`Session::pane_stream`], with the snapshot's scrollback size
+    /// (`PaneOptions::new(id).scrollback_lines(n)`).
+    pub async fn pane_stream_with(&self, opts: PaneOptions) -> Result<PaneStream> {
+        if !PaneOptions::valid_pane(&opts.pane) {
+            return Err(Error::Invalid(format!("pane id {:?}", opts.pane)));
+        }
+        let (conn, send, recv) = self.stream(StreamKind::Pane).await?;
+        PaneStream::start(conn, send, recv, &opts).await
     }
 
     /// Opens a terminal of `cols` × `rows` on the host's candi (the session

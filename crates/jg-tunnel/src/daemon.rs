@@ -24,7 +24,7 @@ use crate::mode::{check_exec, check_kind, ExecRequest, Mode};
 use crate::peer::{PeerMode, PEER_ALPN};
 use crate::scope::{RuntimePlan, Scope};
 use crate::store::{log_event, now, Device, Devices, Event, Ports, TunnelDir};
-use crate::wire::{self, CandiRequest, PairReply, PairRequest, TermRequest};
+use crate::wire::{self, CandiRequest, PairReply, PairRequest, PaneRequest, TermRequest};
 use crate::{Config, Relay, StreamKind, Ticket, Tunnel, STREAM_HEADER};
 
 /// Connection close codes the host uses (the reason text says the rest).
@@ -1166,8 +1166,109 @@ async fn handle_stream(
             send.finish()?;
             Ok(())
         }
+        StreamKind::Pane => {
+            let req: PaneRequest =
+                tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
+            let res = serve_pane(d, dev, req, &mut r, &mut send).await;
+            let _ = send.finish();
+            res
+        }
         StreamKind::Pair => Ok(()),
     }
+}
+
+/// Serves one pane stream for `dev` (in its mode now), whatever the
+/// transport: `jonggrang mcp --operator … --pane-stream ID` does the scope
+/// check and talks to candi; its stdout (the frames) is copied to `w`. The
+/// client finishing its side (or the connection going) ends the child.
+pub(crate) async fn serve_pane<R, W>(
+    d: &Daemon,
+    dev: &Device,
+    req: PaneRequest,
+    r: &mut R,
+    w: &mut W,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let Some(mode) = d.device(&dev.id).map(|x| x.mode) else {
+        return Ok(());
+    };
+    let refuse = |why: &str| {
+        d.log(
+            Event::new("refuse")
+                .device(&dev.id)
+                .name(&dev.name)
+                .kind(StreamKind::Pane)
+                .reason(why),
+        );
+    };
+    if !PaneRequest::valid_pane(&req.pane) {
+        let why = format!("bad pane id {:?}", req.pane);
+        refuse(&why);
+        wire::write_frame(w, wire::TAG_ERROR, why.as_bytes()).await?;
+        return Ok(());
+    }
+    let mut cmd = tokio::process::Command::new(&d.inner.cfg.exe);
+    cmd.args(pane_args(&d.inner.cfg, mode, &req));
+    cmd.env(DEVICE_ENV, format!("{} ({})", dev.name, short_id(&dev.id)));
+    for k in ["JG_AGENT", "JG_ROLE", "JG_ROOT", "JG_KIND"] {
+        cmd.env_remove(k);
+    }
+    let mut child = match cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let why = format!("cannot start the pane viewer: {e}");
+            refuse(&why);
+            wire::write_frame(w, wire::TAG_ERROR, why.as_bytes()).await?;
+            return Ok(());
+        }
+    };
+    d.log(
+        Event::new("pane")
+            .device(&dev.id)
+            .name(&dev.name)
+            .kind(StreamKind::Pane)
+            .mode(mode)
+            .reason(&req.pane),
+    );
+    let mut stdout = child.stdout.take().context("stdout")?;
+    let down = async {
+        let _ = tokio::io::copy(&mut stdout, w).await;
+        let _ = tokio::io::AsyncWriteExt::flush(w).await;
+    };
+    // The client sends nothing after the request: its end of stream (or
+    // an error) means it stopped watching.
+    let up = async {
+        let mut sink = tokio::io::sink();
+        let _ = tokio::io::copy(r, &mut sink).await;
+    };
+    tokio::select! {
+        _ = down => {}
+        _ = up => {}
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    Ok(())
+}
+
+/// `jonggrang mcp --operator … --pane-stream ID [--pane-scrollback N]`.
+pub fn pane_args(cfg: &DaemonConfig, mode: Mode, req: &PaneRequest) -> Vec<String> {
+    let mut v = operator_args(cfg, mode);
+    v.push("--pane-stream".into());
+    v.push(req.pane.clone());
+    if let Some(n) = req.scrollback_lines {
+        v.push("--pane-scrollback".into());
+        v.push(n.to_string());
+    }
+    v
 }
 
 /// Runs an operator server for `dev` (in its mode now, not at connect

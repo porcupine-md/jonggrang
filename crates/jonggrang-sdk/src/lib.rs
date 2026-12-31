@@ -31,7 +31,8 @@
 //!   WebSocket on a LAN or VPN, no iroh: [`LiteAddr`]);
 //!   [`Client::pair_from_uri`] for the `jonggrang://pair?…` URI a pairing
 //!   QR code carries ([`PairUri::parse`] reads it without pairing).
-//! - [`Session`]: one host; [`Session::operator`] and [`Session::terminal`].
+//! - [`Session`]: one host; [`Session::operator`], [`Session::terminal`]
+//!   and [`Session::pane_stream`] (watch one pane: [`PaneEvent`]).
 //! - [`Operator`]: [`Operator::api`] has a typed method for every operator
 //!   tool (generated from the API spec: [`api`]), [`Operator::call`] calls
 //!   any tool by name, [`Operator::events`] is an async stream.
@@ -62,6 +63,7 @@ mod device;
 mod error;
 mod lite;
 mod operator;
+mod pane;
 // The pure-Rust provider: feature tls-rustcrypto, or tls-auto (its crates
 // are built then, even where ring is used).
 #[cfg(any(feature = "tls-rustcrypto", feature = "tls-auto"))]
@@ -76,6 +78,7 @@ pub use error::{close, Error, Result};
 pub use jonggrang_sdk_core::pair_uri::{PairTarget, PairUri, PairUriError, PAIR_URI_VERSION};
 pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
 pub use operator::{EventFilter, EventStream, EventsPage, NewTask, Operator, MCP_VERSIONS};
+pub use pane::{PaneCursor, PaneEvent, PaneOptions, PaneSnapshot, PaneStream};
 #[cfg(feature = "iroh")]
 pub use terminal::{TermEvent, TermOptions, TermReader, TermWriter, Terminal};
 

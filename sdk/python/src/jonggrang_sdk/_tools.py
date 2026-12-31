@@ -25,7 +25,17 @@ TOOLS: Dict[str, Any] = {
     'compact': (True, True, {'action': 'action', 'project': 'project'}),
     'diff': (False, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
     'events_wait': (True, True, {'cursor': 'cursor', 'kinds': 'kinds', 'output': 'output', 'pane': 'pane', 'project': 'project', 'timeout': 'timeout'}),
+    'files_list': (True, True, {'depth': 'depth', 'include_hidden': 'include_hidden', 'limit': 'limit', 'offset': 'offset', 'path': 'path', 'project': 'project'}),
     'files_read': (False, True, {'max_bytes': 'max_bytes', 'path': 'path', 'project': 'project'}),
+    'git_branch_switch': (True, True, {'branch': 'branch', 'create': 'create', 'project': 'project'}),
+    'git_branches': (True, True, {'project': 'project', 'remotes': 'remotes'}),
+    'git_commit': (True, True, {'message': 'message', 'project': 'project'}),
+    'git_diff': (True, True, {'against': 'against', 'max_bytes': 'max_bytes', 'max_files': 'max_files', 'offset': 'offset', 'path': 'path', 'project': 'project'}),
+    'git_log': (True, True, {'n': 'n', 'offset': 'offset', 'path': 'path', 'project': 'project'}),
+    'git_stage': (True, True, {'paths': 'paths', 'project': 'project'}),
+    'git_status': (True, True, {'project': 'project'}),
+    'git_unstage': (True, True, {'paths': 'paths', 'project': 'project'}),
+    'grep': (True, True, {'fixed': 'fixed', 'ignore_case': 'ignore_case', 'max': 'max', 'path': 'path', 'pattern': 'pattern', 'project': 'project'}),
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
     'memory_get': (True, True, {'id': 'id', 'project': 'project'}),
@@ -35,7 +45,7 @@ TOOLS: Dict[str, Any] = {
     'pane_focus': (False, False, {'pane': 'pane'}),
     'pane_keys': (False, False, {'keys': 'keys', 'pane': 'pane'}),
     'pane_list': (True, False, {'workspace': 'workspace'}),
-    'pane_read': (False, False, {'lines': 'lines', 'pane': 'pane', 'screen': 'screen'}),
+    'pane_read': (False, False, {'ansi': 'ansi', 'lines': 'lines', 'offset': 'offset', 'pane': 'pane', 'screen': 'screen'}),
     'pane_send': (False, False, {'enter': 'enter', 'pane': 'pane', 'text': 'text'}),
     'pane_split': (True, False, {'cwd': 'cwd', 'direction': 'direction', 'pane': 'pane'}),
     'pane_zoom': (False, False, {'mode': 'mode', 'pane': 'pane'}),
@@ -187,6 +197,20 @@ class EventsWaitParams(_EventsWaitParamsRequired, total=False):
     timeout: int
 
 
+class _FilesListParamsRequired(TypedDict):
+    pass
+
+
+class FilesListParams(_FilesListParamsRequired, total=False):
+    """Parameters of ``files_list``."""
+    depth: int
+    include_hidden: bool
+    limit: int
+    offset: int
+    path: str
+    project: str
+
+
 class _FilesReadParamsRequired(TypedDict):
     path: str
 
@@ -194,6 +218,101 @@ class _FilesReadParamsRequired(TypedDict):
 class FilesReadParams(_FilesReadParamsRequired, total=False):
     """Parameters of ``files_read``."""
     max_bytes: int
+    project: str
+
+
+class _GitBranchSwitchParamsRequired(TypedDict):
+    branch: str
+
+
+class GitBranchSwitchParams(_GitBranchSwitchParamsRequired, total=False):
+    """Parameters of ``git_branch_switch``."""
+    create: bool
+    project: str
+
+
+class _GitBranchesParamsRequired(TypedDict):
+    pass
+
+
+class GitBranchesParams(_GitBranchesParamsRequired, total=False):
+    """Parameters of ``git_branches``."""
+    project: str
+    remotes: bool
+
+
+class _GitCommitParamsRequired(TypedDict):
+    message: str
+
+
+class GitCommitParams(_GitCommitParamsRequired, total=False):
+    """Parameters of ``git_commit``."""
+    project: str
+
+
+class _GitDiffParamsRequired(TypedDict):
+    pass
+
+
+class GitDiffParams(_GitDiffParamsRequired, total=False):
+    """Parameters of ``git_diff``."""
+    against: Literal["head", "staged", "unstaged"]
+    max_bytes: int
+    max_files: int
+    offset: int
+    path: str
+    project: str
+
+
+class _GitLogParamsRequired(TypedDict):
+    pass
+
+
+class GitLogParams(_GitLogParamsRequired, total=False):
+    """Parameters of ``git_log``."""
+    n: int
+    offset: int
+    path: str
+    project: str
+
+
+class _GitStageParamsRequired(TypedDict):
+    paths: List[str]
+
+
+class GitStageParams(_GitStageParamsRequired, total=False):
+    """Parameters of ``git_stage``."""
+    project: str
+
+
+class _GitStatusParamsRequired(TypedDict):
+    pass
+
+
+class GitStatusParams(_GitStatusParamsRequired, total=False):
+    """Parameters of ``git_status``."""
+    project: str
+
+
+class _GitUnstageParamsRequired(TypedDict):
+    paths: List[str]
+
+
+class GitUnstageParams(_GitUnstageParamsRequired, total=False):
+    """Parameters of ``git_unstage``."""
+    project: str
+
+
+class _GrepParamsRequired(TypedDict):
+    pattern: str
+
+
+class GrepParams(_GrepParamsRequired, total=False):
+    """Parameters of ``grep``."""
+    fixed: bool
+    ignore_case: bool
+    max: int
+    path: str
     project: str
 
 
@@ -290,7 +409,9 @@ class _PaneReadParamsRequired(TypedDict):
 
 class PaneReadParams(_PaneReadParamsRequired, total=False):
     """Parameters of ``pane_read``."""
+    ansi: bool
     lines: int
+    offset: int
     screen: bool
 
 
@@ -791,6 +912,33 @@ class AsyncTools:
         """
         return await self._tool('events_wait', {'cursor': cursor, 'kinds': kinds, 'output': output, 'pane': pane, 'project': project, 'timeout': timeout}, True, True)
 
+    async def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """List a folder of a project: entries (folders first) with type, size, mtime and
+        git status, walked to `depth`, paged. .git, hidden entries (unless
+        include_hidden) and secret files are left out.
+
+        Args:
+            depth: Levels to walk. Default 1, at most 8.
+            include_hidden: Include dot files and folders (never .git).
+            limit: Entries per page. Default 500, at most 2000.
+            offset: Skip this many entries (the previous page's next_offset).
+            path: Folder relative to the project root. Default: the root.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{path, depth, total, offset, entries: [{path, name, type:
+        file|dir|symlink, size?, mtime, git?, git_changed?}], next_offset?, capped?}`.
+        `git` is git's two-letter status (`" M"`, `"A "`, `"??"` …); `git_changed: true`
+        marks a folder holding a change. `mtime` is Unix seconds; `capped`: the walk
+        stopped at 20000 entries.
+
+        Modes: read-only, control, full.
+        Errors: no directory <path> in <root>; <path> is not a directory; refused:
+        <path> is a protected file; refused: <path> is outside the project; path must be
+        relative to the project root
+        """
+        return await self._tool('files_list', {'depth': depth, 'include_hidden': include_hidden, 'limit': limit, 'offset': offset, 'path': path, 'project': project}, True, True)
+
     async def files_read(self, path: str, *, max_bytes: Optional[int] = None, project: Optional[str] = None) -> str:
         """Read a text file inside a project in scope. Size-limited. Env files,
         credentials, the bot store and local-mcp.toml are refused.
@@ -810,6 +958,187 @@ class AsyncTools:
         max_bytes must be a positive whole number
         """
         return await self._tool('files_read', {'max_bytes': max_bytes, 'path': path, 'project': project}, False, True)
+
+    async def git_branch_switch(self, branch: str, *, create: Optional[bool] = None, project: Optional[str] = None) -> Any:
+        """Switch a project to another branch (create: a new one from HEAD). Refused while
+        the working tree has uncommitted changes. Needs the user's confirm in control
+        mode.
+
+        Args:
+            branch: Branch name.
+            create: Create the branch.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: The git_status document on the new branch.
+
+        Modes: control, full.
+        Confirm in control mode: always.
+        Errors: <root> is not a git repository; not a branch name: <name>; refused: the
+        working tree has uncommitted changes (commit or discard them first); git switch
+        failed: …
+        """
+        return await self._tool('git_branch_switch', {'branch': branch, 'create': create, 'project': project}, True, True)
+
+    async def git_branches(self, *, project: Optional[str] = None, remotes: Optional[bool] = None) -> Any:
+        """A project's local branches (and with remotes its remote-tracking ones): current,
+        upstream, ahead/behind, last commit.
+
+        Args:
+            project: Project name or root path. Optional when only one project is in
+                scope.
+            remotes: Include remote-tracking branches.
+
+        Returns: `{current, branches: [{name, remote, current, commit, upstream,
+        upstream_gone, ahead, behind, date, subject}]}`; `current` is null when
+        detached.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository
+        """
+        return await self._tool('git_branches', {'project': project, 'remotes': remotes}, True, True)
+
+    async def git_commit(self, message: str, *, project: Optional[str] = None) -> Any:
+        """Commit what is staged in a project, as the user's git identity. Needs the user's
+        confirm in control mode.
+
+        Args:
+            message: The commit message.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{commit, short, subject, branch}` of the new commit.
+
+        Modes: control, full.
+        Confirm in control mode: always.
+        Errors: <root> is not a git repository; message is empty; nothing staged:
+        git_stage files first; git commit failed: …
+        """
+        return await self._tool('git_commit', {'message': message, 'project': project}, True, True)
+
+    async def git_diff(self, *, against: Optional[Literal["head", "staged", "unstaged"]] = None, max_bytes: Optional[int] = None, max_files: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """A project's diff as structured JSON: changed files with status, counts and
+        hunks, paged by file (offset) and size (max_bytes). Untracked files are not in
+        it (see git_status).
+
+        Args:
+            against: head (default): working tree vs HEAD; staged: index vs HEAD;
+                unstaged: working tree vs index.
+            max_bytes: Hunk text per page. Default 65536, at most 1048576. A file bigger
+                than that alone is cut (truncated: true).
+            max_files: Most files per page. Default 100, at most 500.
+            offset: First file (the previous page's next_offset).
+            path: Only this folder or file.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{against, total_files, offset, files: [{path, from?, status, binary,
+        additions, deletions, hunks: [{header, old_start, old_lines, new_start,
+        new_lines, lines}], truncated?}], next_offset?}`. Each of `lines` keeps its `
+        `/`+`/`-` prefix. A page holds whole files until `max_bytes`; `next_offset` is
+        the next call's `offset`. Env files, keys and local-mcp.toml are left out.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository; against must be head, staged or
+        unstaged, not <x>; git diff failed: …; refused: <path> is a protected file
+        """
+        return await self._tool('git_diff', {'against': against, 'max_bytes': max_bytes, 'max_files': max_files, 'offset': offset, 'path': path, 'project': project}, True, True)
+
+    async def git_log(self, *, n: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """A project's recent commits (newest first), optionally only those touching a
+        path. Paged.
+
+        Args:
+            n: Commits per page. Default 30, at most 500.
+            offset: Skip this many commits (the previous page's next_offset).
+            path: Only commits touching this path.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{offset, commits: [{commit, short, author, date, parents, subject}],
+        next_offset?}`; `date` is the author date (ISO 8601). An unborn branch gives no
+        commits.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository; refused: <path> is a protected file
+        """
+        return await self._tool('git_log', {'n': n, 'offset': offset, 'path': path, 'project': project}, True, True)
+
+    async def git_stage(self, paths: List[str], *, project: Optional[str] = None) -> Any:
+        """Stage paths of a project (git add; deletions too). Returns git_status. Secret
+        files are refused.
+
+        Args:
+            paths: Paths relative to the project root (a folder means everything in it).
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: The git_status document after staging.
+
+        Modes: control, full.
+        Errors: <root> is not a git repository; missing required argument `paths`; git
+        add failed: …; refused: <path> is a protected file; refused: <path> is outside
+        the project; path must be relative to the project root
+        """
+        return await self._tool('git_stage', {'paths': paths, 'project': project}, True, True)
+
+    async def git_status(self, *, project: Optional[str] = None) -> Any:
+        """A project's git status: branch, upstream, ahead/behind, staged, unstaged,
+        untracked and conflicted files.
+
+        Args:
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{branch, detached, commit, upstream, ahead, behind, staged: [{path,
+        status, from?}], unstaged: [...], untracked: [path], conflicted: [path]}`;
+        `status` is modified, added, deleted, renamed, copied or typechange. Secret
+        files are left out.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository
+        """
+        return await self._tool('git_status', {'project': project}, True, True)
+
+    async def git_unstage(self, paths: List[str], *, project: Optional[str] = None) -> Any:
+        """Unstage paths of a project (the working tree is kept). Returns git_status.
+
+        Args:
+            paths: Paths relative to the project root (a folder means everything in it).
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: The git_status document after unstaging.
+
+        Modes: control, full.
+        Errors: <root> is not a git repository; missing required argument `paths`; git
+        restore failed: …; refused: <path> is a protected file; refused: <path> is
+        outside the project; path must be relative to the project root
+        """
+        return await self._tool('git_unstage', {'paths': paths, 'project': project}, True, True)
+
+    async def grep(self, pattern: str, *, fixed: Optional[bool] = None, ignore_case: Optional[bool] = None, max: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """Search a project's text files (git grep: tracked and untracked, not ignored;
+        binary and secret files skipped). Capped at `max` matches.
+
+        Args:
+            fixed: pattern is a literal string.
+            ignore_case: Case-insensitive.
+            max: Most matches returned. Default 100, at most 1000.
+            path: Folder or file to search, relative to the project root. Default: the
+                root.
+            pattern: Extended regular expression (or a fixed string with fixed).
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{pattern, path, matches: [{path, line, text}], truncated}`;
+        `truncated`: more matches than `max`. Lines longer than 400 characters are
+        shortened.
+
+        Modes: read-only, control, full.
+        Errors: pattern is empty; grep failed: …; refused: <path> is a protected file
+        """
+        return await self._tool('grep', {'fixed': fixed, 'ignore_case': ignore_case, 'max': max, 'path': path, 'pattern': pattern, 'project': project}, True, True)
 
     async def layout(self, tab: str, preset: Literal["rows", "columns", "grid", "main-top", "main-left"], *, board: Optional[Literal["right", "bottom", "none"]] = None, project: Optional[str] = None, save: Optional[bool] = None) -> Any:
         """Apply a named layout preset to a team tab (`jonggrang layout --json <tab>
@@ -927,8 +1256,12 @@ class AsyncTools:
         return await self._tool('pane_focus', {'pane': pane}, False, False)
 
     async def pane_keys(self, pane: str, keys: List[str]) -> str:
-        """Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as
-        pane_send.
+        """Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys:
+        enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus,
+        comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent,
+        ampersand, backtick; also any single character and f1 to f12, after modifiers
+        ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and
+        rules). Same confirm rule as pane_send.
 
         Args:
             keys: Keys in order, e.g. ["ctrl+c"].
@@ -938,7 +1271,8 @@ class AsyncTools:
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); unsupported key
+        <key>
         """
         return await self._tool('pane_keys', {'keys': keys, 'pane': pane}, False, False)
 
@@ -958,21 +1292,30 @@ class AsyncTools:
         """
         return await self._tool('pane_list', {'workspace': workspace}, True, False)
 
-    async def pane_read(self, pane: str, *, lines: Optional[int] = None, screen: Optional[bool] = None) -> str:
-        """Read a pane: its recent output with scrollback (default) or only the screen.
+    async def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, screen: Optional[bool] = None) -> str:
+        """Read a pane: its recent output with scrollback (default) or only the screen, as
+        plain text or with ANSI escapes. Page back through the history with offset.
 
         Args:
-            lines: Last N lines. Default 200, at most 2000.
+            ansi: Keep ANSI escapes (colours, attributes) instead of plain text. Default
+                false.
+            lines: Last N lines (after skipping offset). Default 200, at most 2000.
+            offset: Skip this many of the newest lines first, to page back: offset 0
+                lines 200, then offset 200 lines 200, … offset + lines is at most 2000;
+                fewer lines than asked means the top of the history. Default 0. Not with
+                screen.
             pane: Pane id (see pane_list).
             screen: Only the visible screen. Default false.
 
-        Returns: The pane's last `lines` lines of output with scrollback (or only the
-        visible screen with `screen: true`), plain text, at most 256 KiB.
+        Returns: The pane's last `lines` lines of output with scrollback, after skipping
+        the newest `offset` lines (or only the visible screen with `screen: true`),
+        plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines
+        than asked: the top of the history.
 
         Modes: read-only, control, full.
         Errors: no pane <id> in this operator's scope (see pane_list)
         """
-        return await self._tool('pane_read', {'lines': lines, 'pane': pane, 'screen': screen}, False, False)
+        return await self._tool('pane_read', {'ansi': ansi, 'lines': lines, 'offset': offset, 'pane': pane, 'screen': screen}, False, False)
 
     async def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None) -> str:
         """Type text into a pane, then Enter (unless enter: false). An agent's pane takes
@@ -1688,6 +2031,33 @@ class SyncTools:
         """
         return self._run(self._op.events_wait(cursor=cursor, kinds=kinds, output=output, pane=pane, project=project, timeout=timeout))
 
+    def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """List a folder of a project: entries (folders first) with type, size, mtime and
+        git status, walked to `depth`, paged. .git, hidden entries (unless
+        include_hidden) and secret files are left out.
+
+        Args:
+            depth: Levels to walk. Default 1, at most 8.
+            include_hidden: Include dot files and folders (never .git).
+            limit: Entries per page. Default 500, at most 2000.
+            offset: Skip this many entries (the previous page's next_offset).
+            path: Folder relative to the project root. Default: the root.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{path, depth, total, offset, entries: [{path, name, type:
+        file|dir|symlink, size?, mtime, git?, git_changed?}], next_offset?, capped?}`.
+        `git` is git's two-letter status (`" M"`, `"A "`, `"??"` …); `git_changed: true`
+        marks a folder holding a change. `mtime` is Unix seconds; `capped`: the walk
+        stopped at 20000 entries.
+
+        Modes: read-only, control, full.
+        Errors: no directory <path> in <root>; <path> is not a directory; refused:
+        <path> is a protected file; refused: <path> is outside the project; path must be
+        relative to the project root
+        """
+        return self._run(self._op.files_list(depth=depth, include_hidden=include_hidden, limit=limit, offset=offset, path=path, project=project))
+
     def files_read(self, path: str, *, max_bytes: Optional[int] = None, project: Optional[str] = None) -> str:
         """Read a text file inside a project in scope. Size-limited. Env files,
         credentials, the bot store and local-mcp.toml are refused.
@@ -1707,6 +2077,187 @@ class SyncTools:
         max_bytes must be a positive whole number
         """
         return self._run(self._op.files_read(max_bytes=max_bytes, path=path, project=project))
+
+    def git_branch_switch(self, branch: str, *, create: Optional[bool] = None, project: Optional[str] = None) -> Any:
+        """Switch a project to another branch (create: a new one from HEAD). Refused while
+        the working tree has uncommitted changes. Needs the user's confirm in control
+        mode.
+
+        Args:
+            branch: Branch name.
+            create: Create the branch.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: The git_status document on the new branch.
+
+        Modes: control, full.
+        Confirm in control mode: always.
+        Errors: <root> is not a git repository; not a branch name: <name>; refused: the
+        working tree has uncommitted changes (commit or discard them first); git switch
+        failed: …
+        """
+        return self._run(self._op.git_branch_switch(branch=branch, create=create, project=project))
+
+    def git_branches(self, *, project: Optional[str] = None, remotes: Optional[bool] = None) -> Any:
+        """A project's local branches (and with remotes its remote-tracking ones): current,
+        upstream, ahead/behind, last commit.
+
+        Args:
+            project: Project name or root path. Optional when only one project is in
+                scope.
+            remotes: Include remote-tracking branches.
+
+        Returns: `{current, branches: [{name, remote, current, commit, upstream,
+        upstream_gone, ahead, behind, date, subject}]}`; `current` is null when
+        detached.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository
+        """
+        return self._run(self._op.git_branches(project=project, remotes=remotes))
+
+    def git_commit(self, message: str, *, project: Optional[str] = None) -> Any:
+        """Commit what is staged in a project, as the user's git identity. Needs the user's
+        confirm in control mode.
+
+        Args:
+            message: The commit message.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{commit, short, subject, branch}` of the new commit.
+
+        Modes: control, full.
+        Confirm in control mode: always.
+        Errors: <root> is not a git repository; message is empty; nothing staged:
+        git_stage files first; git commit failed: …
+        """
+        return self._run(self._op.git_commit(message=message, project=project))
+
+    def git_diff(self, *, against: Optional[Literal["head", "staged", "unstaged"]] = None, max_bytes: Optional[int] = None, max_files: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """A project's diff as structured JSON: changed files with status, counts and
+        hunks, paged by file (offset) and size (max_bytes). Untracked files are not in
+        it (see git_status).
+
+        Args:
+            against: head (default): working tree vs HEAD; staged: index vs HEAD;
+                unstaged: working tree vs index.
+            max_bytes: Hunk text per page. Default 65536, at most 1048576. A file bigger
+                than that alone is cut (truncated: true).
+            max_files: Most files per page. Default 100, at most 500.
+            offset: First file (the previous page's next_offset).
+            path: Only this folder or file.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{against, total_files, offset, files: [{path, from?, status, binary,
+        additions, deletions, hunks: [{header, old_start, old_lines, new_start,
+        new_lines, lines}], truncated?}], next_offset?}`. Each of `lines` keeps its `
+        `/`+`/`-` prefix. A page holds whole files until `max_bytes`; `next_offset` is
+        the next call's `offset`. Env files, keys and local-mcp.toml are left out.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository; against must be head, staged or
+        unstaged, not <x>; git diff failed: …; refused: <path> is a protected file
+        """
+        return self._run(self._op.git_diff(against=against, max_bytes=max_bytes, max_files=max_files, offset=offset, path=path, project=project))
+
+    def git_log(self, *, n: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """A project's recent commits (newest first), optionally only those touching a
+        path. Paged.
+
+        Args:
+            n: Commits per page. Default 30, at most 500.
+            offset: Skip this many commits (the previous page's next_offset).
+            path: Only commits touching this path.
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{offset, commits: [{commit, short, author, date, parents, subject}],
+        next_offset?}`; `date` is the author date (ISO 8601). An unborn branch gives no
+        commits.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository; refused: <path> is a protected file
+        """
+        return self._run(self._op.git_log(n=n, offset=offset, path=path, project=project))
+
+    def git_stage(self, paths: List[str], *, project: Optional[str] = None) -> Any:
+        """Stage paths of a project (git add; deletions too). Returns git_status. Secret
+        files are refused.
+
+        Args:
+            paths: Paths relative to the project root (a folder means everything in it).
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: The git_status document after staging.
+
+        Modes: control, full.
+        Errors: <root> is not a git repository; missing required argument `paths`; git
+        add failed: …; refused: <path> is a protected file; refused: <path> is outside
+        the project; path must be relative to the project root
+        """
+        return self._run(self._op.git_stage(paths=paths, project=project))
+
+    def git_status(self, *, project: Optional[str] = None) -> Any:
+        """A project's git status: branch, upstream, ahead/behind, staged, unstaged,
+        untracked and conflicted files.
+
+        Args:
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{branch, detached, commit, upstream, ahead, behind, staged: [{path,
+        status, from?}], unstaged: [...], untracked: [path], conflicted: [path]}`;
+        `status` is modified, added, deleted, renamed, copied or typechange. Secret
+        files are left out.
+
+        Modes: read-only, control, full.
+        Errors: <root> is not a git repository
+        """
+        return self._run(self._op.git_status(project=project))
+
+    def git_unstage(self, paths: List[str], *, project: Optional[str] = None) -> Any:
+        """Unstage paths of a project (the working tree is kept). Returns git_status.
+
+        Args:
+            paths: Paths relative to the project root (a folder means everything in it).
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: The git_status document after unstaging.
+
+        Modes: control, full.
+        Errors: <root> is not a git repository; missing required argument `paths`; git
+        restore failed: …; refused: <path> is a protected file; refused: <path> is
+        outside the project; path must be relative to the project root
+        """
+        return self._run(self._op.git_unstage(paths=paths, project=project))
+
+    def grep(self, pattern: str, *, fixed: Optional[bool] = None, ignore_case: Optional[bool] = None, max: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """Search a project's text files (git grep: tracked and untracked, not ignored;
+        binary and secret files skipped). Capped at `max` matches.
+
+        Args:
+            fixed: pattern is a literal string.
+            ignore_case: Case-insensitive.
+            max: Most matches returned. Default 100, at most 1000.
+            path: Folder or file to search, relative to the project root. Default: the
+                root.
+            pattern: Extended regular expression (or a fixed string with fixed).
+            project: Project name or root path. Optional when only one project is in
+                scope.
+
+        Returns: `{pattern, path, matches: [{path, line, text}], truncated}`;
+        `truncated`: more matches than `max`. Lines longer than 400 characters are
+        shortened.
+
+        Modes: read-only, control, full.
+        Errors: pattern is empty; grep failed: …; refused: <path> is a protected file
+        """
+        return self._run(self._op.grep(fixed=fixed, ignore_case=ignore_case, max=max, path=path, pattern=pattern, project=project))
 
     def layout(self, tab: str, preset: Literal["rows", "columns", "grid", "main-top", "main-left"], *, board: Optional[Literal["right", "bottom", "none"]] = None, project: Optional[str] = None, save: Optional[bool] = None) -> Any:
         """Apply a named layout preset to a team tab (`jonggrang layout --json <tab>
@@ -1824,8 +2375,12 @@ class SyncTools:
         return self._run(self._op.pane_focus(pane=pane))
 
     def pane_keys(self, pane: str, keys: List[str]) -> str:
-        """Send keys to a pane: ctrl+c, esc, enter, up, down, tab, … Same confirm rule as
-        pane_send.
+        """Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys:
+        enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus,
+        comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent,
+        ampersand, backtick; also any single character and f1 to f12, after modifiers
+        ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and
+        rules). Same confirm rule as pane_send.
 
         Args:
             keys: Keys in order, e.g. ["ctrl+c"].
@@ -1835,7 +2390,8 @@ class SyncTools:
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); unsupported key
+        <key>
         """
         return self._run(self._op.pane_keys(keys=keys, pane=pane))
 
@@ -1855,21 +2411,30 @@ class SyncTools:
         """
         return self._run(self._op.pane_list(workspace=workspace))
 
-    def pane_read(self, pane: str, *, lines: Optional[int] = None, screen: Optional[bool] = None) -> str:
-        """Read a pane: its recent output with scrollback (default) or only the screen.
+    def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, screen: Optional[bool] = None) -> str:
+        """Read a pane: its recent output with scrollback (default) or only the screen, as
+        plain text or with ANSI escapes. Page back through the history with offset.
 
         Args:
-            lines: Last N lines. Default 200, at most 2000.
+            ansi: Keep ANSI escapes (colours, attributes) instead of plain text. Default
+                false.
+            lines: Last N lines (after skipping offset). Default 200, at most 2000.
+            offset: Skip this many of the newest lines first, to page back: offset 0
+                lines 200, then offset 200 lines 200, … offset + lines is at most 2000;
+                fewer lines than asked means the top of the history. Default 0. Not with
+                screen.
             pane: Pane id (see pane_list).
             screen: Only the visible screen. Default false.
 
-        Returns: The pane's last `lines` lines of output with scrollback (or only the
-        visible screen with `screen: true`), plain text, at most 256 KiB.
+        Returns: The pane's last `lines` lines of output with scrollback, after skipping
+        the newest `offset` lines (or only the visible screen with `screen: true`),
+        plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines
+        than asked: the top of the history.
 
         Modes: read-only, control, full.
         Errors: no pane <id> in this operator's scope (see pane_list)
         """
-        return self._run(self._op.pane_read(lines=lines, pane=pane, screen=screen))
+        return self._run(self._op.pane_read(ansi=ansi, lines=lines, offset=offset, pane=pane, screen=screen))
 
     def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None) -> str:
         """Type text into a pane, then Enter (unless enter: false). An agent's pane takes

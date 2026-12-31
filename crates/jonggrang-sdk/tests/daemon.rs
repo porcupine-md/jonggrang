@@ -11,8 +11,8 @@ use jg_tunnel::mode::Mode as HostMode;
 use jg_tunnel::store::{Devices, TunnelDir};
 use jg_tunnel::Relay;
 use jonggrang_sdk::{
-    Client, DeviceKey, Error, EventFilter, FileStore, LiteAddr, Machine, Mode, NewTask, Relays,
-    TermEvent, TermOptions, Ticket,
+    Client, DeviceKey, Error, EventFilter, FileStore, LiteAddr, Machine, Mode, NewTask, PaneEvent,
+    PaneOptions, Relays, TermEvent, TermOptions, Ticket,
 };
 
 /// A stand-in operator server: MCP over stdio. Tools echo their name,
@@ -22,6 +22,25 @@ const FAKE_OPERATOR: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 mode = sys.argv[sys.argv.index("--mode") + 1]
 device = os.environ.get("JG_TUNNEL_DEVICE", "")
+if "--pane-stream" in sys.argv:
+    # The pane stream: frames on stdout, as `--pane-stream` serves them.
+    import struct
+    pane = sys.argv[sys.argv.index("--pane-stream") + 1]
+    sb = sys.argv[sys.argv.index("--pane-scrollback") + 1] if "--pane-scrollback" in sys.argv else ""
+    def frame(tag, p):
+        sys.stdout.buffer.write(struct.pack(">BI", tag, len(p)) + p)
+        sys.stdout.buffer.flush()
+    if pane != "w1:p2":
+        frame(4, ("no pane %s in this operator's scope (see pane_list)" % pane).encode())
+        sys.exit(0)
+    snap = {"cols": 80, "rows": 24, "alternate_screen": False,
+            "cursor": {"x": 2, "y": 0, "visible": True, "shape": 0},
+            "scrollback": "sb=" + sb, "screen": "mode=" + mode, "title": pane}
+    frame(6, json.dumps(snap).encode())
+    frame(1, b"\x1b[1mhi")
+    frame(5, struct.pack(">HH", 100, 30))
+    frame(3, struct.pack(">i", 0))
+    sys.exit(0)
 READ = {"projects_list", "team_status", "task_list", "task_get", "events_wait",
         "workspace_list", "tab_list", "pane_list", "pane_read", "diff", "files_read"}
 n = 0
@@ -334,6 +353,61 @@ async fn terminal_input_output_resize_and_exit() {
     assert!(term.read().await.unwrap().is_none());
     term.detach().await;
     session.close().await;
+    h.d.shutdown().await;
+}
+
+/// Session::pane_stream: snapshot, raw output, resize and exit, in every
+/// mode (viewing only); a pane outside the scope is refused.
+#[tokio::test]
+async fn pane_stream_snapshot_output_resize_and_exit() {
+    let h = host().await;
+    for mode in [HostMode::ReadOnly, HostMode::Control] {
+        let (c, m) = paired(&h, mode).await;
+        let session = c.connect(&m).await.unwrap();
+        let mut ps =
+            timeout(session.pane_stream_with(PaneOptions::new("w1:p2").scrollback_lines(5)))
+                .await
+                .unwrap()
+                .unwrap();
+        let mut events = Vec::new();
+        while let Some(ev) = timeout(ps.next()).await.unwrap() {
+            events.push(ev.unwrap());
+        }
+        let PaneEvent::Snapshot(snap) = &events[0] else {
+            panic!("{events:?}");
+        };
+        assert_eq!((snap.cols, snap.rows), (80, 24));
+        assert_eq!(snap.screen, format!("mode={mode}"));
+        assert_eq!(snap.scrollback, "sb=5");
+        assert_eq!(snap.cursor.unwrap().x, 2);
+        assert_eq!(snap.title.as_deref(), Some("w1:p2"));
+        assert_eq!(
+            events[1..],
+            [
+                PaneEvent::Data(b"\x1b[1mhi".to_vec()),
+                PaneEvent::Resize {
+                    cols: 100,
+                    rows: 30
+                },
+                PaneEvent::Exit,
+            ]
+        );
+
+        let mut ps = timeout(session.pane_stream("w2:p1"))
+            .await
+            .unwrap()
+            .unwrap();
+        match timeout(ps.next()).await.unwrap() {
+            Some(Err(Error::Refused(why))) => assert!(why.contains("no pane w2:p1"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(ps.next().await.is_none());
+        assert!(matches!(
+            session.pane_stream("bad id").await,
+            Err(Error::Invalid(_))
+        ));
+        session.close().await;
+    }
     h.d.shutdown().await;
 }
 

@@ -43,6 +43,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
 | `protocol.pairing` | ALPN, code format, `request` / `reply_approved` / `reply_refused` examples, rate limit |
 | `protocol.operator_stream` | ALPN, framing, `max_line_bytes` |
 | `protocol.term_stream` | ALPN, `request` example, frame layout, `frames[]` (`tag`, `name`, `direction`, `payload`), `max_frame_bytes` |
+| `protocol.pane_stream` | the same fields for the pane stream |
 | `protocol.lite` | Noise pattern, prologue, Hello/Reply layout, `record_types[]`, port, WebSocket path, kinds |
 | `protocol.close_codes[]` | `code`, `name`, `meaning` |
 | `operator.rpc` | framing, `protocolVersions` (MCP), `methods[]`, JSON-RPC `errors[]` (`code`, `message`, `when`) |
@@ -73,6 +74,7 @@ A typed SDK maps each tool to a method named after `name`, its parameters from `
 | pair | `jonggrang/pair/1` | unpaired: yes | yes | yes: pairing (open to unpaired devices) |
 | operator | `jonggrang/operator/1` | control: all; risky tools need a confirm in candi; full: all; read-only: read tools only | yes | yes: the API |
 | term | `jonggrang/term/1` | control: yes; full: yes; read-only: refused |  | yes: the full candi UI |
+| pane | `jonggrang/pane/1` | control: yes; full: yes; read-only: yes (viewing only) |  | yes: a viewer of one pane (snapshot, raw output, resize; never resizes it) |
 
 | Close code | Name | Meaning |
 |---|---|---|
@@ -92,6 +94,17 @@ Term (`jonggrang/term/1`): request `{"cols":120,"rows":40,"session":"default","t
 | 5 | resize | client→host | cols u16 BE, rows u16 BE |
 | 3 | exit | host→client | exit status i32 BE (128 + signal); last frame |
 | 4 | error | host→client | UTF-8 reason the request was refused; last frame |
+
+Pane (`jonggrang/pane/1`): request `{"pane":"w1:p2","scrollback_lines":1000}`, then frames from the host:
+
+| Tag | Name | Direction | Payload |
+|---|---|---|---|
+| 6 | snapshot | host→client | first frame: JSON {cols, rows, alternate_screen, cursor?{x,y,visible,shape}, scrollback, screen, title?}; scrollback and screen are ANSI rows joined by newlines |
+| 1 | data | host→client | the pane's raw output (VT), starting exactly where the snapshot ends |
+| 5 | resize | host→client | the pane's new size: cols u16 BE, rows u16 BE |
+| 3 | exit | host→client | i32 BE 0: the pane is gone; last frame |
+| 7 | lagged | host→client | empty: the viewer fell behind and was cut off (open the stream again); last frame |
+| 4 | error | host→client | UTF-8 reason (bad id, pane outside the scope, candi down); last frame |
 
 The details, and the lite handshake byte for byte, are in [Client protocol](protocol.md).
 

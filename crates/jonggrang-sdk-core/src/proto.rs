@@ -35,11 +35,15 @@ pub enum StreamKind {
     /// A terminal: `jonggrang attach` in a pty on the host, with resize and
     /// exit frames.
     Term,
+    /// A viewer of one candi pane: a snapshot, then its raw output, resize
+    /// and exit frames. Never resizes the pane; input goes through the
+    /// operator's `pane_send` / `pane_keys`.
+    Pane,
 }
 
 impl StreamKind {
     /// Every kind.
-    pub const ALL: [StreamKind; 7] = [
+    pub const ALL: [StreamKind; 8] = [
         StreamKind::Candi,
         StreamKind::Exec,
         StreamKind::Fwd,
@@ -47,6 +51,7 @@ impl StreamKind {
         StreamKind::Pair,
         StreamKind::Operator,
         StreamKind::Term,
+        StreamKind::Pane,
     ];
 
     /// The ALPN for this kind, e.g. `jonggrang/candi/1`.
@@ -59,6 +64,7 @@ impl StreamKind {
             StreamKind::Pair => b"jonggrang/pair/1",
             StreamKind::Operator => b"jonggrang/operator/1",
             StreamKind::Term => b"jonggrang/term/1",
+            StreamKind::Pane => b"jonggrang/pane/1",
         }
     }
 
@@ -67,7 +73,7 @@ impl StreamKind {
         StreamKind::ALL.into_iter().find(|k| k.alpn() == alpn)
     }
 
-    /// `candi`, `exec`, `fwd`, `ssh`, `pair`, `operator` or `term`.
+    /// `candi`, `exec`, `fwd`, `ssh`, `pair`, `operator`, `term` or `pane`.
     pub fn name(self) -> &'static str {
         match self {
             StreamKind::Candi => "candi",
@@ -77,6 +83,7 @@ impl StreamKind {
             StreamKind::Pair => "pair",
             StreamKind::Operator => "operator",
             StreamKind::Term => "term",
+            StreamKind::Pane => "pane",
         }
     }
 }

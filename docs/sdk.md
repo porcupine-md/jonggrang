@@ -108,6 +108,32 @@ while let Some(ev) = events.next().await {
   `read` for `TermEvent::Output` and `TermEvent::Exit`, and `resize`. Use
   `split` to get halves for two tasks, and `detach` to leave. The candi
   session keeps running.
+- **`Session::pane_stream(pane_id)`** (or `pane_stream_with(PaneOptions::new(id).scrollback_lines(n))`)
+  watches one candi pane ([pane stream](protocol.md#pane-stream)): a
+  `PaneStream`, an async `Stream` of `PaneEvent` (or call `next()`):
+  `Snapshot` first (size, cursor, alternate screen, ANSI scrollback and
+  screen, title), then `Data` (raw output for your terminal emulator),
+  `Resize`, and last `Exit` (the pane is gone) or `Lagged` (fell behind:
+  open a new stream). A pane outside the host's scope is
+  `Error::Refused`. Viewing only and allowed in every mode: it never
+  resizes the pane; type with `op.pane_send` / `op.pane_keys`. Drop the
+  stream to stop watching. Over iroh; on lite once the host serves the
+  pane kind there.
+
+  ```rust,no_run
+  # async fn demo(session: jonggrang_sdk::Session) -> jonggrang_sdk::Result<()> {
+  use jonggrang_sdk::PaneEvent;
+  let mut panes = session.pane_stream("w1:p2").await?;
+  while let Some(ev) = panes.next().await {
+      match ev? {
+          PaneEvent::Snapshot(s) => println!("{}x{}\n{}", s.cols, s.rows, s.screen),
+          PaneEvent::Data(bytes) => { /* feed your VT emulator */ let _ = bytes; }
+          PaneEvent::Resize { cols, rows } => println!("now {cols}x{rows}"),
+          _ => break, // Exit or Lagged
+      }
+  }
+  # Ok(()) }
+  ```
 
 ### Lite transport
 

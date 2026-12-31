@@ -14,7 +14,11 @@
 //!   ways: the client sends [`TAG_DATA`] (keyboard bytes) and
 //!   [`TAG_RESIZE`] (cols u16 BE, rows u16 BE); the host sends
 //!   [`TAG_DATA`] (screen bytes), then [`TAG_EXIT`] (i32 BE) or
-//!   [`TAG_ERROR`] (a refusal, UTF-8). Full spec: docs/protocol.md.
+//!   [`TAG_ERROR`] (a refusal, UTF-8);
+//! - a pane stream starts with a [`PaneRequest`] line; the host sends
+//!   [`TAG_SNAPSHOT`] (a [`PaneSnapshot`] as JSON), [`TAG_DATA`] (the
+//!   pane's raw output), [`TAG_RESIZE`], then [`TAG_EXIT`], [`TAG_LAGGED`]
+//!   or [`TAG_ERROR`]. Full spec: docs/protocol.md.
 //!
 //! Transport-agnostic: works on any tokio reader/writer.
 
@@ -25,10 +29,10 @@ use tokio::io::{
 };
 
 pub use jonggrang_sdk_core::frame::{
-    parse_resize, resize_payload, MAX_FRAME, TAG_DATA, TAG_ERROR, TAG_EXIT, TAG_RESIZE, TAG_STDERR,
-    TAG_STDOUT,
+    parse_resize, resize_payload, MAX_FRAME, TAG_DATA, TAG_ERROR, TAG_EXIT, TAG_LAGGED, TAG_RESIZE,
+    TAG_SNAPSHOT, TAG_STDERR, TAG_STDOUT,
 };
-pub use jonggrang_sdk_core::{PairReply, PairRequest, TermRequest};
+pub use jonggrang_sdk_core::{PairReply, PairRequest, PaneRequest, PaneSnapshot, TermRequest};
 
 /// Longest request line.
 pub const MAX_LINE: usize = jonggrang_sdk_core::frame::MAX_REQUEST_LINE;

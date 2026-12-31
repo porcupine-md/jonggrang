@@ -126,6 +126,14 @@ pub struct OperatorArgs {
     /// its reference (`md`, docs/api.md) and exit.
     #[arg(long, value_name = "FORMAT", requires = "operator", hide = true)]
     pub dump_spec: Option<String>,
+    /// Serve one tunnel pane stream for this pane id on stdout (frames,
+    /// docs/protocol.md "Pane streams") instead of MCP; run by the tunnel
+    /// daemon.
+    #[arg(long, value_name = "PANE", requires = "operator", hide = true)]
+    pub pane_stream: Option<String>,
+    /// With --pane-stream: history rows in the snapshot.
+    #[arg(long, value_name = "N", requires = "pane_stream", hide = true)]
+    pub pane_scrollback: Option<u32>,
 }
 
 /// Serve `jonggrang mcp --operator` on stdin/stdout.
@@ -150,6 +158,10 @@ fn operator_mcp(a: OperatorArgs) -> anyhow::Result<i32> {
     };
     let cfg = jg_mcp::operator::OperatorConfig::resolve(block.as_ref(), &flags, &session)
         .map_err(|e| anyhow::anyhow!("operator: {e}"))?;
+    if let Some(pane) = &a.pane_stream {
+        jg_mcp::operator_pane_stream::serve_stdio(cfg, pane, a.pane_scrollback)?;
+        return Ok(0);
+    }
     jg_mcp::operator::serve_stdio(cfg)?;
     Ok(0)
 }
