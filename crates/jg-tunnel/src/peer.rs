@@ -622,7 +622,8 @@ impl Outbox for MemOutbox {
 struct Window(VecDeque<Instant>);
 
 impl Window {
-    fn count(&mut self, now: Instant, span: Duration) -> usize {
+    /// Drops the entries older than `span` (the longest span counted).
+    fn prune(&mut self, now: Instant, span: Duration) {
         while self
             .0
             .front()
@@ -630,7 +631,16 @@ impl Window {
         {
             self.0.pop_front();
         }
-        self.0.len()
+    }
+
+    /// The entries younger than `span`, without dropping any: a shorter
+    /// window must not prune what a longer one still counts.
+    fn within(&self, now: Instant, span: Duration) -> usize {
+        self.0
+            .iter()
+            .rev()
+            .take_while(|t| now.duration_since(**t) < span)
+            .count()
     }
 }
 
@@ -660,10 +670,11 @@ impl PeerState {
     }
 
     /// Checks size, rate, mode and scope, then delivers. The status to ack.
-    fn process(&self, peer: &Peer, inbox: &dyn Inbox, env: &Envelope) -> AckStatus {
-        let now_i = Instant::now();
+    fn process(&self, peer: &Peer, inbox: &dyn Inbox, env: &Envelope, now_i: Instant) -> AckStatus {
+        let hour = Duration::from_secs(3600);
         let status = {
             let mut st = self.recv.lock().unwrap();
+            st.msgs.prune(now_i, hour);
             if env.body.len() > MAX_BODY {
                 Some(AckStatus::TooLarge)
             } else if env.kind == "task_offer" && peer.granted != PeerMode::Control {
@@ -671,14 +682,15 @@ impl PeerState {
             } else if !peer.in_scope(&env.project) {
                 Some(AckStatus::OutOfScope)
             } else if env.kind == "task_offer" {
-                if st.offers.count(now_i, Duration::from_secs(3600)) >= OFFERS_PER_HOUR {
+                st.offers.prune(now_i, hour);
+                if st.offers.within(now_i, hour) >= OFFERS_PER_HOUR {
                     Some(AckStatus::RateLimited)
                 } else {
                     st.offers.0.push_back(now_i);
                     None
                 }
-            } else if st.msgs.count(now_i, Duration::from_secs(60)) >= MSGS_PER_MIN
-                || st.msgs.count(now_i, Duration::from_secs(3600)) >= MSGS_PER_HOUR
+            } else if st.msgs.within(now_i, Duration::from_secs(60)) >= MSGS_PER_MIN
+                || st.msgs.within(now_i, hour) >= MSGS_PER_HOUR
             {
                 Some(AckStatus::RateLimited)
             } else {
@@ -691,8 +703,23 @@ impl PeerState {
 
     /// Takes one received envelope; returns the acks to send, in order.
     /// A duplicate id is acked again with its first status and not
-    /// delivered twice; one ahead of a gap waits for it.
+    /// delivered twice; one ahead of a gap waits for it. A new id at or
+    /// below the last seq means the sender reset its seq counter (outbox
+    /// rebuilt, re-paired, state lost): the receive position re-syncs to
+    /// it, held envelopes of the old run are dropped, and it is delivered,
+    /// so nothing is lost silently and the sender always gets an ack.
     fn receive(&self, peer: &Peer, inbox: &dyn Inbox, env: Envelope) -> Vec<(Ack, usize)> {
+        self.receive_at(peer, inbox, env, Instant::now())
+    }
+
+    /// [`PeerState::receive`] at the given instant (tests inject time).
+    fn receive_at(
+        &self,
+        peer: &Peer,
+        inbox: &dyn Inbox,
+        env: Envelope,
+        now_i: Instant,
+    ) -> Vec<(Ack, usize)> {
         let t = now();
         let mut out = Vec::new();
         let mut queue = {
@@ -701,33 +728,41 @@ impl PeerState {
                 .retain(|_, (at, _)| t.saturating_sub(*at) < SEEN_WINDOW);
             if let Some((_, status)) = st.seen.get(&env.id) {
                 let status = *status;
-                if env.seq == st.last_seq + 1 {
-                    st.last_seq = env.seq;
-                }
-                return vec![(
+                out.push((
                     Ack {
                         id: env.id,
                         seq: env.seq,
                         status,
                     },
                     0,
-                )];
-            }
-            if st.last_seq != 0 && env.seq <= st.last_seq {
-                // Processed under another id? Never: ignore, it is stale.
-                return out;
-            }
-            if st.last_seq != 0 && env.seq > st.last_seq + 1 {
-                if st.held.len() < MAX_HELD {
-                    st.held.insert(env.seq, env);
+                ));
+                if env.seq != st.last_seq + 1 {
+                    return out;
                 }
-                return out;
+                // It fills the gap: advance and drain what waited on it.
+                st.last_seq = env.seq;
+                match st.held.remove(&(env.seq + 1)) {
+                    Some(next) => vec![next],
+                    None => return out,
+                }
+            } else {
+                if st.last_seq != 0 && env.seq <= st.last_seq {
+                    // A new id at an old seq: the sender reset its counter.
+                    st.held.clear();
+                    st.last_seq = env.seq.saturating_sub(1);
+                }
+                if st.last_seq != 0 && env.seq > st.last_seq + 1 {
+                    if st.held.len() < MAX_HELD {
+                        st.held.insert(env.seq, env);
+                    }
+                    return out;
+                }
+                vec![env]
             }
-            vec![env]
         };
         while let Some(env) = queue.pop() {
             let size = env.body.len();
-            let status = self.process(peer, inbox, &env);
+            let status = self.process(peer, inbox, &env, now_i);
             let mut st = self.recv.lock().unwrap();
             st.last_seq = env.seq;
             st.seen.insert(env.id.clone(), (t, status));
@@ -1113,10 +1148,11 @@ impl Links {
         self.slots.lock().unwrap().get(peer).map(|s| s.transport)
     }
 
-    /// Closes the links of peers that are gone from `store`, expired or
-    /// whose granted mode changed (`modes`: the mode each link started
-    /// with). Returns the closed peer ids.
-    pub fn enforce(&self, store: &PeerStore, modes: &HashMap<String, PeerMode>) -> Vec<String> {
+    /// Closes the links of peers that are gone from `store`, expired, or
+    /// whose granted mode or project scope changed (`started`: the row each
+    /// link started with, i.e. its [`LinkCtx::peer`] snapshot). Returns the
+    /// closed peer ids.
+    pub fn enforce(&self, store: &PeerStore, started: &HashMap<String, Peer>) -> Vec<String> {
         let t = now();
         let peers: Vec<String> = self.slots.lock().unwrap().keys().cloned().collect();
         let mut closed = Vec::new();
@@ -1124,9 +1160,13 @@ impl Links {
             let why = match store.get(&id) {
                 None => Some((crate::daemon::CLOSE_REVOKED, "revoked")),
                 Some(p) if p.expired(t) => Some((crate::daemon::CLOSE_REVOKED, "pairing expired")),
-                Some(p) if modes.get(&id).is_some_and(|m| *m != p.granted) => {
+                Some(p) if started.get(&id).is_some_and(|s| s.granted != p.granted) => {
                     Some((crate::daemon::CLOSE_MODE_CHANGED, "mode changed; reconnect"))
                 }
+                Some(p) if started.get(&id).is_some_and(|s| s.projects != p.projects) => Some((
+                    crate::daemon::CLOSE_MODE_CHANGED,
+                    "scope changed; reconnect",
+                )),
                 _ => None,
             };
             if let Some((code, reason)) = why {

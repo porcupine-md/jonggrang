@@ -270,6 +270,77 @@ fn rate_limits_per_peer() {
         .all(|s| *s == AckStatus::Delivered));
 }
 
+#[test]
+fn hourly_message_limit_fires() {
+    let st = PeerState::new();
+    let inbox = RecInbox::default();
+    let p = row("host-a", "a", PeerMode::ReadOnly);
+    let t0 = Instant::now();
+    // 50 a minute stays under 60/min; the 1001st within the hour is refused.
+    let mut statuses = Vec::new();
+    for i in 0..(MSGS_PER_HOUR as u64 + 1) {
+        let at = t0 + Duration::from_secs(i / 50 * 60);
+        let e = env(&format!("h{i}"), i + 1, "x");
+        statuses.push(st.receive_at(&p, &inbox, e, at).pop().unwrap().0.status);
+    }
+    assert!(statuses[..MSGS_PER_HOUR]
+        .iter()
+        .all(|s| *s == AckStatus::Delivered));
+    assert_eq!(statuses[MSGS_PER_HOUR], AckStatus::RateLimited);
+    // An hour after the first ones, there is budget again.
+    let later = t0 + Duration::from_secs(3600 + 1200);
+    let e = env("late", MSGS_PER_HOUR as u64 + 2, "x");
+    assert_eq!(
+        st.receive_at(&p, &inbox, e, later).pop().unwrap().0.status,
+        AckStatus::Delivered
+    );
+}
+
+#[test]
+fn sender_seq_reset_is_resynced_and_acked() {
+    let st = PeerState::new();
+    let inbox = RecInbox::default();
+    let p = row("host-a", "a", PeerMode::ReadOnly);
+    for i in 1..=5 {
+        st.receive(&p, &inbox, env(&format!("r{i}"), i, "old"));
+    }
+    // Something held ahead of a gap in the old run is dropped by a reset.
+    assert!(st.receive(&p, &inbox, env("r7", 7, "held")).is_empty());
+    // The sender lost its seq state and starts again at 1 with new ids.
+    let acks = st.receive(&p, &inbox, env("n1", 1, "new1"));
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acks[0].0.status, AckStatus::Delivered);
+    let acks = st.receive(&p, &inbox, env("n2", 2, "new2"));
+    assert_eq!(acks[0].0.status, AckStatus::Delivered);
+    let bodies: Vec<String> = inbox
+        .got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.body.clone())
+        .collect();
+    assert_eq!(bodies.last().map(String::as_str), Some("new2"));
+    assert!(!bodies.iter().any(|b| b == "held"));
+}
+
+#[test]
+fn duplicate_filling_gap_drains_held() {
+    let st = PeerState::new();
+    let inbox = RecInbox::default();
+    let p = row("host-a", "a", PeerMode::ReadOnly);
+    st.receive(&p, &inbox, env("d1", 1, "1"));
+    st.receive(&p, &inbox, env("d2", 2, "2"));
+    // A sender reset puts the receive position back to 1 ...
+    st.receive(&p, &inbox, env("e1", 1, "e1"));
+    // ... e3 waits for seq 2 ...
+    assert!(st.receive(&p, &inbox, env("e3", 3, "e3")).is_empty());
+    // ... and a resend of the already-seen d2 at seq 2 fills that gap.
+    let acks = st.receive(&p, &inbox, env("d2", 2, "2"));
+    let seqs: Vec<u64> = acks.iter().map(|(a, _)| a.seq).collect();
+    assert_eq!(seqs, [2, 3], "the dup's ack, then the held e3 delivered");
+    assert_eq!(acks[1].0.status, AckStatus::Delivered);
+}
+
 #[tokio::test]
 async fn reconnect_resends_unacked() {
     let (a, b) = pair();
@@ -545,12 +616,27 @@ fn one_link_per_pair_lower_id_wins() {
     // Revoke and mode change close at once.
     let mut store = PeerStore::default();
     store.upsert(row("a", "a", PeerMode::Control)).unwrap();
-    let modes: HashMap<String, PeerMode> = [("a".to_string(), PeerMode::ReadOnly)].into();
-    assert_eq!(links.enforce(&store, &modes), ["a"]);
+    let started: HashMap<String, Peer> =
+        [("a".to_string(), row("a", "a", PeerMode::ReadOnly))].into();
+    assert_eq!(links.enforce(&store, &started), ["a"]);
     assert_eq!(
         theirs.close.borrow().as_ref().unwrap().0,
         CLOSE_MODE_CHANGED
     );
+    // Same mode and scope: the link stays.
+    let same = links.register("a", "a", "b", "iroh").unwrap();
+    let started: HashMap<String, Peer> =
+        [("a".to_string(), row("a", "a", PeerMode::Control))].into();
+    assert!(links.enforce(&store, &started).is_empty());
+    assert!(same.close.borrow().is_none());
+    // A narrowed project scope closes the live link too.
+    let mut narrowed = row("a", "a", PeerMode::Control);
+    narrowed.projects = vec!["web".into()];
+    store.upsert(narrowed).unwrap();
+    assert_eq!(links.enforce(&store, &started), ["a"]);
+    let (code, why) = same.close.borrow().clone().unwrap();
+    assert_eq!(code, CLOSE_MODE_CHANGED);
+    assert!(why.contains("scope"));
     let r = links.register("a", "a", "b", "lite").unwrap();
     assert_eq!(links.enforce(&PeerStore::default(), &HashMap::new()), ["a"]);
     assert_eq!(r.close.borrow().as_ref().unwrap().0, CLOSE_REVOKED);
