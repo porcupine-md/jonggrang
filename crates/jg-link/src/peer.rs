@@ -22,6 +22,7 @@ use jg_proto::Inbox as _;
 use jg_proto::Ledger as _;
 use jg_tunnel::peer::{Ack, AckStatus, Envelope, Inbox, Outbox, Peer};
 use jg_tunnel::tokio::sync::Notify;
+use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -242,8 +243,8 @@ impl LedgerPeerIo {
                 .filter_map(|k| cache.remove(&k).map(|l| (k, l)))
                 .collect()
         };
-        for (root, l) in gone {
-            Self::flush_gone(&root, &l);
+        for (_, l) in gone {
+            Self::flush_gone(&l);
         }
         let mut out = Vec::new();
         let mut cache = self.ledgers.lock().unwrap_or_else(|p| p.into_inner());
@@ -259,6 +260,9 @@ impl LedgerPeerIo {
                 continue;
             }
             if let Ok(l) = SqliteLedger::open(&root) {
+                // The refusal notices go into `messages` inside the
+                // ledger's transactions: make sure the table exists.
+                let _ = SqliteInbox::open(&root);
                 let l = Arc::new(l);
                 cache.insert(root.clone(), l.clone());
                 out.push((root, l));
@@ -273,15 +277,13 @@ impl LedgerPeerIo {
     /// refusing them keeps them from coming back at an old seq if the
     /// root is served again. Rows not numbered yet stay queued: they get
     /// fresh seqs if it comes back.
-    fn flush_gone(root: &Path, l: &SqliteLedger) {
+    fn flush_gone(l: &SqliteLedger) {
         for peer in l.peer_waiting().unwrap_or_default() {
             for r in l.peer_pending(&peer).unwrap_or_default() {
                 if r.seq == 0 {
                     continue;
                 }
-                if let Ok(Some(r)) = l.peer_settle(&peer, &r.id, PROJECT_GONE) {
-                    Self::tell_refused(root, &r);
-                }
+                let _ = l.peer_settle_with(&peer, &r.id, PROJECT_GONE, &Self::tell_refused);
             }
         }
     }
@@ -299,32 +301,36 @@ impl LedgerPeerIo {
             .collect()
     }
 
-    /// Tells the sender of a refused row why, as a link message.
-    fn tell_refused(root: &Path, r: &PeerOut) {
+    /// Tells the sender of a refused row why, as a link message from
+    /// `jonggrang`. Runs inside the ledger transaction that refuses the row
+    /// (`peer_settle_with` / `peer_drop_with`), so whoever sees the row
+    /// `refused` also sees this notice.
+    fn tell_refused(conn: &Connection, r: &PeerOut) {
+        if let Some(body) = Self::refusal(r) {
+            let _ = crate::send_in(conn, "jonggrang", &r.sender, &body);
+        }
+    }
+
+    /// The notice for a refused row (`None`: kinds nobody is told about).
+    fn refusal(r: &PeerOut) -> Option<String> {
         if r.kind != "msg" {
             if r.kind == "task_offer" {
                 let id = serde_json::from_str::<serde_json::Value>(&r.body)
                     .ok()
                     .and_then(|v| v["id"].as_str().map(str::to_string))
                     .unwrap_or_default();
-                if let Ok(inbox) = SqliteInbox::open(root) {
-                    let _ = inbox.send(
-                        "jonggrang",
-                        &r.sender,
-                        &format!(
-                            "task offer {id} to peer {} was refused: {}",
-                            r.peer_name,
-                            match r.reason.as_str() {
-                                "mode" => "they did not give us mode control",
-                                "out_of_scope" => "that project is not in the scope they gave us",
-                                "rate_limited" => "rate limited (10 offers an hour)",
-                                other => other,
-                            }
-                        ),
-                    );
-                }
+                return Some(format!(
+                    "task offer {id} to peer {} was refused: {}",
+                    r.peer_name,
+                    match r.reason.as_str() {
+                        "mode" => "they did not give us mode control",
+                        "out_of_scope" => "that project is not in the scope they gave us",
+                        "rate_limited" => "rate limited (10 offers an hour)",
+                        other => other,
+                    }
+                ));
             }
-            return;
+            return None;
         }
         let to = if r.project.is_empty() {
             format!("{}@{}", r.recipient, r.peer_name)
@@ -344,13 +350,7 @@ impl LedgerPeerIo {
             }
             other => other.to_string(),
         };
-        if let Ok(inbox) = SqliteInbox::open(root) {
-            let _ = inbox.send(
-                "jonggrang",
-                &r.sender,
-                &format!("message {} to {to} was refused: {why}", r.id),
-            );
-        }
+        Some(format!("message {} to {to} was refused: {why}", r.id))
     }
 
     fn envelope(r: &PeerOut) -> Envelope {
@@ -452,11 +452,13 @@ impl Outbox for LedgerPeerIo {
     }
 
     fn acked(&self, peer: &str, ack: &Ack) {
-        for (root, l) in self.ledgers() {
-            if let Ok(Some(r)) = l.peer_settle(peer, &ack.id, ack.status.as_str()) {
+        for (_, l) in self.ledgers() {
+            let settled = l.peer_settle_with(peer, &ack.id, ack.status.as_str(), &|c, r| {
                 if r.status == "refused" {
-                    Self::tell_refused(&root, &r);
+                    Self::tell_refused(c, r);
                 }
+            });
+            if let Ok(Some(_)) = settled {
                 return;
             }
         }
@@ -464,9 +466,7 @@ impl Outbox for LedgerPeerIo {
 
     fn drop_peer(&self, peer: &str, why: &str) {
         for (root, l) in self.ledgers() {
-            for r in l.peer_drop(peer, why).unwrap_or_default() {
-                Self::tell_refused(&root, &r);
-            }
+            let _ = l.peer_drop_with(peer, why, &Self::tell_refused);
             for t in l.peer_tasks_revoke(peer, why).unwrap_or_default() {
                 if t.dir == "out" {
                     Self::tell_proxy(&root, &t);

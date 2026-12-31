@@ -82,6 +82,21 @@ fn shown(all: &[(String, String, Vec<String>)], mut m: Message) -> Message {
     m
 }
 
+/// Writes one message from `from` to `to` (id, name or alias) on `conn`,
+/// inside whatever transaction the caller holds: the peer outbox writes a
+/// refusal notice in the same transaction that marks the row refused
+/// (`SqliteLedger::peer_settle_with` in jg-core). The `messages` table must
+/// exist ([`SqliteInbox::open`] creates it). No broadcast, no body checks.
+pub fn send_in(conn: &Connection, from: &str, to: &str, body: &str) -> Result<i64> {
+    let all = agents(conn);
+    conn.execute(
+        "INSERT INTO messages(sender, recipient, body, at, read) VALUES (?1, ?2, ?3, ?4, 0)",
+        params![resolve(&all, from), resolve(&all, to), body, now()],
+    )
+    .map_err(db)?;
+    Ok(conn.last_insert_rowid())
+}
+
 impl SqliteInbox {
     /// Open `<root>/.jonggrang/state.db` (creating it and the `messages` table).
     pub fn open(root: &Path) -> Result<Self> {

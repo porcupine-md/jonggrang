@@ -79,11 +79,18 @@ impl Server {
         SqliteLedger::open(&self.root).unwrap()
     }
 
-    /// Queues as `link_send` to `to@<peer>` does.
-    fn queue(&self, peer: &str, from: &str, to: &str, project: &str, body: &str) -> String {
+    /// Queues as `link_send` to `to@<name>` does (`peer` is its id).
+    fn queue(
+        &self,
+        (peer, name): (&str, &str),
+        from: &str,
+        to: &str,
+        project: &str,
+        body: &str,
+    ) -> String {
         let p = PeerRef {
             id: peer.into(),
-            name: String::new(),
+            name: name.into(),
             expires: None,
             revoked_by_peer: false,
             projects: vec![],
@@ -168,7 +175,13 @@ async fn peer_messages_flow_through_tunnel_daemons_wired_to_the_ledgers() {
     let (aid, bid) = (a.d.id().to_string(), b.d.id().to_string());
 
     // A's lead writes worker-2@b: queued in the ledger, then delivered.
-    let m = a.queue(&bid, "lead", "worker-2", "web", "need the /v2/users schema");
+    let m = a.queue(
+        (&bid, "b"),
+        "lead",
+        "worker-2",
+        "web",
+        "need the /v2/users schema",
+    );
     until("A delivers to B", || a.status(&m) == "delivered").await;
     assert_eq!(
         b.unread("worker-2"),
@@ -182,15 +195,26 @@ async fn peer_messages_flow_through_tunnel_daemons_wired_to_the_ledgers() {
         .any(|e| e.kind == "peer.delivered"));
 
     // B's worker-2 replies to lead@a.
-    let r = b.queue(&aid, "worker-2", "lead", "api", "on it");
+    let r = b.queue((&aid, "a"), "worker-2", "lead", "api", "on it");
     until("B's reply delivered", || b.status(&r) == "delivered").await;
     assert_eq!(a.unread("lead"), [("worker-2@b".into(), "on it".into())]);
 
-    // An unknown agent on B: the refusal comes back on A from `jonggrang`.
-    let x = a.queue(&bid, "lead", "nobody", "web", "hello?");
+    // An unknown agent on B: the refusal comes back on A from `jonggrang`,
+    // written in the same transaction that marks the row refused, so it is
+    // there as soon as the status is. `unread` does not mark read: B's
+    // earlier reply is still listed first.
+    let x = a.queue((&bid, "b"), "lead", "nobody", "web", "hello?");
     until("refused", || a.status(&x) == "refused").await;
-    let back = a.unread("lead");
-    assert!(back.iter().any(|(from, _)| from == "jonggrang"), "{back:?}");
+    assert_eq!(
+        a.unread("lead"),
+        [
+            ("worker-2@b".into(), "on it".into()),
+            (
+                "jonggrang".into(),
+                format!("message {x} to nobody@b/web was refused: no such agent there")
+            ),
+        ]
+    );
 
     a.d.shutdown().await;
     b.d.shutdown().await;

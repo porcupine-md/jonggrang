@@ -435,6 +435,21 @@ impl SqliteLedger {
     /// envelope `id`: settles a waiting row and records `peer.delivered` or
     /// `peer.refused`. The row as settled; `None` when it was not waiting.
     pub fn peer_settle(&self, peer: &str, id: &str, status: &str) -> Result<Option<PeerOut>> {
+        self.peer_settle_with(peer, id, status, &|_, _| {})
+    }
+
+    /// [`Self::peer_settle`], running `then` on the settled row inside the
+    /// same write transaction: whatever `then` writes to this db (the link
+    /// bus's refusal notice) commits together with the status, so a reader
+    /// that sees `refused` also sees the notice. `then` must not fail the
+    /// settle: it reports nothing back.
+    pub fn peer_settle_with(
+        &self,
+        peer: &str,
+        id: &str,
+        status: &str,
+        then: &dyn Fn(&Connection, &PeerOut),
+    ) -> Result<Option<PeerOut>> {
         let delivered = status == "delivered";
         let (st, reason) = if delivered {
             ("delivered", "")
@@ -442,7 +457,7 @@ impl SqliteLedger {
             ("refused", status)
         };
         let r = self
-            .settle(peer, Some(id), st, reason)
+            .settle(peer, Some(id), st, reason, then)
             .map(|mut v| v.pop())?;
         if let Some(r) = r.as_ref().filter(|r| r.kind == "task_offer" && !delivered) {
             self.peer_offer_refused(peer, &r.body, status);
@@ -453,7 +468,18 @@ impl SqliteLedger {
     /// The peer is gone (removed here, or it removed us): refuses every
     /// waiting row with `why`. The rows refused.
     pub fn peer_drop(&self, peer: &str, why: &str) -> Result<Vec<PeerOut>> {
-        self.settle(peer, None, "refused", why)
+        self.peer_drop_with(peer, why, &|_, _| {})
+    }
+
+    /// [`Self::peer_drop`], running `then` on each refused row inside the
+    /// same write transaction (see [`Self::peer_settle_with`]).
+    pub fn peer_drop_with(
+        &self,
+        peer: &str,
+        why: &str,
+        then: &dyn Fn(&Connection, &PeerOut),
+    ) -> Result<Vec<PeerOut>> {
+        self.settle(peer, None, "refused", why, then)
     }
 
     fn settle(
@@ -462,6 +488,7 @@ impl SqliteLedger {
         id: Option<&str>,
         status: &str,
         reason: &str,
+        then: &dyn Fn(&Connection, &PeerOut),
     ) -> Result<Vec<PeerOut>> {
         self.write(|tx| {
             let mut rows: Vec<PeerOut> = {
@@ -494,6 +521,7 @@ impl SqliteLedger {
                     data["reason"] = reason.into();
                 }
                 tx_emit(tx, kind, None, Some(&r.sender), &data)?;
+                then(tx, r);
             }
             Ok(rows)
         })
