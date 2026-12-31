@@ -167,6 +167,7 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # send_to_lead = "prefix+y" # send the last copied selection to the jonggrang lead
 # pane_menu = ["prefix+m", "shift+f10", "menu"] # the right-click pane menu, from the keyboard
 # sessions = "prefix+shift+s" # session list: status, jump, stop, remove
+# activity = "prefix+t"    # Activity: panes blocked, working or finished unseen (OSC 7501)
 # focus_agent = ""        # optional indexed binding, e.g. "prefix+alt+1..9"
 # remote_image_paste = "ctrl+v" # only active in jonggrang runtime --remote; empty disables raw-key image paste
 # new_tab = "prefix+c"

@@ -19,6 +19,7 @@ lists every key; rebind them under `[keys]` in the candi config.
 | `w` / `g` | workspaces / find an agent, pane or workspace |
 | `N` (`shift+n`) | new workspace: opens the **Open project** picker ([New workspace: Open project](#new-workspace-open-project)) |
 | `S` (`shift+s`) | Sessions…: list sessions with status; jump / stop / remove ([Sessions](sessions.md)) |
+| `t` | Activity: every pane, in any tab or space, whose program reports it is blocked (and why), working (with progress) or finished/failed and not yet seen; ↵ focuses it ([Activity](#activity)) |
 | `r` / `[` | resize mode / copy mode ([Scrolling and copy mode](#scrolling-and-copy-mode)) |
 | `P` | rename the pane |
 | `b` | toggle the sidebar |
@@ -171,6 +172,22 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
+
+## Activity
+
+`ctrl+b t` (also **activity…** in the global menu; rebind with `activity`
+under `[keys]`) opens a centered list of the panes that need a look. It is
+built from the OSC 7501 program status that programs in the panes report
+(the same records the socket method `pane.program_status` returns):
+
+- `!` **blocked**, with its kind (`permission`, `question`, `auth`)
+- `✗` **error** and `✓` **done**, until you have seen the pane
+- `●` **working**, with its progress when the program reports one
+
+Each row shows the status, the agent or pane name, `space › tab` and the
+program's title or message. The most urgent come first. `↵` (or a click)
+focuses the pane, wherever it is. `j`/`k` or the arrows move, `r` refreshes,
+`esc` closes. While it is open, the list refreshes every two seconds.
 
 ## New workspace: Open project
 

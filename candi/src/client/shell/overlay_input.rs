@@ -402,6 +402,9 @@ impl ClientShellState {
             if self.route_sessions_key(key, outcome) {
                 return;
             }
+            if self.route_activity_key(key, outcome) {
+                return;
+            }
             match key.code {
                 KeyCode::Esc => {
                     self.overlay = None;

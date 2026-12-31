@@ -1295,6 +1295,7 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) {
         self.tick_sessions(now, outcome);
+        self.tick_activity(now, outcome);
         self.tick_project_up(now, outcome);
         self.tick_project_picker(now, outcome);
         self.tick_local_mcp(outcome);

@@ -40,6 +40,10 @@ pub(super) fn global_menu_items(
         "sessions…",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Sessions),
     ));
+    items.push((
+        "activity…",
+        ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Activity),
+    ));
     items.push(("MCP servers…", ClientGlobalMenuAction::LocalMcp));
     items.push((
         "detach",

@@ -528,6 +528,7 @@ impl ClientShellState {
             (
                 PendingEndpointKind::Generic
                 | PendingEndpointKind::Jonggrang(_)
+                | PendingEndpointKind::Activity
                 | PendingEndpointKind::PopupCommand
                 | PendingEndpointKind::BoardSplit
                 | PendingEndpointKind::ProjectPlaceholder { .. }

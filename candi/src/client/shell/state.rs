@@ -612,6 +612,10 @@ pub(super) enum ClientContextMenuAction {
     MoveToNewSession,
     /// Close a choice popup and do nothing.
     Cancel,
+    /// Index into the Activity view's rows: focus that pane.
+    ActivityRow(usize),
+    /// A line of the Activity view that does nothing (loading, empty, error).
+    ActivityInfo,
     /// Index into `ClientContextMenuTarget::NewTabKind::kinds`: what the
     /// new tab runs (`shell`: a plain shell, as outside a project).
     NewTabKind(usize),
@@ -664,6 +668,8 @@ pub(super) enum ClientContextMenuTarget {
     },
     /// "Sessions…": the candi sessions of the server's machine.
     Sessions { view: super::sessions::SessionsView },
+    /// "Activity": panes with an OSC 7501 program status worth a look.
+    Activity { view: super::activity::ActivityView },
     /// What a clicked session row can do: jump, stop, remove.
     SessionActions {
         entry: crate::api::schema::SessionEntryInfo,
@@ -782,6 +788,8 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    /// `pane.program_status` for the Activity view (`activity.rs`).
+    Activity,
     /// `jonggrang.exec` / `jonggrang.exec.result` (`jonggrang.rs`).
     Jonggrang(super::jonggrang::JonggrangRequest),
     PopupCommand,

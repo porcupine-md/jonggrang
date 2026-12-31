@@ -90,6 +90,10 @@ impl ClientShellState {
                     self.open_sessions_overlay(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::Activity {
+                    self.open_activity_overlay(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenNotificationTarget {
                     self.focus_visible_notification(outcome);
                     return;
@@ -554,6 +558,10 @@ impl ClientShellState {
         if let PendingEndpointKind::Jonggrang(request) = pending.kind {
             return self.complete_jonggrang_request(request, result);
         }
+        if let PendingEndpointKind::Activity = pending.kind {
+            // Errors show in the view itself, not as a notice.
+            return (self.complete_activity(result), Vec::new());
+        }
         if result.is_ok() {
             let timeout_key = ClientEndpointNoticeKey {
                 boot_id: boot_id.to_owned(),
@@ -606,7 +614,9 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
-            PendingEndpointKind::PaneLinkResolve { .. } | PendingEndpointKind::Jonggrang(_) => {
+            PendingEndpointKind::PaneLinkResolve { .. }
+            | PendingEndpointKind::Jonggrang(_)
+            | PendingEndpointKind::Activity => {
                 unreachable!("handled above")
             }
             PendingEndpointKind::PopupCommand => {

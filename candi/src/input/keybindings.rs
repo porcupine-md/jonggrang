@@ -40,6 +40,8 @@ pub(crate) enum KeybindAction {
     SendToLead,
     PaneMenu,
     Sessions,
+    /// OSC 7501 Activity view: blocked, working and unseen finished panes.
+    Activity,
     NewTab,
     RenameTab,
     PreviousTab,
@@ -131,6 +133,7 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.send_to_lead, KeybindAction::SendToLead),
         (&keybinds.pane_menu, KeybindAction::PaneMenu),
         (&keybinds.sessions, KeybindAction::Sessions),
+        (&keybinds.activity, KeybindAction::Activity),
         (&keybinds.new_tab, KeybindAction::NewTab),
         (&keybinds.rename_tab, KeybindAction::RenameTab),
         (&keybinds.previous_tab, KeybindAction::PreviousTab),

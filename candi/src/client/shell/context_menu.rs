@@ -8,6 +8,7 @@ impl ClientContextMenuOverlay {
         matches!(
             self.target,
             ClientContextMenuTarget::Sessions { .. }
+                | ClientContextMenuTarget::Activity { .. }
                 | ClientContextMenuTarget::SessionActions { .. }
                 | ClientContextMenuTarget::RestartAgents { .. }
                 | ClientContextMenuTarget::MoveToSession { .. }
@@ -218,6 +219,9 @@ impl ClientContextMenuOverlay {
                 items
             }
             ClientContextMenuTarget::Sessions { view } => super::sessions::session_menu_items(view),
+            ClientContextMenuTarget::Activity { view } => {
+                super::activity::activity_menu_items(view)
+            }
             ClientContextMenuTarget::SessionActions { entry } => {
                 super::sessions::session_action_items(entry)
             }
@@ -552,6 +556,9 @@ impl ClientShellState {
             target @ (ClientContextMenuTarget::Sessions { .. }
             | ClientContextMenuTarget::SessionActions { .. }) => {
                 self.activate_sessions_action(target, origin, action, outcome);
+            }
+            ClientContextMenuTarget::Activity { view } => {
+                self.activate_activity_action(view, action, outcome);
             }
             ClientContextMenuTarget::Workspace {
                 workspace_id,

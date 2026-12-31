@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod actions;
+mod activity;
 mod agent_sidebar;
 mod aggregate_navigation;
 mod auto_compact;

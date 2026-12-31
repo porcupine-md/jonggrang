@@ -170,6 +170,9 @@ pub(crate) fn render_context_menu(
     if let ClientContextMenuTarget::Sessions { view } = &menu.target {
         return render_sessions_menu(buffer, menu, view, palette);
     }
+    if let ClientContextMenuTarget::Activity { view } = &menu.target {
+        return render_activity_menu(buffer, menu, view, palette);
+    }
     let items = menu.items();
     let screen = buffer.area;
     let max_item_width = items
@@ -217,6 +220,97 @@ pub(crate) fn render_context_menu(
         buffer.set_style(row, style);
         put_text(buffer, row.x, row.y, row.width, &item.label, style);
         rows.push((row, index));
+    }
+    Some(OverlayRender {
+        area: rect,
+        menu_rows: rows,
+        ..OverlayRender::default()
+    })
+}
+
+/// The Activity view: a centered panel titled " Activity ", its rows
+/// (scrolled to keep the highlight visible) and the key hint below them.
+fn render_activity_menu(
+    buffer: &mut Buffer,
+    menu: &ClientContextMenuOverlay,
+    view: &super::super::activity::ActivityView,
+    palette: &Palette,
+) -> Option<OverlayRender> {
+    use super::super::activity::HINT;
+    let items = menu.items();
+    let screen = buffer.area;
+    let hint = if view.loading && view.loaded {
+        " ↵ focus pane · refreshing… · esc close"
+    } else {
+        HINT
+    };
+    let content = items
+        .iter()
+        .map(|item| display_width(&item.label))
+        .chain([display_width(hint), 12])
+        .max()
+        .unwrap_or(0);
+    let cap = (u32::from(screen.width) * 9 / 10) as u16;
+    let width = content.saturating_add(3).min(cap.max(24)).min(screen.width);
+    // Two borders and the hint line around the rows.
+    let height = (items.len() as u16)
+        .max(1)
+        .saturating_add(3)
+        .min(screen.height);
+    let rect = centered(screen, width, height);
+    let inner = panel(buffer, rect, palette.accent, palette.panel_bg)?;
+    let title_style = Style::default()
+        .fg(palette.accent)
+        .bg(palette.panel_bg)
+        .add_modifier(Modifier::BOLD);
+    put_text(
+        buffer,
+        rect.x.saturating_add(2),
+        rect.y,
+        rect.width.saturating_sub(4),
+        " Activity ",
+        title_style,
+    );
+    let dim = Style::default().fg(palette.overlay1).bg(palette.panel_bg);
+    let text = Style::default().fg(palette.text).bg(palette.panel_bg);
+    let visible = usize::from(inner.height.saturating_sub(1).max(1));
+    let first = menu
+        .highlighted
+        .saturating_sub(visible - 1)
+        .min(items.len().saturating_sub(visible));
+    let mut rows = Vec::new();
+    for (slot, (index, item)) in items
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .enumerate()
+    {
+        let row_y = inner.y.saturating_add(slot as u16);
+        if row_y >= inner.bottom() {
+            break;
+        }
+        let row = Rect::new(inner.x, row_y, inner.width, 1);
+        let is_row = matches!(item.action, ClientContextMenuAction::ActivityRow(_));
+        let style = if is_row && index == menu.highlighted {
+            Style::default()
+                .fg(palette.accent_foreground())
+                .bg(palette.accent)
+                .add_modifier(Modifier::BOLD)
+        } else if is_row {
+            text
+        } else {
+            dim
+        };
+        buffer.set_style(row, style);
+        put_text(buffer, row.x, row.y, row.width, &item.label, style);
+        if is_row {
+            rows.push((row, index));
+        }
+    }
+    let hint_y = inner.bottom().saturating_sub(1);
+    if inner.height > 1 {
+        put_text(buffer, inner.x, hint_y, inner.width, hint, dim);
     }
     Some(OverlayRender {
         area: rect,

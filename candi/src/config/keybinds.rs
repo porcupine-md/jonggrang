@@ -383,6 +383,7 @@ pub struct Keybinds {
     pub send_to_lead: ActionKeybinds,
     pub pane_menu: ActionKeybinds,
     pub sessions: ActionKeybinds,
+    pub activity: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
     pub new_tab: ActionKeybinds,
     pub rename_tab: ActionKeybinds,
@@ -574,6 +575,7 @@ impl Config {
             send_to_lead: empty_action!(),
             pane_menu: empty_action!(),
             sessions: empty_action!(),
+            activity: empty_action!(),
             focus_agent: Vec::new(),
             new_tab: empty_action!(),
             rename_tab: empty_action!(),
@@ -715,6 +717,7 @@ impl Config {
             apply_action!(keybinds.send_to_lead, send_to_lead, source);
             apply_action!(keybinds.pane_menu, pane_menu, source);
             apply_action!(keybinds.sessions, sessions, source);
+            apply_action!(keybinds.activity, activity, source);
             apply_indexed!(
                 keybinds.focus_agent,
                 focus_agent,
@@ -2483,6 +2486,7 @@ switch_tab = "prefix+?"
             ("hide_agent", &kb.hide_agent),
             ("show_hidden_agent", &kb.show_hidden_agent),
             ("sessions", &kb.sessions),
+            ("activity", &kb.activity),
             ("new_tab", &kb.new_tab),
             ("help", &kb.help),
         ] {
