@@ -859,12 +859,15 @@ fn event_line(e: &Event, w: usize) -> String {
     format!("{head}  {}", muted(&trunc(&detail, room)))
 }
 
+/// One line of an event's `data` for people. `data.delta` (the ledger's
+/// state snapshot for watchers, see `jg_core::delta`) is machine data and
+/// left out.
 pub fn event_detail(d: &Value) -> String {
     let Value::Object(m) = d else {
         return String::new();
     };
     m.iter()
-        .filter(|(_, v)| !v.is_null())
+        .filter(|(k, v)| !v.is_null() && k.as_str() != jg_core::delta::KEY)
         .map(|(k, v)| {
             let s = match v {
                 Value::String(s) => s.lines().next().unwrap_or("").to_string(),
@@ -911,6 +914,17 @@ pub fn events(p: &Project, since: i64, follow: bool) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_detail_hides_the_delta() {
+        let d = serde_json::json!({
+            "gate": "passed",
+            "delta": {"task": {"id": "t1", "paths": ["a/**"]}, "leases": []},
+        });
+        let s = event_detail(&d);
+        assert_eq!(s, "gate=passed");
+        assert!(!s.contains("delta="));
+    }
 
     fn task(id: &str, status: TaskStatus) -> Task {
         Task {

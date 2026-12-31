@@ -126,7 +126,9 @@ need not re-read the board. `delta.task` is the event's task (`id, title,
 status, assignee, role, paths, deps, updated_at`, or `null` once it is
 gone), `delta.leases` that task's leases (`glob, holder, acquired_at`) and
 `delta.agent` the event's agent (`id, name, role, kind, status, pane_id,
-context_used, last_seen`) when it is registered. The gate log of a failed
+context_used, last_seen`) when it is registered. `jonggrang events`
+(NDJSON) and the operator's event tools include it; the board's event log
+and other human text leave it out. The gate log of a failed
 gate is `.jonggrang/gates/<task>-<n>.log` (the newest has the highest `n`).
 
 ### Identity
