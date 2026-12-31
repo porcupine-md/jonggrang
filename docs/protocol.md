@@ -150,7 +150,13 @@ text, not as a JSON-RPC error. The tools, their input schemas (in
 `tools/list`) and which tools each mode lists are documented in
 the [API reference](api.md), [Operator MCP: Tools](operator-mcp.md#tools) and
 [Modes](operator-mcp.md#modes). To watch for changes, call `events_wait`
-with a cursor.
+with a cursor, or opt in to server push: send
+`capabilities.experimental["jonggrang/events"] = {}` in `initialize`,
+then `events/subscribe`; events arrive as `notifications/jonggrang/events`
+`{subscription, cursor, events, reset?}` between replies
+([Operator MCP: Push](operator-mcp.md#push-eventssubscribe)). Cursors live
+in the operator server of that stream (the last 32); a new stream, or a
+cursor too old, starts over with `reset: true`.
 
 From a shell, `jonggrang tunnel connect <machine> --operator` pipes stdin
 and stdout to this stream, so any stdio MCP client can use a remote host.
