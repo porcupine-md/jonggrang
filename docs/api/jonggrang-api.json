@@ -168,19 +168,19 @@
       {
         "fields": "title, body?, client, at_ms",
         "kind": "host.notify",
-        "notes": "A notify tool call by any operator connection of the session.",
+        "notes": "A notify tool call by an operator connection of the session whose project scope overlaps yours (a whole-session operator sees every one).",
         "source": "host"
       },
       {
-        "fields": "id, tool, why, args, client, secs, at_ms",
+        "fields": "id, tool, why, pane?, client, secs, at_ms",
         "kind": "host.confirm_pending",
-        "notes": "A control-mode action waits for the user's confirm in candi (from any operator connection of the session); secs is its timeout.",
+        "notes": "A control-mode action waits for the user's confirm in candi; secs is its timeout, pane the target pane id when the tool has one. Shown only when its project (the call's target, else the asking operator's allowlist) is in your scope; a whole-session operator sees every one. The call's arguments are never included.",
         "source": "host"
       },
       {
         "fields": "id, tool, outcome, at_ms",
         "kind": "host.confirm_resolved",
-        "notes": "The confirm with that id ended: outcome confirmed, confirmed_kind, denied or timed_out.",
+        "notes": "The confirm with that id ended: outcome confirmed, confirmed_kind, denied or timed_out. Same scope rule as host.confirm_pending.",
         "source": "host"
       },
       {

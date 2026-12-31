@@ -15,7 +15,10 @@
 //! to one event per pane per [`OUTPUT_EVERY`]. Host events (`host.*`: the
 //! `notify` tool, operator confirms pending and resolved) come from a
 //! session-wide JSONL log every operator process of the session appends
-//! to ([`host_emit`]), read on from the cursor's offset.
+//! to ([`host_emit`]), read on from the cursor's offset. Each host line
+//! carries the emitter's `scope.projects`; an operator with a project
+//! allowlist sees only lines whose scope overlaps it ([`host_visible`]),
+//! and `scope` is stripped before the event is returned.
 use crate::operator::Operator;
 use crate::operator_candi::Space;
 use crate::operator_tools::resolve;
@@ -328,6 +331,53 @@ pub fn host_emit(path: &std::path::Path, kind: &str, data: Value) {
     {
         let _ = f.write_all(format!("{line}\n").as_bytes());
     }
+}
+
+/// The operator's project allowlist as canonical path strings; empty = the
+/// whole session.
+pub(crate) fn op_projects(op: &Operator) -> Vec<String> {
+    op.cfg
+        .projects
+        .iter()
+        .map(|p| {
+            std::fs::canonicalize(p)
+                .unwrap_or_else(|_| p.clone())
+                .display()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The scope a confirm of the current call is logged with: its target
+/// project when the call names one, else the operator's allowlist.
+pub(crate) fn confirm_scope(op: &Operator) -> Vec<String> {
+    let args = op.current.borrow().clone();
+    let named = opt_str(&args, "project")
+        .ok()
+        .flatten()
+        .is_some_and(|p| !p.trim().is_empty());
+    if named {
+        if let Ok(root) = resolve(op, &args, false) {
+            return vec![root.display().to_string()];
+        }
+    }
+    op_projects(op)
+}
+
+/// May an operator with allowlist `mine` (empty = whole session) see host
+/// event `e`? Only when the event's `scope.projects` overlaps `mine`; an
+/// unscoped event (empty or missing scope) is for whole-session operators.
+pub(crate) fn host_visible(mine: &[String], e: &Value) -> bool {
+    if mine.is_empty() {
+        return true;
+    }
+    e.pointer("/scope/projects")
+        .and_then(Value::as_array)
+        .is_some_and(|ps| {
+            ps.iter()
+                .filter_map(Value::as_str)
+                .any(|p| mine.iter().any(|m| m == p))
+        })
 }
 
 /// Host events from byte `from` to `upto` of the log (a shorter file was
@@ -710,7 +760,19 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         events.extend(board_events(&base, &now));
         if let (Some(path), Some(from), Some(upto)) = (&log, base.host_off, now.host_off) {
             if upto != from {
-                events.extend(host_events(path, from, upto));
+                let mine = op_projects(op);
+                events.extend(
+                    host_events(path, from, upto)
+                        .into_iter()
+                        .filter(|e| host_visible(&mine, e))
+                        .map(|mut e| {
+                            if let Value::Object(o) = &mut e {
+                                o.remove("scope");
+                                o.remove("args");
+                            }
+                            e
+                        }),
+                );
             }
         }
         events.retain(|e| filter.keep(e));

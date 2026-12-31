@@ -585,6 +585,11 @@ impl<'a> Operator<'a> {
             tool: tool.to_string(),
             why: why.to_string(),
             args: confirm_args(&self.current.borrow()),
+            scope: crate::operator_events::confirm_scope(self),
+            pane: crate::opt_str(&self.current.borrow(), "pane")
+                .ok()
+                .flatten()
+                .filter(|p| !p.trim().is_empty()),
         };
         let verdict = match self.confirmer {
             Some(f) if self.cfg.mode == Mode::Control => f(&ask),

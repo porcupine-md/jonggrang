@@ -35,15 +35,23 @@ pub const ATTACH_GRACE: Duration = Duration::from_millis(2500);
 const MAX_LINE: usize = 4096;
 
 /// One action waiting for the user, as shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ask {
     /// The operator MCP client (its `initialize` clientInfo name).
     pub client: String,
     pub tool: String,
     /// Why it needs a confirm.
     pub why: String,
-    /// Short redacted argument summary.
+    /// Short redacted argument summary. Shown to the attached candi
+    /// clients only, never written to the host event log.
     pub args: String,
+    /// Canonical project roots the ask is about (its target project, else
+    /// the asking operator's allowlist); empty = the whole session. The host
+    /// log records it so `events_wait` shows the ask only to operators whose
+    /// scope overlaps.
+    pub scope: Vec<String>,
+    /// The target pane id, when the tool has one (a safe summary: no text).
+    pub pane: Option<String>,
 }
 
 /// The outcome of one confirm.
@@ -290,8 +298,7 @@ impl Broker {
         crate::operator_events::host_emit(
             &self.log,
             "confirm_pending",
-            json!({"id": host_id, "client": ask.client, "tool": ask.tool, "why": ask.why,
-                   "args": ask.args, "secs": self.timeout.as_secs()}),
+            pending_data(&host_id, ask, self.timeout.as_secs()),
         );
         let verdict = loop {
             if let Some(a) = st.pending.get(&id).and_then(|p| p.answer.clone()) {
@@ -317,10 +324,24 @@ impl Broker {
         crate::operator_events::host_emit(
             &self.log,
             "confirm_resolved",
-            json!({"id": host_id, "tool": ask.tool, "outcome": verdict.as_str()}),
+            json!({"id": host_id, "tool": ask.tool, "outcome": verdict.as_str(),
+                   "scope": {"projects": ask.scope}}),
         );
         verdict
     }
+}
+
+/// The host log data of a pending confirm: no `args`, which can carry the
+/// text typed into a shell; the target pane id at most, and the scope that
+/// decides which operators see it.
+pub(crate) fn pending_data(host_id: &str, ask: &Ask, secs: u64) -> Value {
+    let mut data = json!({"id": host_id, "client": ask.client, "tool": ask.tool,
+                          "why": ask.why, "secs": secs,
+                          "scope": {"projects": ask.scope}});
+    if let Some(p) = &ask.pane {
+        data["pane"] = json!(p);
+    }
+    data
 }
 
 impl Drop for Broker {
@@ -426,7 +447,9 @@ mod tests {
             client: "hermes".into(),
             tool: "team_down".into(),
             why: "stops a team".into(),
-            args: r#"{"project":"app"}"#.into(),
+            args: r#"{"project":"app","text":"export TOKEN=s3cret"}"#.into(),
+            scope: vec!["/p/app".into()],
+            pane: Some("w1-1".into()),
         }
     }
 
@@ -512,6 +535,12 @@ mod tests {
         assert_eq!(lines[0]["kind"], "host.confirm_pending");
         assert_eq!(lines[0]["tool"], "team_down");
         assert_eq!(lines[0]["client"], "hermes");
+        // Never the arguments (pane_send text); the pane id and scope only.
+        assert!(lines[0].get("args").is_none(), "{log}");
+        assert!(!log.contains("s3cret"), "{log}");
+        assert_eq!(lines[0]["pane"], "w1-1");
+        assert_eq!(lines[0]["scope"]["projects"], json!(["/p/app"]));
+        assert_eq!(lines[1]["scope"]["projects"], json!(["/p/app"]));
         assert_eq!(lines[1]["kind"], "host.confirm_resolved");
         assert_eq!(lines[1]["id"], lines[0]["id"]);
         assert_eq!(lines[1]["outcome"], "confirmed");

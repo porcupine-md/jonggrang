@@ -57,6 +57,7 @@ pub fn decide(r: &RequestView, session: &str) -> (bool, String) {
                         r.mode
                     ),
                     args: r.device.clone(),
+                    ..Default::default()
                 })),
                 Err(_) => None,
             };

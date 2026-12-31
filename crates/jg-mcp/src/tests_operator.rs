@@ -463,6 +463,8 @@ fn control_asks_the_user_and_logs_the_outcome() {
     assert_eq!(first.tool, "team_down");
     assert_eq!(first.why, "stops a project's team");
     assert_eq!(first.args, "project: alpha");
+    assert_eq!(first.scope, vec![p.display().to_string()]);
+    assert_eq!(first.pane, None);
     // A safe action is never asked.
     op.call("task_list", &a).unwrap();
     assert_eq!(asked.borrow().len(), 5);
@@ -917,5 +919,91 @@ fn host_events_notify_and_confirms_reach_events_wait() {
         std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    crate::operator_events::set_host_log(None);
+}
+
+/// Two operators of one session with different project allowlists share one
+/// host log: each sees only its own notify and confirms, a whole-session
+/// operator sees both, and no call arguments (pane_send text) leak.
+#[test]
+fn host_events_are_scoped_to_the_operator_projects() {
+    let d = tempfile::tempdir().unwrap();
+    let a = project(d.path(), "alpha");
+    let b = project(d.path(), "beta");
+    let log = d
+        .path()
+        .join("operator-confirm")
+        .join(crate::operator_events::HOST_LOG);
+    crate::operator_events::set_host_log(Some(log.clone()));
+    let live = Live::new();
+    let cli = FakeCli {
+        projects: vec![a.clone(), b.clone()],
+        calls: RefCell::new(vec![]),
+    };
+    let (c, r) = (
+        |m: &str, p: Value| live.call(m, p),
+        |x: &[String]| cli.run(x),
+    );
+    // A confirmer that logs like the broker does, then denies.
+    let n = std::cell::Cell::new(0);
+    let confirm = |ask: &Ask| {
+        n.set(n.get() + 1);
+        let id = format!("t-{}", n.get());
+        crate::operator_events::host_emit(
+            &log,
+            "confirm_pending",
+            crate::operator_confirm::pending_data(&id, ask, 120),
+        );
+        Verdict::Denied
+    };
+    let op_a = Operator::new(cfg(Mode::Control, vec![a.clone()], None), &r)
+        .with_candi(&c)
+        .with_confirmer(&confirm);
+    let op_b = Operator::new(cfg(Mode::Control, vec![b.clone()], None), &r)
+        .with_candi(&c)
+        .with_confirmer(&confirm);
+    let op_all = Operator::new(cfg(Mode::Full, vec![], None), &r).with_candi(&c);
+    let (ca, _) = wait_events(&op_a, "", json!({"kinds": ["host"]}));
+    let (cb, _) = wait_events(&op_b, "", json!({"kinds": ["host"]}));
+    let (call, _) = wait_events(&op_all, "", json!({"kinds": ["host"]}));
+
+    op_a.call(
+        "notify",
+        &args(json!({"title": "alpha built", "body": "ok"})),
+    )
+    .unwrap();
+    op_b.call("notify", &args(json!({"title": "beta built"})))
+        .unwrap();
+    assert!(op_a
+        .call("team_down", &args(json!({"project": "alpha"})))
+        .is_err());
+    assert!(op_b
+        .call("team_down", &args(json!({"project": "beta"})))
+        .is_err());
+    let raw = std::fs::read_to_string(&log).unwrap();
+    assert!(!raw.contains("\"args\""), "{raw}");
+
+    let (_, ea) = wait_events(&op_a, &ca, json!({"kinds": ["host"]}));
+    assert_eq!(
+        kinds(&ea),
+        ["host.notify", "host.confirm_pending"],
+        "{ea:?}"
+    );
+    assert_eq!(ea[0]["title"], "alpha built");
+    assert_eq!(ea[1]["id"], "t-1");
+    let (_, eb) = wait_events(&op_b, &cb, json!({"kinds": ["host"]}));
+    assert_eq!(
+        kinds(&eb),
+        ["host.notify", "host.confirm_pending"],
+        "{eb:?}"
+    );
+    assert_eq!(eb[0]["title"], "beta built");
+    assert_eq!(eb[1]["id"], "t-2");
+    let (_, eall) = wait_events(&op_all, &call, json!({"kinds": ["host"]}));
+    assert_eq!(eall.len(), 4, "{eall:?}");
+    for e in ea.iter().chain(&eb).chain(&eall) {
+        assert!(e.get("args").is_none() && e.get("text").is_none(), "{e}");
+        assert!(e.get("scope").is_none(), "scope is stripped: {e}");
+    }
     crate::operator_events::set_host_log(None);
 }

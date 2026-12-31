@@ -658,12 +658,18 @@ starts now.
   the shell `started` or `exited`; `exit_code` is null, candi does not see a
   job's exit status) and `pane.output` (new output, no content, at most 4 per
   second per pane; screens are read only when `kinds` lets it through).
-- Host events of the session, from every operator connection: `host.notify`
-  (a `notify` call), `host.confirm_pending` (with an `id`: an action waits
-  for the user's confirm in candi) and `host.confirm_resolved` (same `id`,
+- Host events of the session: `host.notify` (a `notify` call),
+  `host.confirm_pending` (with an `id`: an action waits for the user's
+  confirm in candi; `tool`, `why`, `client`, `secs` and the target `pane`
+  id, never the call's arguments) and `host.confirm_resolved` (same `id`,
   with the `outcome`). They come from a log next to the confirm brokers
   (`<session data dir>/operator-confirm/events.jsonl`, 0600, rotated at
-  1 MiB).
+  1 MiB) that every operator connection of the session writes to. Each
+  line records its scope: a confirm's target project, else the writing
+  operator's `--project` allowlist. An operator with an allowlist sees
+  only the lines whose scope overlaps it (so two tunnel devices scoped to
+  different projects never see each other's notifies or confirms); a
+  whole-session operator sees them all.
 - Board events of the projects in scope, behind the same cursor: the
   ledger's `task.*`, `review.*`, `agent.*`, `lease.*` and `operator.*`
   events (state changes, approvals, agents joining and leaving, leases
