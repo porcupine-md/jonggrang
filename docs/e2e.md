@@ -17,6 +17,14 @@ cargo build -p jg-cli
 cargo test -p jg-cli --test e2e_smoke                 # worker-flow, headless, as a cargo test
 ```
 
+The whole suite runs one scenario after another and takes about 15 minutes
+on a developer machine (`project-picker`, `local-mcp` and the tunnel and
+SDK scenarios take the longest). Don't start two whole runs at the same
+time on one machine: they compete for CPU and timeouts. While you work on
+a feature, run its scenarios by name or prefix (`e2e run program-status
+open-url`) and leave the whole suite for the end. A task gate that has to
+fit a fixed timeout should name its scenarios, not run the whole suite.
+
 `--slow N` (1 to 100) multiplies every step and scenario timeout by N, on
 top of `--real`'s x10. Steps poll until they hold, so a passing run takes
 no longer. The cargo test uses `--slow 4` and its own `TMPDIR`. It only

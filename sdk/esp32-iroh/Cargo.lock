@@ -2218,6 +2218,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jg-hook"
+version = "0.46.0"
+dependencies = [
+ "globset",
+ "jg-proto",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "jg-proto"
+version = "0.46.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "jg-tunnel"
 version = "0.46.0"
 dependencies = [
@@ -2225,6 +2245,7 @@ dependencies = [
  "data-encoding",
  "iroh",
  "iroh-mdns-address-lookup",
+ "jg-hook",
  "jonggrang-sdk-core",
  "libc",
  "serde",
@@ -2317,6 +2338,7 @@ dependencies = [
  "futures-core",
  "iroh",
  "iroh-base",
+ "iroh-mdns-address-lookup",
  "jonggrang-sdk-core",
  "rustls",
  "rustls-rustcrypto",

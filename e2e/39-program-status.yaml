@@ -18,7 +18,7 @@
 # - working with progress -> blocked kind=permission -> done in P2: the
 #   records (app, progress, kind, message, title), the pane's agent state,
 #   the tab bar marks (! and ✓), the status bar counts, the "needs
-#   attention" toast;
+#   attention" toast with the record's app;
 # - done persists unseen after the program exits;
 # - Activity (ctrl+b t) lists the blocked pane in tab 1 first, then the
 #   unseen done pane in tab `two`; ↓ ↵ focuses that pane, which marks it
@@ -34,11 +34,8 @@
 #   OSC 7501: the pane's state follows the hook while the record stays.
 #
 # Not covered yet, product gaps found by this scenario (see the steps):
-# - the toasts do not carry the record (docs: "e2eapp needs attention:
-#   allow rm?"); candi shows "agent needs attention", and done raises no
-#   "finished" toast at all;
-# - the tab's ✓ mark and the sidebar entry vanish when the program exits,
-#   although the done record is still unseen;
+# - the toasts' full text and the done toast: e2e/45-program-status-toasts;
+# - the ✓ after the program exits: e2e/46-program-status-done-badge;
 # - the `pane.program_status_changed` event: candi emits it to its event
 #   hub, but neither `events.subscribe` nor `events.wait` accepts it (it is
 #   missing from their Subscription / EventMatch enums), so no socket client
@@ -128,7 +125,7 @@ steps:
     expect: 'agent_status=blocked'
   - name: the needs-attention toast; tab two marked blocked (!); the bar counts it
     wait: $SHOT
-    expect: '(?s)1 +! two.*│● agent needs attention +│.*1 agent · 0 working · 0 idle · 1 blocked'
+    expect: '(?s)1 +! two.*│● e2eapp needs attention.*1 agent · 0 working · 0 idle · 1 blocked'
     timeout: 15
   - name: done
     run: touch "$G/b3"
