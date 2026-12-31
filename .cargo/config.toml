@@ -12,3 +12,15 @@
 # rustflags) when the linker rejects the flag, so an older ld still builds.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
+
+# Debug builds (dev and test profiles) keep line tables only: backtraces
+# and panics still show file:line, but variables cannot be inspected in a
+# debugger. Debug info was 82% of the jonggrang unit-test binary (556 of
+# 676 MB); measured 2026-12-31 with `cargo test -p jg-cli --no-run`:
+#   debug = true (default):   756 MB unit-test binary
+#   debug = "line-tables-only": 318 MB
+# Each gate and agent build keeps such binaries per test target and flag
+# set, so this roughly halves target/ growth. For a full-debug build:
+#   cargo build --config 'profile.dev.debug=true'
+[profile.dev]
+debug = "line-tables-only"

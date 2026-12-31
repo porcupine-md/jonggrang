@@ -270,6 +270,8 @@ pub struct Engine {
     pub watchdog: crate::watchdog::State,
     /// State kept across rounds by `watchdog::fresh::tick`.
     pub fresh: crate::watchdog::fresh::State,
+    /// State of the automatic target-dir prune (`clean::auto_tick`).
+    pub disk: crate::clean::AutoState,
     /// The sidebar team summary this process last published while the
     /// board is hidden (`placement::board::publish_summary`).
     board_summary: Option<String>,
@@ -352,6 +354,7 @@ impl Engine {
         // Without candi too: it reads the ledger, and live status falls
         // back to each agent's last heartbeat.
         crate::watchdog::tick(p, &agents, &live, self)?;
+        self.disk_prune(p);
         if let Err(e) = crate::notify::tick(p, h.as_ref(), &agents, &live, &mut self.notify) {
             self.note_failure("notify", format!("notify: {e}"));
         }
@@ -359,6 +362,28 @@ impl Engine {
             live,
             candi: h.is_some(),
         })
+    }
+
+    /// Prune the cargo target dir when the disk is filling (watchdog
+    /// `disk_prune_percent`, docs/guards.md "Disk"): log and record what
+    /// a finished prune freed.
+    fn disk_prune(&mut self, p: &Project) {
+        let cfg = crate::team::Team::load_or_default(&p.root)
+            .map(|t| t.watchdog)
+            .unwrap_or_default();
+        let target = crate::clean::target_dir(&p.root, None);
+        let step = crate::clean::auto_tick(
+            &p.root,
+            &target,
+            cfg.disk_prune_percent,
+            &cfg.disk_prune_older_than,
+            &mut self.disk,
+            crate::clean::disk_used_percent,
+        );
+        if let crate::clean::AutoStep::Done(o) = step {
+            self.note(o.line());
+            let _ = p.ledger.emit("disk.pruned", None, None, json!(o));
+        }
     }
 
     fn reclaim(

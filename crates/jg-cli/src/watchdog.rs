@@ -59,6 +59,14 @@ fn yes() -> bool {
     true
 }
 
+fn default_disk_prune_percent() -> u8 {
+    85
+}
+
+fn default_disk_prune_older_than() -> String {
+    "2h".into()
+}
+
 /// The `watchdog:` block of `jonggrang.yaml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +84,14 @@ pub struct Config {
     /// once per task, for a checkpoint note (`task_note`). 0 = off.
     #[serde(default = "default_context_checkpoint")]
     pub context_checkpoint: u8,
+    /// Disk use (percent) at which the board prunes the cargo target dir
+    /// by itself, as `jonggrang clean --older-than <disk_prune_older_than>`
+    /// (`crate::clean::auto_tick`). 0 = off. Independent of `enabled`.
+    #[serde(default = "default_disk_prune_percent")]
+    pub disk_prune_percent: u8,
+    /// Age of the units the automatic prune removes (e.g. 2h, 1d).
+    #[serde(default = "default_disk_prune_older_than")]
+    pub disk_prune_older_than: String,
 }
 
 impl Default for Config {
@@ -85,6 +101,8 @@ impl Default for Config {
             stuck_minutes: default_stuck_minutes(),
             context_handoff: default_context_handoff(),
             context_checkpoint: default_context_checkpoint(),
+            disk_prune_percent: default_disk_prune_percent(),
+            disk_prune_older_than: default_disk_prune_older_than(),
         }
     }
 }
@@ -113,6 +131,18 @@ impl Config {
             return Err(err(
                 "context_checkpoint",
                 "must be a percent from 1 to 100, or 0 for off",
+            ));
+        }
+        if self.disk_prune_percent > 100 {
+            return Err(err(
+                "disk_prune_percent",
+                "must be a percent from 1 to 100, or 0 for off",
+            ));
+        }
+        if crate::clean::parse_age(&self.disk_prune_older_than).is_err() {
+            return Err(err(
+                "disk_prune_older_than",
+                "must be an age such as 2h, 1d or 1w",
             ));
         }
         Ok(())

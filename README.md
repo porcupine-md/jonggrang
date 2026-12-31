@@ -102,7 +102,8 @@ jonggrang task list
 
 Something looks wrong? Run `jonggrang doctor`. Disk filling up with build
 output? `jonggrang clean --dry-run`, then `jonggrang clean`
-([commands](docs/commands.md#clean)).
+([commands](docs/commands.md#clean)); the board also prunes build units
+unused for 2h by itself once the disk is 85% full ([guards](docs/guards.md#disk)).
 
 ## Harnesses
 

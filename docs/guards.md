@@ -225,7 +225,8 @@ several workers. The slot drops its own top-level `.cargo/config*` when the
 shared tree has the same file, so cargo reads it once, as in the shared
 tree, and a gate reuses the shared tree's units. `jonggrang clean` removes
 leftover copy dirs of older versions and prunes units no build used for days
-([commands](commands.md#clean)).
+([commands](commands.md#clean)); the board also prunes by itself when the
+disk fills ([below](#disk)).
 
 Configure it in the `gate:` block of `jonggrang.yaml`:
 
@@ -259,6 +260,45 @@ Caveats:
   reason. Context use is shown on the board but never blocks
 anything: each agent's harness compacts on its own. Humans retry with
 `jonggrang task retry tN`.
+
+### Disk
+
+Builds still add up: cargo keeps one unit per package, target (each
+integration test is its own binary), profile (`cargo test` and
+`cargo clippy --all-targets` are separate), feature set (`-p a` and
+`--workspace` can enable different features of a shared dependency) and
+version (a release bump rebuilds every workspace crate). Measured on this
+repository on 2026-12-31, 74 GB under `target/debug/build`: 40% were units
+with the doubled `rustflags` that gates from processes still running a
+version older than the fixed slots built; 68% were test binaries, about
+37 test targets × 11 variants for `jg-cli`, and 82% of such a binary was
+debug info. The repository's `.cargo/config.toml` therefore builds with
+`debug = "line-tables-only"` (file:line in backtraces, no variables in a
+debugger; the jonggrang unit-test binary went from 756 MB to 318 MB).
+
+As a safety net the board prunes the target dir by itself, the
+equivalent of `jonggrang clean --older-than 2h`, when:
+
+- the disk holding the target dir (`$CARGO_TARGET_DIR` of the board, else
+  `<root>/target`) is at `disk_prune_percent` % or more (default 85), and
+- no `cargo`, `rustc`, `rustdoc` or clippy process works in the project.
+
+It looks at the disk every 30 s and prunes at most every 10 minutes, in a
+background thread, so the round never waits on the delete. It looks for a
+build again every 25 units and stops when one has started. It removes
+stale gate dirs too. It never deletes the target dir wholesale. The board
+log shows what it freed (`disk 91% used: pruned 812 build unit(s) unused
+for 2h and 0 gate dir(s) in …/target, freed 31.4 GB`), and the event log
+records `disk.pruned` with the same numbers (`jonggrang events`).
+
+Configure it in the `watchdog:` block of `jonggrang.yaml` (it runs even
+with `enabled: false`):
+
+```yaml
+watchdog:
+  disk_prune_percent: 85       # 0 turns the automatic prune off
+  disk_prune_older_than: 2h    # age of the units it removes (s, m, h, d, w)
+```
 
 ## task_wait
 

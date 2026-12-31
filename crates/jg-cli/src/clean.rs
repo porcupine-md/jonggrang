@@ -312,6 +312,239 @@ pub fn builds_running(root: &Path, target: &Path) -> Vec<(u32, String)> {
     out
 }
 
+fn busy_list(busy: &[(u32, String)]) -> String {
+    let v: Vec<String> = busy.iter().map(|(p, n)| format!("{n} {p}")).collect();
+    v.join(", ")
+}
+
+/// What [`remove_units`] did.
+struct Removed {
+    units: usize,
+    bytes: u64,
+    /// The builds that started meanwhile, when they stopped the removal.
+    stopped_by: Option<Vec<(u32, String)>>,
+}
+
+/// Check for a build of the project again after this many units.
+const RECHECK_EVERY: usize = 25;
+
+/// Remove `units`. Unless `force`, look for a cargo or rustc of the project
+/// every [`RECHECK_EVERY`] units and stop as soon as one runs: a build that
+/// starts mid-prune would find half a unit.
+fn remove_units(root: &Path, target: &Path, units: &[Unit], force: bool) -> Removed {
+    let mut r = Removed {
+        units: 0,
+        bytes: 0,
+        stopped_by: None,
+    };
+    for (i, u) in units.iter().enumerate() {
+        if !force && i > 0 && i % RECHECK_EVERY == 0 {
+            let busy = builds_running(root, target);
+            if !busy.is_empty() {
+                r.stopped_by = Some(busy);
+                return r;
+            }
+        }
+        for p in &u.paths {
+            let res = if p.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
+            if let Err(e) = res {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("warning: remove {}: {e}", p.display());
+                }
+            }
+        }
+        r.units += 1;
+        r.bytes += u.bytes;
+    }
+    r
+}
+
+/// Percent of the filesystem holding `p` in use, as `df` shows it (used
+/// over used + available to unprivileged users, rounded up).
+pub fn disk_used_percent(p: &Path) -> Option<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid C string and `s` a writable statvfs.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    let used = (s.f_blocks as u64).saturating_sub(s.f_bfree as u64);
+    let total = used + s.f_bavail as u64;
+    if total == 0 {
+        return None;
+    }
+    Some((used * 100).div_ceil(total).min(100) as u8)
+}
+
+/// One automatic prune by the board (docs/guards.md "Disk"): what it found
+/// and freed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AutoOutcome {
+    pub target_dir: PathBuf,
+    pub used_percent: u8,
+    pub older_than: String,
+    pub gates: usize,
+    pub units: usize,
+    pub freed_bytes: u64,
+    /// Set when it stopped early, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+impl AutoOutcome {
+    /// The board log line.
+    pub fn line(&self) -> String {
+        let hb = crate::doctor::human_bytes;
+        let mut s = format!(
+            "disk {}% used: pruned {} build unit(s) unused for {} and {} gate dir(s) in {}, freed {}",
+            self.used_percent,
+            self.units,
+            self.older_than,
+            self.gates,
+            self.target_dir.display(),
+            hb(self.freed_bytes)
+        );
+        if let Some(why) = &self.skipped {
+            s.push_str(&format!(" ({why})"));
+        }
+        s
+    }
+}
+
+/// `jonggrang clean --older-than <age>` without output: stale gate dirs,
+/// then the target dir's units unused for `age`. Leaves the target dir
+/// alone while a cargo or rustc of the project runs, and stops when one
+/// starts.
+pub fn auto_prune(root: &Path, target: &Path, age: Duration, older_than: &str) -> AutoOutcome {
+    let mut o = AutoOutcome {
+        target_dir: target.to_path_buf(),
+        used_percent: disk_used_percent(target).unwrap_or(0),
+        older_than: older_than.to_string(),
+        gates: 0,
+        units: 0,
+        freed_bytes: 0,
+        skipped: None,
+    };
+    if let Ok(stale) = jg_core::gate::isolate::stale_gate_dirs(root) {
+        for d in stale {
+            let bytes = disk_usage(&d.path);
+            if jg_core::gate::isolate::remove_stale_gate_dir(root, &d) {
+                o.gates += 1;
+                o.freed_bytes += bytes;
+            }
+        }
+    }
+    if !target.is_dir() {
+        return o;
+    }
+    let busy = builds_running(root, target);
+    if !busy.is_empty() {
+        o.skipped = Some(format!("a build is running: {}", busy_list(&busy)));
+        return o;
+    }
+    let cutoff = SystemTime::now()
+        .checked_sub(age)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let units: Vec<Unit> = profile_dirs(target)
+        .iter()
+        .flat_map(|p| stale_units(p, cutoff))
+        .collect();
+    let r = remove_units(root, target, &units, false);
+    o.units = r.units;
+    o.freed_bytes += r.bytes;
+    if let Some(b) = r.stopped_by {
+        o.skipped = Some(format!(
+            "a build started ({}); stopped after {} of {} unit(s)",
+            busy_list(&b),
+            r.units,
+            units.len()
+        ));
+    }
+    o
+}
+
+/// How often the board looks at the disk.
+pub const AUTO_CHECK_EVERY: Duration = Duration::from_secs(30);
+/// The least time between two automatic prunes.
+pub const AUTO_PRUNE_EVERY: Duration = Duration::from_secs(600);
+
+/// Board state of the automatic prune.
+#[derive(Default)]
+pub struct AutoState {
+    checked: Option<std::time::Instant>,
+    pruned: Option<std::time::Instant>,
+    job: Option<std::thread::JoinHandle<AutoOutcome>>,
+}
+
+/// What [`auto_tick`] decided this round.
+#[derive(Debug, PartialEq)]
+pub enum AutoStep {
+    /// Nothing to do (off, not due, disk below the mark, a build runs).
+    Idle,
+    /// A prune started in the background.
+    Started,
+    /// A background prune finished.
+    Done(AutoOutcome),
+}
+
+/// Board round of the automatic prune: when the disk holding `target` is
+/// at `percent` % or more (0 = off) and no cargo or rustc of the project
+/// runs, prune in a background thread (the round never waits on the
+/// delete). Looks at the disk every [`AUTO_CHECK_EVERY`], prunes at most
+/// every [`AUTO_PRUNE_EVERY`]; `used` reads the disk use (injected by
+/// tests).
+pub fn auto_tick(
+    root: &Path,
+    target: &Path,
+    percent: u8,
+    older_than: &str,
+    st: &mut AutoState,
+    used: impl Fn(&Path) -> Option<u8>,
+) -> AutoStep {
+    use std::time::Instant;
+    if st.job.as_ref().is_some_and(|j| j.is_finished()) {
+        if let Some(Ok(o)) = st.job.take().map(|j| j.join()) {
+            return AutoStep::Done(o);
+        }
+    }
+    if st.job.is_some() || percent == 0 {
+        return AutoStep::Idle;
+    }
+    let now = Instant::now();
+    let due = |t: Option<Instant>, every: Duration| t.is_none_or(|t| now - t >= every);
+    if !due(st.checked, AUTO_CHECK_EVERY) || !due(st.pruned, AUTO_PRUNE_EVERY) {
+        return AutoStep::Idle;
+    }
+    st.checked = Some(now);
+    let Ok(age) = parse_age(older_than) else {
+        return AutoStep::Idle;
+    };
+    let at = if target.is_dir() { target } else { root };
+    if used(at).is_none_or(|u| u < percent) {
+        return AutoStep::Idle;
+    }
+    // Checked here too, so a busy project is looked at again in 30 s
+    // instead of after a full prune interval.
+    if !builds_running(root, target).is_empty() {
+        return AutoStep::Idle;
+    }
+    st.pruned = Some(now);
+    let (root, target, older) = (
+        root.to_path_buf(),
+        target.to_path_buf(),
+        older_than.to_string(),
+    );
+    st.job = Some(std::thread::spawn(move || {
+        auto_prune(&root, &target, age, &older)
+    }));
+    AutoStep::Started
+}
+
 #[derive(Debug, Serialize)]
 struct GateOut {
     path: PathBuf,
@@ -385,27 +618,22 @@ pub fn run(root: &Path, a: &CleanArgs, json: bool) -> anyhow::Result<i32> {
         report.units = units.len();
         report.unit_bytes = units.iter().map(|u| u.bytes).sum();
         if !busy.is_empty() && !a.dry_run {
-            let list: Vec<String> = busy.iter().map(|(p, n)| format!("{n} {p}")).collect();
             report.skipped_target = Some(format!(
                 "a build is running ({}); retry when it is over, or pass --force",
-                list.join(", ")
+                busy_list(&busy)
             ));
         } else if !a.dry_run {
-            for u in &units {
-                for p in &u.paths {
-                    let r = if p.is_dir() {
-                        std::fs::remove_dir_all(p)
-                    } else {
-                        std::fs::remove_file(p)
-                    };
-                    if let Err(e) = r {
-                        if e.kind() != std::io::ErrorKind::NotFound {
-                            eprintln!("warning: remove {}: {e}", p.display());
-                        }
-                    }
-                }
+            let r = remove_units(root, &target, &units, a.force);
+            report.freed_bytes += r.bytes;
+            if let Some(b) = r.stopped_by {
+                report.skipped_target = Some(format!(
+                    "a build started ({}); stopped after {} of {} unit(s)",
+                    busy_list(&b),
+                    r.units,
+                    units.len()
+                ));
+                busy = b;
             }
-            report.freed_bytes += report.unit_bytes;
         }
     }
     let refused = !busy.is_empty() && !a.dry_run;
@@ -591,6 +819,133 @@ mod tests {
         );
     }
 
+    /// A process named `cargo` working in `root`, and whether
+    /// [`builds_running`] saw it.
+    fn fake_cargo(root: &Path) -> (std::process::Child, bool) {
+        let bin = root.join("bin/cargo");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\nwhile :; do sleep 0.1; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let child = std::process::Command::new(&bin)
+            .current_dir(root)
+            .spawn()
+            .unwrap();
+        for _ in 0..50 {
+            if builds_running(root, &root.join("target"))
+                .iter()
+                .any(|(pid, _)| *pid == child.id())
+            {
+                return (child, true);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (child, false)
+    }
+
+    /// A project dir with a target dir holding one unit unused for 10
+    /// days and one used an hour ago.
+    fn auto_project(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let target = root.join("target");
+        let p = target.join("debug");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join(".cargo-lock"), "").unwrap();
+        let old = new_unit(&p, "jg-cli", "aaaaaaaaaaaaaaaa", 10 * DAY);
+        let fresh = new_unit(&p, "jg-cli", "bbbbbbbbbbbbbbbb", Duration::from_secs(3600));
+        (target, old, fresh)
+    }
+
+    fn wait_done(root: &Path, target: &Path, st: &mut AutoState) -> AutoOutcome {
+        for _ in 0..500 {
+            if let AutoStep::Done(o) = auto_tick(root, target, 85, "2h", st, |_| Some(90)) {
+                return o;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the background prune did not finish");
+    }
+
+    #[test]
+    fn clean_auto_prunes_when_the_disk_is_high() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let (target, old, fresh) = auto_project(root);
+        let mut st = AutoState::default();
+        let step = auto_tick(root, &target, 85, "2h", &mut st, |_| Some(90));
+        assert_eq!(step, AutoStep::Started);
+        let o = wait_done(root, &target, &mut st);
+        assert_eq!(
+            (o.units, o.used_percent > 0, o.skipped.is_none()),
+            (1, true, true)
+        );
+        assert!(o.freed_bytes > 0);
+        assert!(
+            o.line().contains("pruned 1 build unit(s) unused for 2h"),
+            "{}",
+            o.line()
+        );
+        assert!(!old.exists(), "the 10-day-old unit stays");
+        assert!(fresh.exists(), "a unit used an hour ago was pruned");
+        // Not again before AUTO_PRUNE_EVERY.
+        let old2 = new_unit(&target.join("debug"), "x", "cccccccccccccccc", 10 * DAY);
+        let step = auto_tick(root, &target, 85, "2h", &mut st, |_| Some(99));
+        assert_eq!(step, AutoStep::Idle);
+        assert!(old2.exists());
+    }
+
+    #[test]
+    fn clean_auto_leaves_the_disk_alone_below_the_mark_or_when_off() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let (target, old, _) = auto_project(root);
+        let mut st = AutoState::default();
+        assert_eq!(
+            auto_tick(root, &target, 85, "2h", &mut st, |_| Some(84)),
+            AutoStep::Idle
+        );
+        let mut st = AutoState::default();
+        assert_eq!(
+            auto_tick(root, &target, 0, "2h", &mut st, |_| Some(100)),
+            AutoStep::Idle
+        );
+        let mut st = AutoState::default();
+        assert_eq!(
+            auto_tick(root, &target, 85, "2h", &mut st, |_| None),
+            AutoStep::Idle
+        );
+        assert!(old.exists());
+    }
+
+    #[test]
+    fn clean_auto_never_prunes_while_a_build_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let (target, old, _) = auto_project(root);
+        let (mut child, seen) = fake_cargo(root);
+        let mut st = AutoState::default();
+        let step = auto_tick(root, &target, 85, "2h", &mut st, |_| Some(95));
+        let o = auto_prune(root, &target, Duration::from_secs(7200), "2h");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(seen, "the cargo process was not found");
+        assert_eq!(step, AutoStep::Idle);
+        assert!(o
+            .skipped
+            .as_deref()
+            .unwrap_or("")
+            .contains("a build is running"));
+        assert_eq!(o.units, 0);
+        assert!(old.exists(), "pruned during a build");
+    }
+
+    #[test]
+    fn clean_disk_used_percent_reads_the_filesystem() {
+        let d = tempfile::tempdir().unwrap();
+        let u = disk_used_percent(d.path()).expect("statvfs");
+        assert!(u <= 100);
+        assert_eq!(disk_used_percent(&d.path().join("missing")), None);
+    }
+
     #[test]
     fn clean_refuses_while_a_build_runs() {
         let d = tempfile::tempdir().unwrap();
@@ -601,26 +956,7 @@ mod tests {
         let old = new_unit(&p, "x", "aaaaaaaaaaaaaaaa", 10 * DAY);
         // A process named `cargo` working in the project: a script's comm is
         // its file name (a copied binary may be a multicall one).
-        let bin = root.join("bin/cargo");
-        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(&bin, "#!/bin/sh\nwhile :; do sleep 0.1; done\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = std::process::Command::new(&bin)
-            .current_dir(root)
-            .spawn()
-            .unwrap();
-        let mut seen = false;
-        for _ in 0..50 {
-            if builds_running(root, &root.join("target"))
-                .iter()
-                .any(|(pid, _)| *pid == child.id())
-            {
-                seen = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let (mut child, seen) = fake_cargo(root);
         let args = CleanArgs {
             older_than: "3d".into(),
             dry_run: false,

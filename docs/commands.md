@@ -229,7 +229,12 @@ jonggrang clean --gates-only         # leave the target dir alone
 jonggrang --json clean --dry-run     # {gates, units, unit_bytes, freed_bytes, …}
 ```
 
-A pruned unit that is needed again is simply rebuilt.
+Without `--force` it also stops partway when a build starts while it prunes (it looks again
+every 25 units) and exits 1.
+
+A pruned unit that is needed again is simply rebuilt. The board runs the
+equivalent of `jonggrang clean --older-than 2h` by itself when the disk is
+85% full and no build runs ([guards](guards.md#disk)).
 
 ## Session report
 

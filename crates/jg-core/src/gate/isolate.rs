@@ -10,9 +10,11 @@
 //! The worktree is one of a few fixed slots under the repository's git dir
 //! (`.git/jg-gate/slot-N`, one per concurrent gate, each held through a
 //! lock on `slot-N.lock`), so no tool that scans the shared tree sees it
-//! and its path stays the same from gate to gate: cargo hashes workspace
-//! packages by source path, and a fresh path per gate once grew `target/`
-//! by ~100 GB a day. The slot is reset to HEAD when taken and when the
+//! and its path stays the same from gate to gate. (Cargo does not hash
+//! workspace packages by absolute path: a copy at another path reuses the
+//! same units. What once grew `target/` by ~100 GB a day was the copy's
+//! own `.cargo/config.toml` read twice, see
+//! [`IsolatedTree::dedupe_cargo_config`].) The slot is reset to HEAD when taken and when the
 //! [`IsolatedTree`] is dropped: after the run, on a timeout and on a panic.
 //! Only slot worktrees are reset or removed; other worktrees are never
 //! touched (no `git worktree prune`).

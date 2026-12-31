@@ -51,6 +51,8 @@ watchdog:              # optional: on by default with these values
   stuck_minutes: 15    # minutes of work with no progress before an agent is stuck
   context_handoff: 90  # context use (percent) at which an agent is stuck
   context_checkpoint: 60 # context use (percent) at which it is asked for a checkpoint note; 0 = off
+  disk_prune_percent: 85 # disk use (percent) at which the board prunes the target dir; 0 = off
+  disk_prune_older_than: 2h # age of the build units that prune removes
 context_budget: 200000 # tokens of prompt that count as 100 % context use (default)
 ```
 
@@ -626,6 +628,10 @@ any time. The latest note is shown as `checkpoint` by `task_next`,
 `task.checkpoint_asked` and `task.note`.
 
 Turn it off with `watchdog: {enabled: false}`.
+
+The same block sets the automatic prune of the cargo target dir when the
+disk fills (`disk_prune_percent`, `disk_prune_older_than`; it runs even
+with `enabled: false`): see [guards](guards.md#disk).
 
 ## Automations
 
