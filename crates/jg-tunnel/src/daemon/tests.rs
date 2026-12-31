@@ -856,3 +856,5 @@ async fn no_mdns_leaves_discovery_off() {
     assert_eq!(t.mdns(), &crate::Mdns::Off);
     t.close().await;
 }
+
+mod fwdcp;

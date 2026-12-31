@@ -83,6 +83,12 @@ pub struct DaemonConfig {
     /// Where the lite transport listens (TCP and WebSocket on each
     /// address, [`crate::lite`]); empty: lite is off.
     pub lite: Vec<SocketAddr>,
+    /// Targets besides the host's loopback that `control` devices may
+    /// forward to (`tunnel up --forward-allow`, [`crate::portfwd`]).
+    pub forward_allow: Vec<crate::portfwd::AllowEntry>,
+    /// `-R` forwards may listen on non-loopback addresses
+    /// (`tunnel up --forward-allow-bind`).
+    pub forward_allow_bind: bool,
 }
 
 impl DaemonConfig {
@@ -111,6 +117,8 @@ impl DaemonConfig {
             sessions: Vec::new(),
             term_cmd: None,
             lite: Vec::new(),
+            forward_allow: Vec::new(),
+            forward_allow_bind: false,
         }
     }
 }
@@ -675,7 +683,8 @@ async fn handle_conn(d: Daemon, conn: Connection) {
         );
     }
     let verdict = check_kind(dev.as_ref().map(|x| x.mode), kind, d.inner.cfg.ssh).and_then(|()| {
-        if kind == StreamKind::Fwd && (d.inner.cfg.fwd_root.is_none() || cfg!(not(unix))) {
+        // Unix-socket forwards also need fwd_root (checked per request).
+        if kind == StreamKind::Fwd && cfg!(not(unix)) {
             Err("fwd streams are off on this host".to_string())
         } else {
             Ok(())
@@ -708,12 +717,14 @@ async fn handle_conn(d: Daemon, conn: Connection) {
     );
     // A revoke between the lookup and the insert: enforce once more.
     d.enforce();
+    let seen = Seen::default();
     while let Ok((send, recv)) = conn.accept_bi().await {
         let d = d.clone();
         let dev = dev.clone();
         let conn = conn.clone();
+        let seen = Arc::clone(&seen);
         tokio::spawn(async move {
-            let _ = handle_stream(&d, &dev, kind, conn, send, recv).await;
+            let _ = handle_stream(&d, &dev, kind, conn, send, recv, &seen).await;
         });
     }
     if d.inner.conns.lock().unwrap().remove(&id).is_some() {
@@ -742,6 +753,85 @@ async fn read_header(recv: &mut RecvStream) -> Result<()> {
     Ok(())
 }
 
+/// What one connection already logged (a browser opens many `-L`
+/// streams to the same target: one log line).
+type Seen = Arc<Mutex<std::collections::HashSet<String>>>;
+
+/// A logger for forward and copy streams: `Ok(what)` once per connection
+/// and target, `Err(why)` (a refusal) always.
+fn stream_logger<'a>(
+    d: &'a Daemon,
+    dev: &'a Device,
+    kind: StreamKind,
+    event: &'static str,
+    seen: &'a Seen,
+) -> impl Fn(Result<String, String>) + Send + Sync + 'a {
+    move |r: Result<String, String>| match r {
+        Ok(what) => {
+            if seen.lock().unwrap().insert(what.clone()) {
+                d.log(
+                    Event::new(event)
+                        .device(&dev.id)
+                        .name(&dev.name)
+                        .kind(kind)
+                        .mode(dev.mode)
+                        .reason(what),
+                );
+            }
+        }
+        Err(why) => d.log(
+            Event::new("refuse")
+                .device(&dev.id)
+                .name(&dev.name)
+                .kind(kind)
+                .reason(why),
+        ),
+    }
+}
+
+/// Where `control` devices may copy: the shared projects (`--project`,
+/// else every project `jonggrang projects --json` lists) and the drop dir.
+async fn copy_roots(cfg: &DaemonConfig) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = cfg.operator_projects.clone();
+    if roots.is_empty() {
+        let out = scoped_command(cfg, &cfg.exe)
+            .args(["projects", "--json"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .await;
+        if let Ok(v) = out.map(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout)) {
+            let list = v.ok();
+            let list = list
+                .as_ref()
+                .and_then(|v| v.get("projects").or(Some(v)))
+                .and_then(|v| v.as_array());
+            roots.extend(
+                list.into_iter()
+                    .flatten()
+                    .filter_map(|p| p.get("path").and_then(|x| x.as_str()))
+                    .map(PathBuf::from),
+            );
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(dd) = drop_dir(cfg.drop_base.as_deref()) {
+        roots.push(dd);
+    }
+    roots
+        .into_iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .filter(|r| r.parent().is_some())
+        .collect()
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
 async fn handle_stream(
     d: &Daemon,
     dev: &Device,
@@ -749,6 +839,7 @@ async fn handle_stream(
     conn: Connection,
     mut send: SendStream,
     mut recv: RecvStream,
+    seen: &Seen,
 ) -> Result<()> {
     read_header(&mut recv).await?;
     let mut r = BufReader::new(recv);
@@ -799,6 +890,24 @@ async fn handle_stream(
                 #[cfg(unix)]
                 ExecRequest::DropDir | ExecRequest::DropPut(_) => {
                     run_drop(&d.inner.cfg, req, r, send).await
+                }
+                ExecRequest::CopyGet { .. } | ExecRequest::CopyPut { .. } => {
+                    let policy = crate::copy::HostPolicy {
+                        mode: mode.unwrap_or(Mode::ReadOnly),
+                        roots: copy_roots(&d.inner.cfg).await,
+                        tunnel_dir: d.inner.cfg.dir.path.clone(),
+                        home: home_dir(),
+                    };
+                    let log = stream_logger(d, dev, kind, "cp", seen);
+                    let res = crate::copy::serve(&policy, req, &mut r, &mut send, &log).await;
+                    // A put the host gave up on: the client stops sending.
+                    let _ = r.get_mut().stop(VarInt::from_u32(0));
+                    let _ = send.finish();
+                    if res.is_ok() {
+                        // Let the client read the verdict before the stream goes.
+                        let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
+                    }
+                    res
                 }
                 req => run_exec(&d.inner.cfg, req, r, send).await,
             }
@@ -867,7 +976,42 @@ async fn handle_stream(
             Ok(())
         }
         #[cfg(unix)]
-        StreamKind::Fwd => crate::fwd::serve(conn, d.inner.cfg.fwd_root.clone(), send, r).await,
+        StreamKind::Fwd => {
+            let v: serde_json::Value =
+                tokio::time::timeout(REQUEST_TIMEOUT, wire::read_json(&mut r)).await??;
+            if v.get("listen").is_some() {
+                let req: crate::fwd::FwdRequest = serde_json::from_value(v)?;
+                return crate::fwd::serve(conn, d.inner.cfg.fwd_root.clone(), send, r, req).await;
+            }
+            let Ok(req) = serde_json::from_value::<crate::portfwd::TcpRequest>(v) else {
+                let rep = crate::fwd::FwdReply {
+                    ok: false,
+                    error: Some("unknown fwd request (this host's jonggrang is older?)".into()),
+                    port: None,
+                };
+                wire::write_json(&mut send, &rep).await?;
+                let _ = send.finish();
+                return Ok(());
+            };
+            // The mode now, not at connect time.
+            let Some(mode) = d.device(&dev.id).map(|x| x.mode) else {
+                return Ok(());
+            };
+            let policy = crate::portfwd::Policy {
+                mode,
+                allow: d.inner.cfg.forward_allow.clone(),
+                allow_bind: d.inner.cfg.forward_allow_bind,
+            };
+            let log = stream_logger(d, dev, kind, "forward", seen);
+            match req {
+                crate::portfwd::TcpRequest::TcpConnect { host, port } => {
+                    crate::portfwd::serve_connect(&policy, &host, port, send, r, &log).await
+                }
+                crate::portfwd::TcpRequest::TcpListen { addr, port } => {
+                    crate::portfwd::serve_listen(conn, &policy, &addr, port, send, r, &log).await
+                }
+            }
+        }
         #[cfg(not(unix))]
         StreamKind::Fwd => Ok(()),
         StreamKind::Operator => {
@@ -1260,6 +1404,12 @@ async fn run_exec(
             let mut c = tokio::process::Command::new("sh");
             c.arg("-c").arg(s);
             c
+        }
+        ExecRequest::CopyGet { .. } | ExecRequest::CopyPut { .. } => {
+            let msg = "copies are answered by the daemon";
+            wire::write_frame(&mut send, wire::TAG_ERROR, msg.as_bytes()).await?;
+            send.finish()?;
+            return Ok(());
         }
         ExecRequest::DropDir | ExecRequest::DropPut(_) => {
             let msg = "drops are not supported on this host";

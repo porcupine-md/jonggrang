@@ -7,6 +7,8 @@ description = "jonggrang tunnel: iroh (QUIC p2p) endpoint, tickets, stream kinds
 
 [dependencies]
 jonggrang-sdk-core.workspace = true
+# The secret-file rules `tunnel cp` shares with the operator's files_read.
+jg-hook.workspace = true
 iroh = "1.7"
 # Local network discovery (mDNS-like, swarm-discovery): find a host on the
 # LAN by endpoint id alone, without the internet.

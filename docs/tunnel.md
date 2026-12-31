@@ -49,7 +49,9 @@ everything for now ([Modes](#modes-in-practice)).
 | `jonggrang tunnel devices` | the devices paired with this host |
 | `jonggrang tunnel revoke <device>` | remove a device (id, unique id prefix of 6+ characters, or name); closes its open connections at once |
 | `jonggrang tunnel mode <device> <mode>` | change a device's mode; its open connections are closed so it reconnects under the new mode |
-| `jonggrang tunnel log [-n N]` | the tunnel event log (pair, connect, refuse, revoke …), the newest N events (default 50) |
+| `jonggrang tunnel log [-n N]` | the tunnel event log (pair, connect, refuse, revoke, forward, cp …), the newest N events (default 50) |
+| `jonggrang tunnel forward <machine> [-L SPEC]… [-R SPEC]… [--open PORT] [--no-mdns]` | forward TCP ports like `ssh -L/-R`, in the foreground until Ctrl-C, reconnecting with backoff ([Port forwarding](#port-forwarding)) |
+| `jonggrang tunnel cp [-r] [--force] <src> <dst>` | copy files to or from a joined machine like scp, `machine:path` on either side ([File copy](#file-copy)) |
 | `jonggrang tunnel ssh-shim [ssh args] <machine> <command>` | the ssh-compatible program candi's attach runs for a tunnel machine ([below](#the-ssh-compatible-shim)); not meant to be typed |
 
 Every command takes `--json`. `pair --json` prints JSON lines: the offer
@@ -93,16 +95,35 @@ After the stream header (`JGT\x01`) the opener sends one JSON request line:
   its stdin and stdout piped raw over the stream.
 - **ssh**: no request line; raw bytes to the host's `127.0.0.1:22` (or
   `--ssh-port`).
+- **fwd**: `{"listen": "<unix socket>"}` (local MCP, [fwd streams](#fwd-streams)),
+  `{"tcp_connect": {"host": H, "port": P}}` (`forward -L`, one stream per
+  local connection) or `{"tcp_listen": {"addr": A, "port": P}}` (`forward
+  -R`, a control stream). The host answers one JSON line `{"ok": bool,
+  "error"?, "port"?}` (`port`: what `-R` bound), then raw bytes both ways.
+  Per client of a `-R` the host opens a stream back: the header, a line
+  `{"socket": "", "tcp": "A:P"}`, then raw bytes.
+- **exec, file copy**: `{"copy_get": {"path", "recursive"}}` (host to
+  here) and `{"copy_put": {"path", "name", "dir", "force"}}` (here to host),
+  answered by the daemon itself. Besides the exec tags, copy frames: `0x20`
+  an entry (JSON `{"path", "dir", "mode", "size"}`, the path relative to
+  the copied root), `0x21` the host accepted a put (JSON `{"target"}`),
+  `0x22` the end of a file; file bytes travel as tag 1 (data) chunks.
+  A get ends with exit 0 or a refusal; a put sends its tree after `0x21`,
+  finishes the stream, and reads exit 0 or a refusal.
+
+A host older than forward/cp ends such a stream without an answer; the
+client then says
+`this host's jonggrang is too old for forward/cp`.
 - **operator** and **term**: the streams for your own clients, specified
   in [Client protocol](protocol.md).
 
 ### Modes in practice
 
-| Mode | candi | exec | ssh | fwd | operator | term |
-|---|---|---|---|---|---|---|
-| `read-only` | refused (candi has no read-only attach yet) | refused | refused | refused | read tools only | refused |
-| `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form), and file drops | refused | yes (local MCP's reverse socket) | yes, risky tools confirmed in candi | yes |
-| `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | yes (local MCP's reverse socket) | yes | yes |
+| Mode | candi | exec | ssh | fwd | port forwarding | file copy | operator | term |
+|---|---|---|---|---|---|---|---|---|
+| `read-only` | refused (candi has no read-only attach yet) | refused | refused | refused | refused | refused | read tools only | refused |
+| `control` | yes | only `jonggrang runtime\|candi\|mcp-forward\|status\|--version` (argv form), and file drops | refused | yes (local MCP's reverse socket) | `-L` to the host's loopback, plus `--forward-allow` targets; `-R` on the host's loopback (any address with `--forward-allow-bind`) | the shared projects and the drop dir, protected files refused | yes, risky tools confirmed in candi | yes |
+| `full` | yes | any command, argv or shell | yes, unless the daemon was started with `up --no-ssh` | yes (local MCP's reverse socket) | `-L` anywhere; `-R` as `control` | any path of the host's user | yes | yes |
 
 The kind is checked when the stream opens, and each exec request again.
 
@@ -258,7 +279,9 @@ for `control` and `full` devices:
 | dropped files | exec requests the daemon answers itself, no shell: `jonggrang-drop dir` makes `$XDG_RUNTIME_DIR/jonggrang-drop-<uid>/` (else `/tmp/…`; 0700, a real dir owned by the user, files older than a day removed) and prints it; `jonggrang-drop put <path>` writes stdin to a new 0600 file directly in that dir (plain file names only, no overwrite, at most 50 MiB) |
 | [local MCP](local-mcp.md) | `mcp-forward register\|unregister` as argv exec requests (the token on stdin), and the reverse socket as a fwd stream ([below](#fwd-streams)) |
 
-`read-only` devices get none of these.
+`read-only` devices get none of these. Links a program on the host opens
+come back to this machine's browser: see
+[Opening links on this machine](remote.md#opening-links-on-this-machine).
 
 #### fwd streams
 
@@ -280,8 +303,69 @@ with the fwd ALPN (`crates/jg-tunnel/src/fwd.rs`):
    or the connection closes (detach, lost network, revoke), the host
    removes the socket.
 
-A daemon started without a local MCP runtime dir refuses fwd streams
-(`fwd streams are off on this host`).
+A daemon started without a local MCP runtime dir refuses unix-socket
+forwards (`fwd streams are off on this host`); TCP forwards
+([Port forwarding](#port-forwarding)) do not need it.
+
+### Port forwarding
+
+`jonggrang tunnel forward <machine>` forwards TCP ports over the fwd
+stream, like `ssh -L/-R`, without mode `full` or an sshd:
+
+```bash
+jonggrang tunnel forward box -L 8080:127.0.0.1:3000      # laptop:8080 -> box's 127.0.0.1:3000
+jonggrang tunnel forward box -R 9000:127.0.0.1:9000      # box's 127.0.0.1:9000 -> laptop:9000
+jonggrang tunnel forward box -L 5432:db.lan:5432 -R 8081:localhost:8081
+jonggrang tunnel forward box --open 5173                 # a free local port -> box's 5173, opened in the browser
+```
+
+- `-L [LADDR:]LPORT:RHOST:RPORT`: a port here (default address
+  127.0.0.1) leads to `RHOST:RPORT` as the host reaches it.
+  `-R [RADDR:]RPORT:LHOST:LPORT`: a port on the host (default 127.0.0.1)
+  leads to `LHOST:LPORT` as this machine reaches it. IPv6 goes in brackets.
+  Both repeat; `--open PORT` adds `-L 0:127.0.0.1:PORT` and opens
+  `http://127.0.0.1:<local port>/` in this machine's browser.
+- It runs in the foreground with a status line until Ctrl-C; run it in a
+  pane to keep it going (there is no `--background`). When the connection
+  drops (sleep, a network or relay change, the host daemon restarting) it
+  reconnects with backoff (1 s up to 30 s): `-L` ports stay bound, `-R`
+  listeners are asked for again. A policy refusal of a `-R`, a revoked
+  device or a host too old for forwarding ends it.
+- The host checks every stream against the device's mode at that moment
+  ([Modes](#modes-in-practice)): `read-only` is refused; `control` may reach
+  only the host's loopback (`127.0.0.1`, `::1`, names resolving there)
+  unless the host allows more with `tunnel up --forward-allow
+  10.0.0.0/8,db.lan:5432` (CIDRs, IPs or names, each with an optional
+  `:PORT`; default none); `full` may reach anything. `-R` listens only on
+  the host's loopback unless the host runs `tunnel up --forward-allow-bind`.
+- The scope from `tunnel up --session/--project` does **not** apply to
+  ports: a forward reaches whatever listens on the allowed targets.
+- `tunnel log` records one `forward` event per forward a connection
+  starts, and a `refuse` event per refused stream.
+
+### File copy
+
+`jonggrang tunnel cp [-r] [--force] <src> <dst>` copies like scp; one side
+is `machine:path` (a path whose first `:` comes before any `/`; write a
+local path with a colon as `./a:b`). A relative host path starts at the
+host user's home; a target that is a dir receives the source by name.
+
+```bash
+jonggrang tunnel cp build.tar.gz box:~/proj/        # here -> host
+jonggrang tunnel cp -r box:proj/out ./out           # host -> here
+```
+
+- Bytes stream in 64 KiB chunks (binary and large files are fine) with a
+  progress line; mode bits are kept, not the owner; each file is written to
+  a temp file and renamed into place; an existing target is refused unless
+  `--force`; symlinks inside a `-r` copy are skipped with a warning.
+- `control` devices reach only the projects the daemon serves (`tunnel up
+  --project`, else every project `jonggrang projects` lists) and the drop
+  dir, and never a protected file, by the same rules as the operator's
+  `files_read`: env files, credentials, the tunnel dir, the bot store,
+  `local-mcp.toml`, also through a symlink. `full` devices reach any path
+  of the host's user; `read-only` devices nothing.
+- `tunnel log` records `cp` events and refusals.
 
 `--transport ssh` for a joined machine runs real ssh through the tunnel's
 ssh stream ([below](#ssh-through-the-tunnel)): candi's normal ssh attach

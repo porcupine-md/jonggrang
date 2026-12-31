@@ -15,6 +15,7 @@
 
 pub mod client;
 #[cfg(unix)]
+pub mod copy;
 pub mod ctl;
 pub mod daemon;
 #[cfg(unix)]
@@ -22,6 +23,7 @@ pub mod fwd;
 pub mod keys;
 pub mod lite;
 pub mod mode;
+pub mod portfwd;
 pub mod proto;
 pub mod scope;
 pub mod store;
@@ -43,9 +45,9 @@ use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 
+pub use ::tokio;
 pub use iroh;
 pub use proto::{StreamKind, STREAM_HEADER};
-pub use tokio;
 
 /// Prefix of an encoded [`Ticket`].
 pub const TICKET_PREFIX: &str = "jgt1";

@@ -162,7 +162,7 @@ All pages live in [docs/](docs/README.md), in the same groups as below.
 | Page | What it covers |
 |---|---|
 | [Remote teams](docs/remote.md) | attach to a team on another machine over SSH or the tunnel (iroh, no sshd) |
-| [Tunnel](docs/tunnel.md) | `jonggrang tunnel`: remote access without sshd; up, pair and join, modes, revoke, ssh through it, relays, user service, troubleshooting |
+| [Tunnel](docs/tunnel.md) | `jonggrang tunnel`: remote access without sshd; up, pair and join, modes, revoke, ssh through it, port forwarding (`tunnel forward`), file copy (`tunnel cp`), relays, user service, troubleshooting |
 | [From a phone](docs/phone.md) | SSH in from a phone, attach, compact mode, the keys that matter |
 | [Local MCP servers](docs/local-mcp.md) | MCP servers kept on your machine for your remote teams' agents |
 

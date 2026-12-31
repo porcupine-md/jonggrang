@@ -45,12 +45,21 @@ pub struct FwdReply {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The port a TCP listen ([`crate::portfwd`]) bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 /// The first line of a stream the host opens for one accepted client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FwdOpen {
+    /// The unix socket path the client forwarded (local MCP).
+    #[serde(default)]
     pub socket: String,
+    /// A TCP `-R` forward instead: the client's `addr:port` key
+    /// ([`crate::portfwd`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<String>,
 }
 
 /// May the host listen on `path`? `root`: the dir forwards must live in
@@ -96,20 +105,18 @@ pub fn check_listen_path(root: Option<&Path>, path: &str) -> Result<PathBuf, Str
     Ok(target)
 }
 
-/// Host side of one control stream (the header is read already): listen,
-/// open a stream back per client, stop and remove the socket when the
-/// control stream or the connection ends.
+/// Host side of one control stream (the header and `req` are read
+/// already): listen, open a stream back per client, stop and remove the
+/// socket when the control stream or the connection ends.
 #[cfg(unix)]
 pub async fn serve(
     conn: Connection,
     root: Option<PathBuf>,
     mut send: SendStream,
     mut r: BufReader<RecvStream>,
+    req: FwdRequest,
 ) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let req: FwdRequest = tokio::time::timeout(Duration::from_secs(30), wire::read_json(&mut r))
-        .await
-        .map_err(|_| anyhow!("no fwd request"))??;
     let bound = check_listen_path(root.as_deref(), &req.listen).and_then(|path| {
         let l = tokio::net::UnixListener::bind(&path).map_err(|e| format!("listening: {e}"))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
@@ -123,6 +130,7 @@ pub async fn serve(
             let reply = FwdReply {
                 ok: false,
                 error: Some(why),
+                port: None,
             };
             wire::write_json(&mut send, &reply).await?;
             send.finish()?;
@@ -134,6 +142,7 @@ pub async fn serve(
         &FwdReply {
             ok: true,
             error: None,
+            port: None,
         },
     )
     .await?;
@@ -168,7 +177,7 @@ pub async fn serve(
 async fn carry_back(conn: Connection, socket: String, unix: tokio::net::UnixStream) -> Result<()> {
     let (mut send, recv) = conn.open_bi().await?;
     send.write_all(STREAM_HEADER).await?;
-    wire::write_json(&mut send, &FwdOpen { socket }).await?;
+    wire::write_json(&mut send, &FwdOpen { socket, tcp: None }).await?;
     let (ur, uw) = unix.into_split();
     pipe(ur, uw, send, recv).await;
     Ok(())

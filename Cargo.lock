@@ -2519,6 +2519,7 @@ dependencies = [
  "data-encoding",
  "iroh",
  "iroh-mdns-address-lookup",
+ "jg-hook",
  "jonggrang-sdk-core",
  "libc",
  "serde",

@@ -11,7 +11,8 @@
 //!   `machines`, `connect <machine> --ssh|--operator` (an ssh
 //!   ProxyCommand, or MCP JSON-RPC on stdio to the host's operator server),
 //!   `ssh-shim` (the ssh-compatible program candi's attach runs for a
-//!   tunnel machine).
+//!   tunnel machine), `forward <machine> -L|-R|--open` (TCP port
+//!   forwards) and `cp [-r] <src> <dst>` (files both ways).
 //!
 //! Files: `<config>/jonggrang/tunnel/` (0700; jg-hook keeps agents out).
 //! Commands that change who may reach the host (`up`, `down`, `pair`,
@@ -20,6 +21,7 @@
 pub mod approve;
 #[cfg(all(test, unix))]
 mod attach_test;
+mod forward;
 mod qr;
 #[cfg(all(test, unix))]
 mod sdk_test;
@@ -104,6 +106,17 @@ pub enum TunnelCmd {
             default_missing_value = LITE_LAN
         )]
         lite: Option<String>,
+        /// Let control devices forward (`tunnel forward -L`) to these
+        /// targets too, not only to this host's loopback: CIDRs, IPs or
+        /// host names, each with an optional :PORT, comma-separated or
+        /// repeated (`10.0.0.0/8,db.lan:5432`). Default: none. Devices in
+        /// mode full may forward anywhere.
+        #[arg(long = "forward-allow", value_name = "TARGETS")]
+        forward_allow: Vec<String>,
+        /// Let `tunnel forward -R` listen on this host's non-loopback
+        /// addresses (default: 127.0.0.1/::1 only), for every mode.
+        #[arg(long)]
+        forward_allow_bind: bool,
     },
     /// Stop the daemon; with --service also stop and remove the user service.
     Down {
@@ -216,6 +229,54 @@ pub enum TunnelCmd {
         )]
         args: Vec<String>,
     },
+    /// Forward TCP ports to and from a saved tunnel machine, like ssh -L/-R,
+    /// in the foreground (Ctrl-C stops). Reconnects with backoff when the
+    /// connection drops. Needs mode control or full; control devices reach
+    /// only the host's loopback unless the host allows more
+    /// (`tunnel up --forward-allow`). Run it in a pane to keep it going.
+    Forward {
+        /// The machine: name, host id (or a unique prefix) or ticket.
+        machine: String,
+        /// `[LADDR:]LPORT:RHOST:RPORT`: a port here (default 127.0.0.1)
+        /// leads to RHOST:RPORT as the host reaches it (repeatable).
+        #[arg(short = 'L', value_name = "SPEC")]
+        local: Vec<String>,
+        /// `[RADDR:]RPORT:LHOST:LPORT`: a port on the host (default
+        /// 127.0.0.1; others need `tunnel up --forward-allow-bind` there)
+        /// leads to LHOST:LPORT as this machine reaches it (repeatable).
+        #[arg(short = 'R', value_name = "SPEC")]
+        remote: Vec<String>,
+        /// Forward a free local port to the host's 127.0.0.1:PORT and open
+        /// http://127.0.0.1:<local port>/ in this machine's browser (dev
+        /// servers).
+        #[arg(long, value_name = "PORT")]
+        open: Option<u16>,
+        /// Do not look the host up on the LAN (local network discovery,
+        /// mDNS); env JONGGRANG_NO_MDNS=1 does the same for every client.
+        #[arg(long)]
+        no_mdns: bool,
+    },
+    /// Copy files to or from a saved tunnel machine, like scp: one side is
+    /// `machine:path` (relative paths start at the host user's home). Mode
+    /// bits are kept, writes are atomic, an existing target is refused
+    /// without --force. Control devices reach only the projects the host
+    /// shares and its drop dir, never env files or credentials.
+    Cp {
+        /// Source: a local path or machine:path.
+        src: String,
+        /// Target: a local path or machine:path (into it if it is a dir).
+        dst: String,
+        /// Copy dirs recursively (symlinks inside are skipped).
+        #[arg(short = 'r', long)]
+        recursive: bool,
+        /// Overwrite an existing target.
+        #[arg(long)]
+        force: bool,
+        /// Do not look the host up on the LAN (local network discovery,
+        /// mDNS); env JONGGRANG_NO_MDNS=1 does the same for every client.
+        #[arg(long)]
+        no_mdns: bool,
+    },
     /// The tunnel event log: pair, connect, refuse, revoke …
     Log {
         /// How many of the newest events.
@@ -264,8 +325,12 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
             project,
             session,
             lite,
+            forward_allow,
+            forward_allow_bind,
         } => {
             refuse_agent("up")?;
+            // Parsed now so a bad entry fails before a service is installed.
+            let allow = jg_tunnel::portfwd::AllowEntry::parse_list(&forward_allow)?;
             let ssh = (!no_ssh).then_some(ssh_port);
             let projects = project_paths(&project)?;
             let sessions = session_names(&session)?;
@@ -281,21 +346,21 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
                 eprintln!("warning: {w}");
             }
             if svc {
-                return service::install(
-                    &up_args(
-                        &relay,
-                        no_relay,
-                        no_mdns,
-                        ssh,
-                        &projects,
-                        &sessions,
-                        lite.as_deref(),
-                    ),
-                    json,
+                let mut args = up_args(
+                    &relay,
+                    no_relay,
+                    no_mdns,
+                    ssh,
+                    &projects,
+                    &sessions,
+                    lite.as_deref(),
                 );
+                args.extend(forward_args(&forward_allow, forward_allow_bind));
+                return service::install(&args, json);
             }
+            let fwd = (allow, forward_allow_bind);
             up(
-                relay, no_relay, no_mdns, ssh, projects, sessions, lite_addrs, json,
+                relay, no_relay, no_mdns, ssh, projects, sessions, lite_addrs, fwd, json,
             )
         }
         TunnelCmd::Down { service: svc } => {
@@ -350,6 +415,26 @@ pub fn run(cmd: TunnelCmd, json: bool) -> Result<i32> {
         TunnelCmd::Mode { device, mode } => {
             refuse_agent("mode")?;
             set_mode(&device, &mode, json)
+        }
+        TunnelCmd::Forward {
+            machine,
+            local,
+            remote,
+            open,
+            no_mdns,
+        } => {
+            client_mdns(no_mdns);
+            forward::forward(&dir()?, &machine, &local, &remote, open, json)
+        }
+        TunnelCmd::Cp {
+            src,
+            dst,
+            recursive,
+            force,
+            no_mdns,
+        } => {
+            client_mdns(no_mdns);
+            forward::cp(&dir()?, &src, &dst, recursive, force, json)
         }
         TunnelCmd::Log { lines } => log(lines, json),
         TunnelCmd::SshShim { args } => Ok(jg_tunnel::ssh_shim_blocking(&dir()?, &args)),
@@ -410,6 +495,19 @@ pub fn up_args(
             v.push("--lite".into());
             v.push(a.to_string());
         }
+    }
+    v
+}
+
+/// The `tunnel up` forward-policy flags a service runs with.
+pub fn forward_args(allow: &[String], allow_bind: bool) -> Vec<String> {
+    let mut v = Vec::new();
+    for a in allow {
+        v.push("--forward-allow".to_string());
+        v.push(a.clone());
+    }
+    if allow_bind {
+        v.push("--forward-allow-bind".into());
     }
     v
 }
@@ -549,9 +647,12 @@ fn up(
     projects: Vec<String>,
     sessions: Vec<String>,
     lite: Vec<std::net::SocketAddr>,
+    (forward_allow, forward_allow_bind): (Vec<jg_tunnel::portfwd::AllowEntry>, bool),
     json: bool,
 ) -> Result<i32> {
     let mut cfg = DaemonConfig::new(dir()?);
+    cfg.forward_allow = forward_allow;
+    cfg.forward_allow_bind = forward_allow_bind;
     discovery(&mut cfg, &relay, no_relay, no_mdns)?;
     cfg.lite = lite;
     cfg.operator_projects = projects.into_iter().map(Into::into).collect();

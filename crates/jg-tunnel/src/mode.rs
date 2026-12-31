@@ -60,6 +60,18 @@ pub enum ExecRequest {
     DropDir,
     /// Write stdin to this path (0600, new file) inside the drop dir.
     DropPut(String),
+    /// `tunnel cp` from the host: send `path` (a dir with `recursive`) as
+    /// copy frames ([`crate::copy`]). Answered by the daemon itself;
+    /// `control` devices reach only the shared projects and the drop dir.
+    CopyGet { path: String, recursive: bool },
+    /// `tunnel cp` to the host: write the tree that follows to `path`
+    /// (into it as `name` when `path` is a dir); `dir`: the tree is a dir.
+    CopyPut {
+        path: String,
+        name: String,
+        dir: bool,
+        force: bool,
+    },
 }
 
 /// May a device with `mode` run `req`?
@@ -68,7 +80,13 @@ pub fn check_exec(mode: Mode, req: &ExecRequest) -> Result<(), String> {
         (Mode::Full, ExecRequest::Argv(v)) if v.is_empty() => Err("empty command".into()),
         (Mode::Full, _) => Ok(()),
         (Mode::ReadOnly, _) => Err("read-only devices cannot run commands".into()),
-        (Mode::Control, ExecRequest::DropDir | ExecRequest::DropPut(_)) => Ok(()),
+        (
+            Mode::Control,
+            ExecRequest::DropDir
+            | ExecRequest::DropPut(_)
+            | ExecRequest::CopyGet { .. }
+            | ExecRequest::CopyPut { .. },
+        ) => Ok(()),
         (Mode::Control, ExecRequest::Shell(_)) => Err(
             "control devices cannot run shell commands, only allowlisted jonggrang commands".into(),
         ),
@@ -158,6 +176,22 @@ mod tests {
             (Mode::Control, ExecRequest::DropDir, true),
             (Mode::Control, ExecRequest::DropPut("/x".into()), true),
             (Mode::Full, ExecRequest::DropDir, true),
+            (
+                Mode::ReadOnly,
+                ExecRequest::CopyGet {
+                    path: "/x".into(),
+                    recursive: false,
+                },
+                false,
+            ),
+            (
+                Mode::Control,
+                ExecRequest::CopyGet {
+                    path: "/x".into(),
+                    recursive: false,
+                },
+                true,
+            ),
         ];
         for (mode, req, want) in exec {
             assert_eq!(check_exec(*mode, req).is_ok(), *want, "{mode} {req:?}");
