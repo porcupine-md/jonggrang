@@ -208,6 +208,35 @@ toolchain is missing.
 | revoke | revoke cuts a running `watch` and the firmware's session (iroh) and `events_wait` long-polls from C, TypeScript and Python (lite); each revoked device is then refused |
 | cleanup | after `tunnel down`: no daemon, no `ctl.sock`, nothing listening on the lite port, keys only in the sandbox, `~/.ssh` and the real tunnel dir unchanged |
 
+## Feature scenarios
+
+These scenarios drive the real binary through a feature end to end. Run one
+by name, as any other (`./target/debug/jonggrang e2e run program-status`).
+Each scenario file's header comment lists exactly what it checks and what
+it leaves out.
+
+| Scenario | File | What it drives |
+|---|---|---|
+| `program-status` | `e2e/39-program-status.yaml` | OSC 7501 ([notifications](notifications.md#program-status-osc-7501)): programs in two tabs of the sandbox session write the sequences (`e2e/program_status_osc.py`). The checks read `pane.program_status` and a real client attached in a private tmux. They cover the `?` query reply, the working → blocked → done states, malformed and oversized reports, `clear`, lifetimes (a process exit or OSC 133 A ends working, done stays until seen), the toasts, the hook state winning over OSC 7501, and the [Activity](keybindings.md#activity) popup (`ctrl+b t`, ↵ focuses the pane in the other tab) |
+| `open-url` | `e2e/40-open-url.yaml` | `jonggrang open` and `$BROWSER` in a pane ([remote](remote.md#opening-links-on-this-machine)): a real local `attach --open ask\|allow\|off` in a private tmux, and a stub `xdg-open` that logs who opened what. Checks the ask prompt (Enter does nothing, `y` opens, `n` refuses), allow, off, non-http refused, the rate limit, and the pane's own opener when no client is attached. A local attach stands in for a remote one: the open request is the same client/server frame (the file's header says where) |
+| `auto-resume` | `e2e/41-auto-resume.yaml` | Automatic resume ([teams](teams.md#automatic-resume)) with the fake harness. Session ids are recorded through the real hook path. After the candi server is killed, `up --no-interactive` brings claude and pi agents back with their own session. An agent near full context, or with `--fresh`, comes back fresh, and a second `up` does not resume twice. `autostart enable/status/disable` run with stub `systemctl`/`loginctl`: the unit lands in the sandbox, never in the real `~/.config/systemd/user` |
+| `tunnel-forward-cp` | `e2e/42-tunnel-forward-cp.yaml` | `tunnel forward` and `tunnel cp` ([tunnel](tunnel.md#port-forwarding)), with a real `tunnel up --no-relay --no-mdns --project` and a device paired as in `tunnel`. Echo servers stand for services on either side (`e2e/tunnel_echo.py`, `e2e/tunnel_fwd_client.py`). It checks `-L`, `-R`, `--open` with a stub browser, the reconnect after a mode change, and the refusals: control to a LAN address, control `-R` on a non-loopback address, read-only. It copies a binary file both ways with its mode bits, refuses an existing target without `--force`, `.env`, a symlink out of the project and paths outside it, and skips symlinks in `-r` |
+| `program-status-toasts` | `e2e/45-program-status-toasts.yaml` | The OSC 7501 toasts carry the record's app and message: blocked raises "e2eapp needs attention (permission): allow rm?", done raises "e2eapp finished: built ok" |
+| `program-status-done-badge` | `e2e/46-program-status-done-badge.yaml` | An unseen OSC 7501 done record keeps the tab's ✓ after its program exits, until the pane is looked at |
+| `resume-fallback` | `e2e/44-resume-fallback.yaml` | The fallback of automatic resume: a resume of a session claude no longer has ("No conversation found") starts the agent fresh and logs `agent.resume_failed` |
+| `tunnel-forward-restart` | `e2e/43-tunnel-forward-restart.yaml` | `tunnel forward -L` reconnects after the host daemon restarts with relays and mDNS off: the restarted daemon keeps its UDP port, so the address in the client's saved ticket still works |
+
+```bash
+./target/debug/jonggrang e2e run program-status open-url auto-resume tunnel-forward-cp
+./target/debug/jonggrang e2e run resume-fallback tunnel-forward-restart
+./target/debug/jonggrang e2e run --keep tunnel-forward-cp   # keep the sandbox to look at
+```
+
+None of them touches your own candi `default` session, tunnel daemon,
+devices, keys or systemd. The tunnel scenarios compare a fingerprint of
+`~/.ssh` and the real tunnel dir before and after. `auto-resume` does the
+same for `~/.config/systemd/user`.
+
 Product bugs a scenario finds are not fixed in the scenario: it is marked
 `known_fail` with the reason until the fix lands.
 
