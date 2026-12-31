@@ -68,6 +68,9 @@ pub enum Error {
     /// A bad argument: ticket, key, terminal size ...
     #[error("invalid input: {0}")]
     Invalid(String),
+    /// The call was cancelled here (a [`crate::PairCancel`] fired).
+    #[error("cancelled")]
+    Cancelled,
     /// Local I/O (key file, machine store, local endpoint).
     #[error("{0}")]
     Io(std::sync::Arc<std::io::Error>),
@@ -96,7 +99,7 @@ impl Error {
     /// A stable machine-readable code: `not_paired`, `revoked`, `mode`
     /// (mode too low), `mode_changed`, `host_stopped`, `refused`,
     /// `pair_refused`, `version_mismatch`, `unreachable`, `closed`,
-    /// `protocol`, `invalid`, `io`, `rpc`; for [`Error::Tool`] the host's
+    /// `protocol`, `invalid`, `io`, `rpc`, `cancelled`; for [`Error::Tool`] the host's
     /// code (`failed` when it sent none).
     pub fn code(&self) -> &str {
         match self {
@@ -115,6 +118,7 @@ impl Error {
             Error::Protocol(_) => "protocol",
             Error::Invalid(_) => "invalid",
             Error::Io(_) => "io",
+            Error::Cancelled => "cancelled",
         }
     }
 
@@ -238,6 +242,8 @@ mod tests {
         let io: Error = std::io::Error::other("disk").into();
         assert_eq!(io.clone().code(), "io");
         assert!(!c(2, "x").is_retryable());
+        assert_eq!(Error::Cancelled.code(), "cancelled");
+        assert!(!Error::Cancelled.is_retryable());
     }
 
     #[test]

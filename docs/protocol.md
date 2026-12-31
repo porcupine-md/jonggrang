@@ -58,7 +58,7 @@ QR code on a terminal, so a phone app can scan it instead of typing it.
 Version 1:
 
 ```text
-jonggrang://pair?v=1&ticket=jgt1…&code=ABCD-EFGH[&mode=control][&name=<host label>][&expires=<unix>]
+jonggrang://pair?v=1&ticket=jgt1…[&addr=<ip:port>]…[&ws=<url>]…&code=ABCD-EFGH[&mode=control][&name=<host label>][&expires=<unix>]
 jonggrang://pair?v=1&lite=1&host=<host id>&addr=<ip:port>[&addr=…]…[&ws=<url>]…&code=ABCD-EFGH[&mode=…][&name=…][&expires=…]
 ```
 
@@ -68,8 +68,8 @@ jonggrang://pair?v=1&lite=1&host=<host id>&addr=<ip:port>[&addr=…]…[&ws=<url
 | `ticket` | iroh: the host's ticket (`jgt1…`, as above). `tunnel pair` puts in a compact one: the relay URL and at most two direct addresses |
 | `lite=1` | a lite host: `host` and at least one `addr` or `ws` are required, `ticket` is not used |
 | `host` | lite: the host id, 64 hex digits (any case; lower case is canonical) |
-| `addr` | lite, repeatable: a TCP address `HOST:PORT` (IPv6 as `[ADDR]:PORT`; no port: 7394), in the host's order |
-| `ws` | lite, repeatable: a WebSocket URL `ws://HOST:PORT/jonggrang-lite/1` |
+| `addr` | lite, repeatable: a TCP address `HOST:PORT` (IPv6 as `[ADDR]:PORT`; no port: 7394), in the host's order. Optional on an iroh URI: the same host's lite addresses (it also runs `tunnel up --lite`; its lite host id is the ticket's endpoint id) |
+| `ws` | lite, repeatable: a WebSocket URL `ws://HOST:PORT/jonggrang-lite/1`. Optional on an iroh URI, as `addr` |
 | `code` | the one-time code, required; send it as is in the pair request |
 | `mode` | the mode offered (`read-only`, `control`, `full`): for display, the host decides |
 | `name` | the host's label (its hostname), for display |
@@ -86,7 +86,16 @@ jonggrang://pair?v=1&lite=1&host=<host id>&addr=<ip:port>[&addr=…]…[&ws=<url
   read `+` as a space. A bad escape is an error.
 - **Pairing with it**: iroh: dial the ticket and pair as above. Lite: try
   each `addr`, then each `ws`, in order, moving on only while one is
-  unreachable: the code is one-time, so a refusal ends it.
+  unreachable: the code is one-time, so a refusal ends it. An iroh URI
+  with lite addresses: a client may pair over them instead when the
+  ticket is unreachable or it has no iroh, and keeps them with the saved
+  host (`lite` in `machines.json`, below) to connect over later.
+- **Saved hosts**: an entry of `machines.json` (`{name, id, ticket, mode,
+  added, expires?, transport, lite?}`) has `transport` `iroh` (`ticket` is
+  the ticket) or `lite` (`ticket` is the lite address), and optionally
+  `lite`, a list of the same host's lite addresses, left out when empty.
+  A missing `transport` is `iroh`. A client falls back to `lite` when the
+  iroh dial is unreachable.
 - **Security**: the URI holds nothing the printed text does not. The code
   is one-time and lives 10 minutes, and the host user still approves the
   device, so a photographed QR code alone pairs nothing.

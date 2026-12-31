@@ -244,9 +244,43 @@ pub struct Machine {
     pub added: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
-    /// Always `iroh`: how jonggrang reaches it (ssh machines live in
-    /// `jonggrang machine`'s own store).
+    /// How it is reached: `iroh`, or `lite` (paired over the lite
+    /// transport, e.g. by the SDK; `ticket` then holds its lite address).
+    /// ssh machines live in `jonggrang machine`'s own store.
+    #[serde(default = "iroh_transport")]
     pub transport: String,
+    /// Lite addresses of the same host (`HOST:PORT` or
+    /// `ws://HOST:PORT/jonggrang-lite/1`), tried when iroh is unreachable
+    /// or for a client without iroh. Empty (and left out of the file) when
+    /// the host offered none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lite: Vec<String>,
+}
+
+fn iroh_transport() -> String {
+    "iroh".into()
+}
+
+impl Machine {
+    /// True when it is reached only over the lite transport.
+    pub fn is_lite(&self) -> bool {
+        self.transport == "lite"
+    }
+
+    /// Every lite address to try, in order: a `lite` machine's own address
+    /// first, then [`Machine::lite`].
+    pub fn lite_addrs(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.is_lite() {
+            v.push(self.ticket.clone());
+        }
+        for a in &self.lite {
+            if !v.contains(a) {
+                v.push(a.clone());
+            }
+        }
+        v
+    }
 }
 
 /// Saved hosts, `machines.json`.

@@ -80,7 +80,7 @@ The dir is `0700`, every file `0600`, and files are written atomically
 | `host.key` | the daemon's ed25519 key (its node id) |
 | `device.key` | this machine's key as a client (`join`) |
 | `devices.json` | the allowlist: paired devices, their name, mode, added and expiry time |
-| `machines.json` | the hosts this machine joined, with their tickets (`transport: "iroh"`) |
+| `machines.json` | the hosts this machine joined, with their tickets (`transport: "iroh"`), and optionally `lite`: the same host's lite addresses, tried by `tunnel connect --operator` when iroh is unreachable. An SDK may also save a `transport: "lite"` host there (its lite address in `ticket`): only `tunnel connect --operator` dials it ([Lite devices](#lite-devices)) |
 | `ports.json` | the daemon's UDP ports from its last start (`{"v4": P, "v6": P}`), bound again on restart when free |
 | `tunnel.log` | the event log `tunnel log` reads |
 | `ctl.sock` | the daemon's control socket (`status`, `pair`, `revoke`, `mode`, `down` talk to it) |
@@ -453,6 +453,15 @@ jonggrang tunnel pair --lite --mode read-only # code, host id, addresses, QR cod
   device, and a lite [pairing URI](protocol.md#pairing-uri) with its QR
   code (every address, one WebSocket URL); the device sends the usual pair request over lite and you
   approve it here or in candi. It needs a daemon started with `--lite`.
+- **In the iroh pairing URI too:** while the daemon serves lite, plain
+  `tunnel pair` adds up to two lite addresses (`addr`) to its iroh URI
+  (and `--json` output carries `host_id` and `lite`), so an app without
+  iroh, or one that cannot reach the host over iroh, pairs over lite and
+  keeps both ([Pairing URI](protocol.md#pairing-uri)).
+- **From the CLI:** `jonggrang tunnel connect <machine> --operator` dials
+  a saved machine's lite addresses (a `lite` machine, or an iroh one's
+  `lite` list when iroh is unreachable), over TCP or WebSocket. Other
+  commands (`ssh-shim`, attach, ssh, fwd) need iroh.
 - **Same rules as iroh:** the device allowlist, modes, expiry, pairing
   rate limits and `tunnel log` events (refusals are marked `lite:`);
   `revoke`, `mode` and expiry close live lite connections at once.

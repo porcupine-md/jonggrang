@@ -177,8 +177,18 @@ println!("{:#}", op.team_status().await?);
   `Revoked`.
 - `Session::transport()` says `iroh` or `lite`; `Session::ticket()` is
   `None` over lite.
-- The jonggrang CLI does not dial lite machines: keep them in a
-  `FileStore` of your own rather than jonggrang's tunnel dir.
+- **Fallback:** an iroh `Machine` may list the same host's lite addresses
+  in `Machine::lite` (from a pairing URI, or set by you; `lite` in
+  `machines.json`, left out when empty, so older files still parse).
+  `Client::connect` then dials lite when the iroh dial is unreachable,
+  trying the addresses in order, and stays on lite for the rest of that
+  session (`Session::transport()` turns to `lite`). Without the `iroh`
+  feature it connects over them directly. `Machine::lite_addrs()` lists
+  every lite address to try.
+- The jonggrang CLI dials lite machines for `jonggrang tunnel connect
+  <machine> --operator` only (lite serves no exec or ssh stream), so a
+  lite machine in jonggrang's tunnel dir works there; the ssh shim and
+  attach refuse it with a message.
 
 ### Pairing from a QR code
 
@@ -189,7 +199,7 @@ app scans it with any QR reader, then hands the text to the SDK:
 
 | SDK | Parse | Scan, then pair |
 |---|---|---|
-| Rust | `PairUri::parse(text)` → `target` (`PairTarget::Iroh { ticket }` or `PairTarget::Lite { host, addrs, ws }`), `code`, `mode`, `name`, `expires` | `client.pair_from_uri(text, "my phone").await?` |
+| Rust | `PairUri::parse(text)` → `target` (`PairTarget::Iroh { ticket, addrs, ws }` or `PairTarget::Lite { host, addrs, ws }`), `code`, `mode`, `name`, `expires` | `client.pair_from_uri(text, "my phone").await?` |
 | TypeScript | `parsePairUri(text)` → `{ host, addrs, ws, code, mode?, name?, expires? }` | `await client.pairFromUri(text, "my phone")` |
 | Python | `parse_pair_uri(text)` → `PairUri(host, code, addrs, ws, mode, name, expires)` | `await client.pair_from_uri(text, "my phone")` (or `SyncClient`) |
 | C | `jg_pair_uri_parse(text, &u)` → `u.host_id`, `u.code`, `u.addrs[i].host`/`.port` | `jg_pair` with each address in turn |
@@ -206,6 +216,45 @@ store.save_machine(&machine)?;
 - `pair_from_uri` tries a lite URI's TCP addresses, then its WebSocket
   URLs, moving on only while one is unreachable; a refusal (wrong or used
   code, denied) ends it, since the code is one-time.
+- An iroh URI may carry the host's lite addresses (`tunnel pair` adds up
+  to two when the daemon also runs `--lite`). `pair_from_uri` keeps them
+  in `Machine::lite`, and pairs over them when iroh is unreachable or the
+  crate has no `iroh` feature; the machine is still saved as an iroh one.
+
+### Pairing progress and cancel
+
+`Client::pair_with`, `pair_lite_with` and `pair_from_uri_with` take a
+progress callback and a `PairCancel` handle (the plain calls pass
+neither):
+
+```rust
+# async fn demo(client: jonggrang_sdk::Client, scanned: &str) -> jonggrang_sdk::Result<()> {
+use jonggrang_sdk::{Error, PairCancel, PairProgress};
+let cancel = PairCancel::new(); // clone it into the "Cancel" button
+let on = |p: PairProgress| match p {
+    PairProgress::Connecting => println!("connecting…"),
+    PairProgress::WaitingForApproval => println!("approve this device on the host"),
+    PairProgress::Approved => println!("approved"),
+    PairProgress::Denied(why) | PairProgress::Expired(why) => println!("not paired: {why}"),
+    _ => {}
+};
+match client.pair_from_uri_with(scanned, "my phone", &on, &cancel).await {
+    Err(Error::Cancelled) => println!("cancelled"),
+    r => { r?; }
+}
+# Ok(()) }
+```
+
+- `Connecting` (once per address tried), `WaitingForApproval` once the
+  request (code and name) is written, then `Approved`, `Denied(reason)`
+  or `Expired(reason)` (the host's reason mentions `timed out` or
+  `expired`; note that the host's wrong-code refusal reads "wrong or
+  expired pairing code"). A refusal still returns `PairRefused`.
+- `PairCancel::cancel()` (from any task or thread) closes the connection
+  with close code `DONE` ("pairing cancelled") and the call returns
+  `Error::Cancelled` (code `cancelled`). A handle that already fired
+  stops the call before it dials. No wire change: the host sees the
+  connection close and drops the request.
 - The TypeScript, Python and C SDKs speak lite: on an iroh URI (one with
   a `ticket`) they fail with a "needs an iroh client" error (`Invalid`,
   `InvalidError`, `JG_EIROH`). Ask the user to run `tunnel pair --lite`.
@@ -229,6 +278,7 @@ Every call returns `jonggrang_sdk::Error`. Show its text to the user.
 | `VersionMismatch` | the host does not offer this ALPN or MCP version |
 | `Unreachable` | dial failed: daemon down, relay unreachable, timeout |
 | `Tool` | an operator tool refused (`isError`), such as a denied confirm or a project outside the scope |
+| `Cancelled` | a `PairCancel` fired ([Pairing progress and cancel](#pairing-progress-and-cancel)) |
 | `Rpc`, `Protocol`, `Closed`, `Invalid`, `Io` | JSON-RPC error, bad data, stream ended, bad argument, local I/O |
 
 `Error::is_retryable()` is true for `ModeChanged`, `Closed` and

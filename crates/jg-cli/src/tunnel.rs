@@ -971,8 +971,14 @@ pub(crate) fn pair_uri(offer: &Value, mode: Mode, lite: bool, host: &str) -> Res
         }
     } else {
         let t: Ticket = offer["ticket"].as_str().unwrap_or_default().parse()?;
+        // The host's lite addresses too (at most two, to keep the QR code
+        // small), when the daemon also serves lite (`tunnel up --lite`).
+        let mut addrs = strs(&offer["lite"]);
+        addrs.truncate(PAIR_URI_IPS);
         PairTarget::Iroh {
             ticket: t.compact(PAIR_URI_IPS).encode(),
+            addrs,
+            ws: Vec::new(),
         }
     };
     let ttl = offer["ttl"].as_u64().unwrap_or(PAIR_TTL_SECS);
@@ -1053,6 +1059,7 @@ fn join(
         added: store::now(),
         expires: reply.expires,
         transport: "iroh".into(),
+        lite: Vec::new(),
     });
     ms.save(&d.machines())?;
     let snippet = ssh_config::snippet(&label);
@@ -1346,7 +1353,7 @@ mod tests {
         assert_eq!(p.mode, Some(Mode::Control));
         assert_eq!(p.name.as_deref(), Some("build-box.local"));
         assert!(p.expires.unwrap() > store::now());
-        let PairTarget::Iroh { ticket } = p.target else {
+        let PairTarget::Iroh { ticket, .. } = p.target else {
             panic!("iroh")
         };
         let t: Ticket = ticket.parse().unwrap();

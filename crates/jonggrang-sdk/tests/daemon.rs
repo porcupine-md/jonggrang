@@ -11,8 +11,8 @@ use jg_tunnel::mode::Mode as HostMode;
 use jg_tunnel::store::{Devices, TunnelDir};
 use jg_tunnel::Relay;
 use jonggrang_sdk::{
-    Client, DeviceKey, Error, EventFilter, FileStore, LiteAddr, Machine, Mode, NewTask, PaneEvent,
-    PaneOptions, Relays, Session, TermEvent, TermOptions, Ticket,
+    Client, DeviceKey, Error, EventFilter, FileStore, LiteAddr, Machine, Mode, NewTask, PairCancel,
+    PairProgress, PaneEvent, PaneOptions, Relays, Session, TermEvent, TermOptions, Ticket,
 };
 
 /// A stand-in operator server: MCP over stdio. Tools echo their name,
@@ -625,5 +625,184 @@ async fn pair_from_uri_over_iroh_and_lite() {
     approver.await.unwrap();
     assert!(m.is_lite());
     assert_eq!(m.mode, Mode::ReadOnly);
+    h.d.shutdown().await;
+}
+
+/// Records every [`PairProgress`] a pairing reports.
+#[derive(Clone, Default)]
+struct Steps(std::sync::Arc<std::sync::Mutex<Vec<PairProgress>>>);
+
+impl Steps {
+    fn get(&self) -> Vec<PairProgress> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn pair_with_reports_progress_and_can_be_cancelled() {
+    let h = host().await;
+    // Approved.
+    let mut offer =
+        h.d.offer_pair(HostMode::Control, None, Duration::from_secs(60));
+    let code = offer.code.clone();
+    let approver = tokio::spawn(async move {
+        offer.requests.recv().await.unwrap().answer(Answer::Approve);
+    });
+    let c = client(DeviceKey::generate());
+    let steps = Steps::default();
+    let s = steps.clone();
+    let on = move |p: PairProgress| s.0.lock().unwrap().push(p);
+    timeout(c.pair_with(&ticket(&h), &code, "progress", &on, &PairCancel::new()))
+        .await
+        .unwrap()
+        .unwrap();
+    approver.await.unwrap();
+    assert_eq!(
+        steps.get(),
+        [
+            PairProgress::Connecting,
+            PairProgress::WaitingForApproval,
+            PairProgress::Approved
+        ]
+    );
+
+    // Denied, and the approval timing out (the host's reason says so).
+    for (reason, expired) in [
+        ("not today", false),
+        ("timed out waiting for the host's approval", true),
+    ] {
+        let mut offer =
+            h.d.offer_pair(HostMode::Control, None, Duration::from_secs(60));
+        let code = offer.code.clone();
+        let approver = tokio::spawn(async move {
+            let a = offer.requests.recv().await.unwrap();
+            a.answer(Answer::Deny(reason.into()));
+        });
+        let steps = Steps::default();
+        let s = steps.clone();
+        let on = move |p: PairProgress| s.0.lock().unwrap().push(p);
+        let err = timeout(c.pair_with(&ticket(&h), &code, "progress", &on, &PairCancel::new()))
+            .await
+            .unwrap()
+            .unwrap_err();
+        approver.await.unwrap();
+        assert!(matches!(err, Error::PairRefused(_)), "{err:?}");
+        let last = steps.get().pop().unwrap();
+        assert!(
+            matches!(
+                (&last, expired),
+                (PairProgress::Expired(_), true) | (PairProgress::Denied(_), false)
+            ),
+            "{reason}: {last:?}"
+        );
+    }
+
+    // Cancelled while waiting for approval: nobody answers on the host.
+    let offer =
+        h.d.offer_pair(HostMode::Control, None, Duration::from_secs(60));
+    let cancel = PairCancel::new();
+    let k = cancel.clone();
+    let on = move |p: PairProgress| {
+        if p == PairProgress::WaitingForApproval {
+            k.cancel();
+        }
+    };
+    let err = timeout(c.pair_with(&ticket(&h), &offer.code, "cancelled", &on, &cancel))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "{err:?}");
+    assert_eq!(err.code(), "cancelled");
+    assert!(cancel.is_cancelled());
+    // An already cancelled handle stops before dialling.
+    let steps = Steps::default();
+    let s = steps.clone();
+    let on = move |p: PairProgress| s.0.lock().unwrap().push(p);
+    let err = c
+        .pair_with(&ticket(&h), "AAAA-AAAA", "x", &on, &cancel)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "{err:?}");
+    assert!(steps.get().is_empty());
+    h.d.shutdown().await;
+}
+
+/// A ticket for the host's id with no address at all: with relays,
+/// address lookup and mdns off, an iroh dial fails at once (unreachable).
+fn dead_ticket(h: &Host) -> Ticket {
+    let id: jonggrang_sdk::iroh_base::EndpointId = h.d.id().to_string().parse().unwrap();
+    Ticket::new(jonggrang_sdk::iroh_base::EndpointAddr::new(id))
+}
+
+#[tokio::test]
+async fn an_iroh_machine_falls_back_to_its_lite_addresses() {
+    let h = host_with(true).await;
+    let (c, mut m) = paired(&h, HostMode::Control).await;
+    let c = c.with_mdns(false);
+    m.ticket = dead_ticket(&h).encode();
+    // Without lite addresses the dial is unreachable.
+    let session = c.connect(&m).await.unwrap();
+    let err = timeout(session.operator()).await.unwrap().unwrap_err();
+    assert!(matches!(err, Error::Unreachable(_)), "{err:?}");
+    session.close().await;
+    // With them (an unreachable one first), lite answers, and the session
+    // stays on lite.
+    m.lite = vec!["127.0.0.1:1".into(), lite_addr(&h, true).to_string()];
+    let store = FileStore::new(h._t.path().join("client"));
+    store.save_machine(&m).unwrap();
+    let m = store.machine(&m.name).unwrap();
+    assert_eq!(m.lite.len(), 2);
+    let session = c.connect(&m).await.unwrap();
+    assert_eq!(session.transport(), "iroh");
+    let op = timeout(session.operator()).await.unwrap().unwrap();
+    op.ping().await.unwrap();
+    assert_eq!(session.transport(), "lite");
+    assert!(session.lite_addr().is_some());
+    let op2 = timeout(session.operator()).await.unwrap().unwrap();
+    op2.ping().await.unwrap();
+    session.close().await;
+    h.d.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_iroh_pairing_uri_keeps_its_lite_addresses() {
+    let h = host_with(true).await;
+    let mut offer =
+        h.d.offer_pair(HostMode::Control, None, Duration::from_secs(60));
+    // iroh is unreachable (no address): the URI's lite address pairs.
+    let uri = format!(
+        "jonggrang://pair?v=1&ticket={}&addr={}&code={}",
+        dead_ticket(&h),
+        h.d.lite_addrs()[0],
+        offer.code
+    );
+    let approver = tokio::spawn(async move {
+        offer.requests.recv().await.unwrap().answer(Answer::Approve);
+    });
+    let c = client(DeviceKey::generate()).with_mdns(false);
+    let steps = Steps::default();
+    let s = steps.clone();
+    let on = move |p: PairProgress| s.0.lock().unwrap().push(p);
+    let m = timeout(c.pair_from_uri_with(&uri, "uri device", &on, &PairCancel::new()))
+        .await
+        .unwrap()
+        .unwrap();
+    approver.await.unwrap();
+    // Saved as the iroh host it is, with its lite address kept.
+    assert!(!m.is_lite());
+    assert_eq!(m.id, h.d.id().to_string());
+    assert_eq!(m.ticket, dead_ticket(&h).encode());
+    assert_eq!(m.lite, [h.d.lite_addrs()[0].to_string()]);
+    assert_eq!(steps.get().last(), Some(&PairProgress::Approved));
+    // And it connects (over lite).
+    let session = c.connect(&m).await.unwrap();
+    timeout(session.operator())
+        .await
+        .unwrap()
+        .unwrap()
+        .ping()
+        .await
+        .unwrap();
+    session.close().await;
     h.d.shutdown().await;
 }

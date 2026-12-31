@@ -72,7 +72,7 @@ mod rustcrypto;
 mod terminal;
 pub mod wire;
 
-pub use client::{Client, PairReply, Relays, Session, DIAL_TIMEOUT};
+pub use client::{Client, PairCancel, PairProgress, PairReply, Relays, Session, DIAL_TIMEOUT};
 pub use device::{DeviceKey, FileStore, Machine, Mode, Ticket, TICKET_PREFIX};
 pub use error::{close, Error, Result};
 pub use jonggrang_sdk_core::pair_uri::{PairTarget, PairUri, PairUriError, PAIR_URI_VERSION};

@@ -36,7 +36,9 @@ fn valid_vectors_parse_and_round_trip() {
                 .collect()
         };
         match (&u.target, want["transport"].as_str().unwrap()) {
-            (PairTarget::Iroh { ticket }, "iroh") => {
+            (PairTarget::Iroh { ticket, addrs, ws }, "iroh") => {
+                // The shared vectors give lite addresses only to lite URIs.
+                assert!(addrs.is_empty() && ws.is_empty(), "{about}");
                 assert_eq!(ticket, want["ticket"].as_str().unwrap(), "{about}");
                 let t: Ticket = ticket.parse().unwrap();
                 assert_eq!(t.encode(), *ticket);

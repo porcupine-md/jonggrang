@@ -570,18 +570,44 @@ pub fn connect_ssh_blocking(dir: &store::TunnelDir, host: &str) -> i32 {
 pub fn connect_blocking(dir: &store::TunnelDir, host: &str, kind: StreamKind) -> i32 {
     let run = || -> Result<()> {
         let machines = store::Machines::load(&dir.machines())?;
-        let (_, ticket) = client::resolve_machine(&machines, host)?;
+        let (machine, route) = client::resolve_route(&machines, host)?;
         let key_path = dir.device_key();
         if !key_path.exists() {
             bail!("this machine has no tunnel device key: pair it first (`jonggrang tunnel join <ticket>`)");
         }
         let key = load_or_create_secret_key(&key_path)?;
+        let seed = key.to_bytes();
+        // Lite serves only the operator, pair, term and pane streams.
+        let lite_ok = matches!(kind, StreamKind::Operator);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
         let r = rt.block_on(async {
+            let (ticket, fallback) = match route {
+                client::Route::Lite { host, addrs } => {
+                    if !lite_ok {
+                        bail!("{host} is reached over lite, which serves no {kind} stream (only --operator)", host = machine.map(|m| m.name).unwrap_or_default());
+                    }
+                    let s = client::dial_lite(&addrs, &seed, &host, kind).await?;
+                    return client::proxy_lite(s, kind, tokio::io::stdin(), tokio::io::stdout())
+                        .await;
+                }
+                client::Route::Iroh { ticket, lite } => (ticket, lite),
+            };
             let t = Tunnel::bind(key, client_config(&ticket)).await?;
-            let conn = client::dial_kind(&t, &ticket, kind).await?;
+            let conn = match client::dial_kind(&t, &ticket, kind).await {
+                Ok(c) => c,
+                Err(e) if lite_ok && !fallback.is_empty() => {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), t.close()).await;
+                    let host = client::lite_host(&ticket.id().to_string())?;
+                    let s = client::dial_lite(&fallback, &seed, &host, kind)
+                        .await
+                        .map_err(|l| anyhow::anyhow!("{e:#}; lite: {l:#}"))?;
+                    return client::proxy_lite(s, kind, tokio::io::stdin(), tokio::io::stdout())
+                        .await;
+                }
+                Err(e) => return Err(e),
+            };
             let r = client::proxy_kind(conn.clone(), kind, tokio::io::stdin(), tokio::io::stdout())
                 .await;
             conn.close(daemon::CLOSE_DONE.into(), b"done");

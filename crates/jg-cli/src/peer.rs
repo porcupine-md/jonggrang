@@ -614,7 +614,7 @@ pub fn add_opts(
             }
             let code = Some(u.pair.code.clone()).filter(|c| !c.is_empty());
             match u.pair.target {
-                PairTarget::Iroh { ticket } => {
+                PairTarget::Iroh { ticket, .. } => {
                     Ticket::decode(&ticket)?;
                     (Target::Iroh { ticket }, code, u.pair.name, None)
                 }

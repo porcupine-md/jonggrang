@@ -240,6 +240,18 @@ pub fn command_request(command: &str) -> ExecRequest {
 /// Finds a saved tunnel machine by name, host id (or a unique prefix of 6+
 /// characters) or ticket; a bare ticket that is not saved works too.
 pub fn resolve_machine(machines: &Machines, host: &str) -> Result<(Option<Machine>, Ticket)> {
+    if let Some(m) = machines.machines.iter().find(|m| {
+        m.is_lite()
+            && (m.name == host || m.id == host || (host.len() >= 6 && m.id.starts_with(host)))
+    }) {
+        bail!(
+            "{} is reached over the lite transport ({}), which serves only the operator stream: \
+             use `jonggrang tunnel connect {} --operator`",
+            m.name,
+            m.ticket,
+            m.name
+        );
+    }
     if let Some(m) = machines
         .machines
         .iter()
@@ -261,6 +273,141 @@ pub fn resolve_machine(machines: &Machines, host: &str) -> Result<(Option<Machin
         return Ok((None, Ticket::decode(host)?));
     }
     bail!("{host:?} is not a saved tunnel machine (see `jonggrang tunnel machines`; pair with `jonggrang tunnel join <ticket>`)")
+}
+
+/// How to reach a saved machine: over iroh (with the host's lite addresses
+/// as a fallback, if it has any), or over lite only.
+#[derive(Debug, Clone)]
+pub enum Route {
+    Iroh { ticket: Ticket, lite: Vec<String> },
+    Lite { host: [u8; 32], addrs: Vec<String> },
+}
+
+/// As [`resolve_machine`], for any transport: a machine paired over lite
+/// (`transport: "lite"`, e.g. by the SDK) gives [`Route::Lite`].
+pub fn resolve_route(machines: &Machines, host: &str) -> Result<(Option<Machine>, Route)> {
+    let found = machines
+        .machines
+        .iter()
+        .find(|m| m.name == host || m.id == host || m.ticket == host)
+        .cloned()
+        .or_else(|| {
+            let hits: Vec<&Machine> = machines
+                .machines
+                .iter()
+                .filter(|m| host.len() >= 6 && m.id.starts_with(host))
+                .collect();
+            (hits.len() == 1).then(|| hits[0].clone())
+        });
+    let Some(m) = found else {
+        let (m, ticket) = resolve_machine(machines, host)?;
+        return Ok((
+            m,
+            Route::Iroh {
+                ticket,
+                lite: Vec::new(),
+            },
+        ));
+    };
+    let route = if m.is_lite() {
+        Route::Lite {
+            host: lite_host(&m.id)?,
+            addrs: m.lite_addrs(),
+        }
+    } else {
+        Route::Iroh {
+            ticket: Ticket::decode(&m.ticket)?,
+            lite: m.lite.clone(),
+        }
+    };
+    Ok((Some(m), route))
+}
+
+/// A host id (an iroh endpoint id) as the lite host key.
+pub fn lite_host(id: &str) -> Result<[u8; 32]> {
+    let k: iroh::EndpointId = id
+        .trim()
+        .parse()
+        .map_err(|e| anyhow!("host id {id:?}: {e}"))?;
+    Ok(*k.as_bytes())
+}
+
+/// A lite address (`HOST:PORT` or `ws://HOST:PORT/jonggrang-lite/1`) as a
+/// socket address and whether it is WebSocket.
+pub async fn lite_socket(addr: &str) -> Result<(std::net::SocketAddr, bool)> {
+    let a = addr.trim();
+    let (hp, ws) = match a.strip_prefix("ws://") {
+        Some(rest) => (rest.split('/').next().unwrap_or(""), true),
+        None => (a, false),
+    };
+    let sa = tokio::net::lookup_host(hp)
+        .await
+        .map_err(|e| anyhow!("lite address {a:?}: {e}"))?
+        .next()
+        .ok_or_else(|| anyhow!("lite address {a:?} resolves to nothing"))?;
+    Ok((sa, ws))
+}
+
+/// Dials the lite host `host` on the first of `addrs` that answers, for
+/// stream `kind` (lite serves operator, pair, term and pane), with the
+/// stream header written. `seed`: this device's key bytes.
+pub async fn dial_lite(
+    addrs: &[String],
+    seed: &[u8; 32],
+    host: &[u8; 32],
+    kind: StreamKind,
+) -> Result<tokio::io::DuplexStream> {
+    let mut last = anyhow!("the machine has no lite address");
+    for a in addrs {
+        let (sa, ws) = match lite_socket(a).await {
+            Ok(x) => x,
+            Err(e) => {
+                last = e;
+                continue;
+            }
+        };
+        let dial = crate::lite::dial_stream_on(sa, ws, seed, host, kind.alpn());
+        match tokio::time::timeout(DIAL_TIMEOUT, dial).await {
+            Ok(Ok(mut s)) => {
+                s.write_all(crate::STREAM_HEADER).await?;
+                return Ok(s);
+            }
+            // Not reachable there: try the next address.
+            Ok(Err(e)) if e.downcast_ref::<std::io::Error>().is_some() => {
+                last = anyhow!("lite {a}: {e}");
+            }
+            // The host answered and refused.
+            Ok(Err(e)) => return Err(anyhow!("lite {a}: the host refused: {e}")),
+            Err(_) => last = anyhow!("lite {a}: timed out"),
+        }
+    }
+    Err(last)
+}
+
+/// [`proxy_kind`] over a lite stream from [`dial_lite`]. Lite has no
+/// half-close: the end of `input` ends the connection.
+pub async fn proxy_lite<R, W>(
+    stream: tokio::io::DuplexStream,
+    kind: StreamKind,
+    mut input: R,
+    mut output: W,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let (mut recv, mut send) = tokio::io::split(stream);
+    let up = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut input, &mut send).await;
+        let _ = send.shutdown().await;
+    });
+    let r = tokio::io::copy(&mut recv, &mut output)
+        .await
+        .map(|_| ())
+        .map_err(|e| anyhow!("the {kind} stream broke: {e}"));
+    let _ = output.flush().await;
+    up.abort();
+    r
 }
 
 /// The text for a connection the host closed.
@@ -608,6 +755,106 @@ mod tests {
     }
 
     #[test]
+    fn routes_for_lite_and_iroh_machines() {
+        let key = iroh::SecretKey::generate();
+        let t = Ticket::new(iroh::EndpointAddr::new(key.public()));
+        let id = key.public().to_string();
+        let m = |name: &str, ticket: String, transport: &str, lite: Vec<String>| Machine {
+            name: name.into(),
+            id: id.clone(),
+            ticket,
+            mode: crate::mode::Mode::Control,
+            added: 1,
+            expires: None,
+            transport: transport.into(),
+            lite,
+        };
+        let ms = Machines {
+            machines: vec![m(
+                "box",
+                t.encode(),
+                "iroh",
+                vec!["192.168.1.5:7394".into()],
+            )],
+        };
+        let (_, r) = resolve_route(&ms, "box").unwrap();
+        assert!(
+            matches!(&r, Route::Iroh { ticket, lite } if *ticket == t && lite == &["192.168.1.5:7394"]),
+            "{r:?}"
+        );
+        // Old machines.json entries (no transport, no lite) still parse.
+        let old: Machines = serde_json::from_str(&format!(
+            r#"{{"machines":[{{"name":"a","id":"{id}","ticket":"{}","mode":"control","added":1}}]}}"#,
+            t.encode()
+        ))
+        .unwrap();
+        assert_eq!(old.machines[0].transport, "iroh");
+        assert!(old.machines[0].lite.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("lite"));
+
+        let ms = Machines {
+            machines: vec![m("esp", "10.0.0.2:7394".into(), "lite", vec![])],
+        };
+        let (_, r) = resolve_route(&ms, "esp").unwrap();
+        assert!(
+            matches!(&r, Route::Lite { host, addrs } if host == key.public().as_bytes() && addrs == &["10.0.0.2:7394"]),
+            "{r:?}"
+        );
+        let e = resolve_machine(&ms, "esp").unwrap_err().to_string();
+        assert!(e.contains("--operator"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn lite_addresses_resolve_and_dial_lite_moves_on_while_unreachable() {
+        assert_eq!(
+            lite_socket("127.0.0.1:7394").await.unwrap(),
+            ("127.0.0.1:7394".parse().unwrap(), false)
+        );
+        assert_eq!(
+            lite_socket("ws://127.0.0.1:7394/jonggrang-lite/1")
+                .await
+                .unwrap(),
+            ("127.0.0.1:7394".parse().unwrap(), true)
+        );
+        assert!(lite_socket("nope").await.is_err());
+
+        use crate::daemon::{Daemon, DaemonConfig};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = DaemonConfig::new(crate::store::TunnelDir::new(tmp.path().join("tunnel")));
+        cfg.relay = crate::Relay::Disabled;
+        cfg.address_lookup = false;
+        cfg.mdns = false;
+        cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+        cfg.lite = vec!["127.0.0.1:0".parse().unwrap()];
+        let d = Daemon::start(cfg).await.unwrap();
+        let host = lite_host(&d.id().to_string()).unwrap();
+        let addr = d.lite_addrs()[0];
+        let seed = iroh::SecretKey::generate().to_bytes();
+        // An unreachable address, then the host over WebSocket: the host
+        // answers and refuses this unpaired device.
+        let addrs = vec![
+            "127.0.0.1:1".to_string(),
+            format!("ws://{addr}/jonggrang-lite/1"),
+        ];
+        let s = dial_lite(&addrs, &seed, &host, StreamKind::Operator).await;
+        match s {
+            Err(e) => assert!(e.to_string().contains("refused"), "{e:#}"),
+            Ok(s) => {
+                // The refusal may come as the stream ending instead.
+                let (mut r, _w) = tokio::io::split(s);
+                let mut buf = Vec::new();
+                let _ = r.read_to_end(&mut buf).await;
+                assert!(buf.is_empty());
+            }
+        }
+        let e = dial_lite(&addrs[..1], &seed, &host, StreamKind::Operator)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("127.0.0.1:1"), "{e:#}");
+        d.shutdown().await;
+    }
+
+    #[test]
     fn shim_resolves_saved_machines() {
         let key = iroh::SecretKey::generate();
         let t = Ticket::new(iroh::EndpointAddr::new(key.public()));
@@ -621,6 +868,7 @@ mod tests {
                 added: 1,
                 expires: None,
                 transport: "iroh".into(),
+                lite: Vec::new(),
             }],
         };
         for q in ["box", id.as_str(), &id[..8], t.encode().as_str()] {

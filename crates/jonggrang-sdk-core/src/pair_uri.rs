@@ -5,7 +5,13 @@
 //! ```text
 //! jonggrang://pair?v=1&ticket=jgt1…&code=ABCD-EFGH&mode=control&name=box&expires=1767225600
 //! jonggrang://pair?v=1&lite=1&host=<hex id>&addr=192.168.1.5:7394&ws=ws://…&code=ABCD-EFGH
+//! jonggrang://pair?v=1&ticket=jgt1…&addr=192.168.1.5:7394&code=ABCD-EFGH
 //! ```
+//!
+//! An iroh URI may also carry the host's lite addresses (`addr`, `ws`):
+//! the same host (its id is the ticket's endpoint id) when it also runs
+//! `tunnel up --lite`, for a client without iroh or when iroh is
+//! unreachable.
 //!
 //! The URI carries nothing the printed text does not: the code is still
 //! one-time and short-lived, and the host user still approves the device.
@@ -24,10 +30,15 @@ pub const PAIR_URI_VERSION: u32 = 1;
 /// How the device reaches the host it pairs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PairTarget {
-    /// An iroh host: its ticket (`jgt1…`).
+    /// An iroh host: its ticket (`jgt1…`), and the lite addresses of the
+    /// same host if it also listens on the lite transport.
     Iroh {
         /// The ticket, as `tunnel pair` printed it.
         ticket: String,
+        /// Lite TCP addresses (`HOST:PORT`) of the same host, if any.
+        addrs: Vec<String>,
+        /// Lite WebSocket URLs of the same host, if any.
+        ws: Vec<String>,
     },
     /// A host on the lite transport (`lite=1`).
     Lite {
@@ -203,13 +214,13 @@ impl PairUri {
             None => None,
         };
         let name = get("name").map(ToString::to_string);
+        addrs.retain(|a: &String| !a.is_empty());
+        ws.retain(|a: &String| !a.is_empty());
         let target = if get("lite") == Some("1") {
             let host = get("host").ok_or(PairUriError::Missing("host"))?;
             if host.len() != 64 || !host.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(PairUriError::Invalid("host"));
             }
-            addrs.retain(|a: &String| !a.is_empty());
-            ws.retain(|a: &String| !a.is_empty());
             if addrs.is_empty() && ws.is_empty() {
                 return Err(PairUriError::Missing("addr"));
             }
@@ -222,6 +233,8 @@ impl PairUri {
             let ticket = get("ticket").ok_or(PairUriError::Missing("ticket"))?;
             PairTarget::Iroh {
                 ticket: ticket.to_string(),
+                addrs,
+                ws,
             }
         };
         Ok(PairUri {
@@ -244,7 +257,15 @@ impl PairUri {
             encode_component(v, s);
         };
         match &self.target {
-            PairTarget::Iroh { ticket } => put(&mut s, "ticket", ticket),
+            PairTarget::Iroh { ticket, addrs, ws } => {
+                put(&mut s, "ticket", ticket);
+                for a in addrs {
+                    put(&mut s, "addr", a);
+                }
+                for w in ws {
+                    put(&mut s, "ws", w);
+                }
+            }
             PairTarget::Lite { host, addrs, ws } => {
                 s.push_str("&lite=1");
                 put(&mut s, "host", host);
@@ -295,6 +316,8 @@ mod tests {
         let iroh = PairUri {
             target: PairTarget::Iroh {
                 ticket: "jgt1abc".into(),
+                addrs: vec![],
+                ws: vec![],
             },
             code: "ABCD-EFGH".into(),
             mode: Some(Mode::Control),
@@ -359,6 +382,44 @@ mod tests {
             Err(PairUriError::Invalid("ticket"))
         );
         let ok = p(" JONGGRANG://PAIR/?v=1&ticket=t&code=A&x=y&ticket=u#frag ").unwrap();
-        assert_eq!(ok.target, PairTarget::Iroh { ticket: "t".into() });
+        assert_eq!(
+            ok.target,
+            PairTarget::Iroh {
+                ticket: "t".into(),
+                addrs: vec![],
+                ws: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn an_iroh_uri_carries_lite_addresses() {
+        let u = PairUri {
+            target: PairTarget::Iroh {
+                ticket: "jgt1abc".into(),
+                addrs: vec!["192.168.1.5:7394".into()],
+                ws: vec!["ws://192.168.1.5:7394/jonggrang-lite/1".into()],
+            },
+            code: "ABCD-EFGH".into(),
+            mode: None,
+            name: None,
+            expires: None,
+        };
+        let t = u.to_uri();
+        assert_eq!(
+            t,
+            "jonggrang://pair?v=1&ticket=jgt1abc&addr=192.168.1.5:7394&ws=ws://192.168.1.5:7394/jonggrang-lite/1&code=ABCD-EFGH"
+        );
+        assert_eq!(PairUri::parse(&t).unwrap(), u);
+        // Empty addresses are dropped; without lite=1 it stays an iroh URI.
+        let p = PairUri::parse("jonggrang://pair?v=1&ticket=t&addr=&code=A").unwrap();
+        assert_eq!(
+            p.target,
+            PairTarget::Iroh {
+                ticket: "t".into(),
+                addrs: vec![],
+                ws: vec![]
+            }
+        );
     }
 }

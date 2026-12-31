@@ -10,10 +10,11 @@
 //!   `{"code":C,"ticket":T,"ttl":secs}`, then for the request that gives
 //!   the code `{"request":{"device","name","mode","expires"}}`, answered
 //!   by the client with `{"approve":bool,"reason":R}`; or `{"closed":why}`
-//!   when the offer ends first. Closing the socket cancels the offer. With
-//!   `"lite":true` the first answer also carries `"host_id"` (hex) and
-//!   `"lite"` (the addresses a lite device dials); refused when the daemon
-//!   runs without `--lite`.
+//!   when the offer ends first. Closing the socket cancels the offer. When
+//!   the daemon serves lite (`--lite`) the first answer also carries
+//!   `"host_id"` (hex) and `"lite"` (the addresses a lite device dials), so
+//!   an iroh pairing URI can name them too; `"lite":true` is refused when
+//!   the daemon runs without `--lite`.
 //!
 //! - `{"op":"reload"}` also re-reads `peers.json`; the peer ops
 //!   (`peers`, `peer_invite`, `peer_add`) are in [`peers`].
@@ -111,7 +112,7 @@ async fn handle(d: Daemon, s: UnixStream) -> Result<()> {
             let mut offer = d.offer_pair(mode, expires, ttl);
             let mut first =
                 json!({"code": offer.code, "ticket": offer.ticket.encode(), "ttl": ttl.as_secs()});
-            if lite {
+            if !lite_addrs.is_empty() {
                 first["host_id"] = json!(d.id().to_string());
                 first["lite"] = json!(lite_addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>());
             }

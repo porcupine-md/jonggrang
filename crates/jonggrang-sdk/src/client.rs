@@ -3,7 +3,7 @@
 
 #[cfg(feature = "iroh")]
 use std::net::SocketAddr;
-#[cfg(feature = "iroh")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use jonggrang_sdk_core::{PairTarget, PairUri, StreamKind};
 #[cfg(feature = "iroh")]
 use rustls::crypto::CryptoProvider;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::sync::Notify;
 
 use crate::device::{now, DeviceKey, Machine, Ticket};
 #[cfg(feature = "iroh")]
@@ -30,8 +31,6 @@ use crate::wire;
 /// ALPNs of protocol 1.
 #[cfg(feature = "iroh")]
 pub(crate) const ALPN_PAIR: &[u8] = b"jonggrang/pair/1";
-#[cfg(feature = "iroh")]
-pub(crate) const ALPN_TERM: &[u8] = b"jonggrang/term/1";
 
 /// How long a dial may take before the host counts as unreachable.
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -83,6 +82,85 @@ pub struct Client {
     mdns_fail: bool,
     name: String,
 }
+
+/// Where a pairing stands, reported to the callback of
+/// [`Client::pair_with`], [`Client::pair_lite_with`] and
+/// [`Client::pair_from_uri_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PairProgress {
+    /// Dialling the host (once per address tried).
+    Connecting,
+    /// The request (code and device name) is written: someone on the host
+    /// has to approve it.
+    WaitingForApproval,
+    /// The host approved: the [`Machine`] comes back next.
+    Approved,
+    /// The host refused (wrong or used code, denied), with its reason.
+    Denied(String),
+    /// The code or the approval wait timed out on the host, with its reason.
+    Expired(String),
+}
+
+impl PairProgress {
+    /// The progress for a refusal: `Expired` when the host's reason says
+    /// `timed out` or `expired`, else `Denied`.
+    fn refused(reason: &str) -> PairProgress {
+        let r = reason.to_ascii_lowercase();
+        if r.contains("timed out") || r.contains("expired") {
+            PairProgress::Expired(reason.to_string())
+        } else {
+            PairProgress::Denied(reason.to_string())
+        }
+    }
+}
+
+/// Cancels a pairing in progress: clone it, pass it to a `pair_*_with`
+/// call and [`PairCancel::cancel`] from anywhere. The connection is closed
+/// with close code `DONE` ("pairing cancelled") and the call returns
+/// [`Error::Cancelled`]. Cancelling before the call starts makes it return
+/// at once.
+#[derive(Debug, Clone, Default)]
+pub struct PairCancel(Arc<CancelState>);
+
+#[derive(Debug, Default)]
+struct CancelState {
+    fired: AtomicBool,
+    notify: Notify,
+}
+
+impl PairCancel {
+    /// A handle that has not fired.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cancels every pairing this handle (or a clone) was passed to.
+    pub fn cancel(&self) {
+        self.0.fired.store(true, Ordering::SeqCst);
+        self.0.notify.notify_waiters();
+    }
+
+    /// True once [`PairCancel::cancel`] was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.fired.load(Ordering::SeqCst)
+    }
+
+    /// Resolves when the handle fires.
+    async fn cancelled(&self) {
+        loop {
+            // Created before the check, so a cancel in between still wakes it.
+            let n = self.0.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            n.await;
+        }
+    }
+}
+
+/// The progress callback of the `pair_*_with` calls.
+type OnProgress<'a> = &'a (dyn Fn(PairProgress) + Send + Sync);
 
 /// The host's answer to a pairing request.
 pub use jonggrang_sdk_core::PairReply;
@@ -311,10 +389,42 @@ impl Client {
     /// host's approval timeout). `device_name` is what the host shows and
     /// logs. Returns the [`Machine`] to save (e.g.
     /// [`crate::FileStore::save_machine`]) and later [`Client::connect`] to.
+    /// [`Client::pair_with`] reports progress and can be cancelled.
     #[cfg(feature = "iroh")]
     pub async fn pair(&self, ticket: &Ticket, code: &str, device_name: &str) -> Result<Machine> {
+        self.pair_with(ticket, code, device_name, &|_| {}, &PairCancel::new())
+            .await
+    }
+
+    /// As [`Client::pair`], calling `progress` as the pairing moves on
+    /// ([`PairProgress`]) and stopping with [`Error::Cancelled`] when
+    /// `cancel` fires.
+    ///
+    /// ```no_run
+    /// # async fn demo(client: jonggrang_sdk::Client, t: jonggrang_sdk::Ticket) {
+    /// use jonggrang_sdk::{PairCancel, PairProgress};
+    /// let cancel = PairCancel::new();
+    /// let on = |p: PairProgress| println!("{p:?}");
+    /// let r = client.pair_with(&t, "ABCD-EFGH", "my phone", &on, &cancel).await;
+    /// # }
+    /// ```
+    #[cfg(feature = "iroh")]
+    pub async fn pair_with(
+        &self,
+        ticket: &Ticket,
+        code: &str,
+        device_name: &str,
+        progress: OnProgress<'_>,
+        cancel: &PairCancel,
+    ) -> Result<Machine> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        progress(PairProgress::Connecting);
         let ep = self.bind(ticket).await?;
-        let r = self.pair_on(&ep, ticket, code, device_name).await;
+        let r = self
+            .pair_on(&ep, ticket, code, device_name, progress, cancel)
+            .await;
         ep.close().await;
         r
     }
@@ -326,11 +436,25 @@ impl Client {
         ticket: &Ticket,
         code: &str,
         device_name: &str,
+        progress: OnProgress<'_>,
+        cancel: &PairCancel,
     ) -> Result<Machine> {
-        let conn = dial(ep, ticket, ALPN_PAIR).await?;
+        let conn = tokio::select! {
+            c = dial(ep, ticket, ALPN_PAIR) => c?,
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+        };
         let (send, recv) = open(&conn).await?;
         let conn = Conn::Iroh(conn);
-        let reply = exchange_pair(&conn, Box::new(send), Box::new(recv), code, device_name).await;
+        let reply = exchange_pair(
+            &conn,
+            Box::new(send),
+            Box::new(recv),
+            code,
+            device_name,
+            progress,
+            cancel,
+        )
+        .await;
         conn.close(close::DONE, "paired");
         let id = ticket.host_id();
         machine_from(reply?, id, ticket.encode(), "iroh")
@@ -349,56 +473,158 @@ impl Client {
         code: &str,
         device_name: &str,
     ) -> Result<Machine> {
+        self.pair_lite_with(
+            addr,
+            host_id,
+            code,
+            device_name,
+            &|_| {},
+            &PairCancel::new(),
+        )
+        .await
+    }
+
+    /// As [`Client::pair_lite`], with progress and cancel (see
+    /// [`Client::pair_with`]).
+    pub async fn pair_lite_with(
+        &self,
+        addr: &LiteAddr,
+        host_id: &str,
+        code: &str,
+        device_name: &str,
+        progress: OnProgress<'_>,
+        cancel: &PairCancel,
+    ) -> Result<Machine> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let host = lite::host_key(host_id)?;
-        let (lc, r, mut w) =
-            lite::dial(&self.key, &host, addr, StreamKind::Pair, DIAL_TIMEOUT).await?;
+        progress(PairProgress::Connecting);
+        let (lc, r, mut w) = tokio::select! {
+            d = lite::dial(&self.key, &host, addr, StreamKind::Pair, DIAL_TIMEOUT) => d?,
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+        };
         let conn = Conn::Lite(lc);
         if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut w, wire::STREAM_HEADER).await {
             return Err(conn.error(Error::Closed(e.to_string())).await);
         }
-        let reply = exchange_pair(&conn, Box::new(w), Box::new(r), code, device_name).await;
-        conn.close(close::DONE, "paired");
+        let reply = exchange_pair(
+            &conn,
+            Box::new(w),
+            Box::new(r),
+            code,
+            device_name,
+            progress,
+            cancel,
+        )
+        .await;
+        if !matches!(reply, Err(Error::Cancelled)) {
+            conn.close(close::DONE, "paired");
+        }
         let id = iroh_base::EndpointId::from_bytes(&host)
             .map(|k| k.to_string())
             .unwrap_or_else(|_| host_id.trim().to_string());
         machine_from(reply?, id, addr.to_string(), "lite")
     }
 
+    /// Pairs over lite with the first of `addrs` that answers (moving on
+    /// only while one is unreachable: the code is one-time, so a refusal
+    /// ends it).
+    async fn pair_lite_any(
+        &self,
+        addrs: &[String],
+        host: &str,
+        code: &str,
+        device_name: &str,
+        progress: OnProgress<'_>,
+        cancel: &PairCancel,
+    ) -> Result<Machine> {
+        let mut last = None;
+        for a in addrs {
+            let addr: LiteAddr = match a.parse() {
+                Ok(a) => a,
+                Err(e) => {
+                    last = Some(e);
+                    continue;
+                }
+            };
+            match self
+                .pair_lite_with(&addr, host, code, device_name, progress, cancel)
+                .await
+            {
+                Err(e @ Error::Unreachable(_)) => last = Some(e),
+                r => return r,
+            }
+        }
+        Err(last.unwrap_or_else(|| Error::Invalid("pairing URI without an address".into())))
+    }
+
     /// Pairs with the host a pairing URI names: the `jonggrang://pair?…`
     /// text of the QR code `jonggrang tunnel pair` shows (docs/protocol.md,
-    /// "Pairing URI"). An iroh URI pairs as [`Client::pair`] (needs the
-    /// `iroh` feature); a lite one as [`Client::pair_lite`], trying its TCP
-    /// addresses, then its WebSocket URLs, in order, moving on only while
-    /// one is unreachable (the code is one-time, so a refusal ends it).
+    /// "Pairing URI"). An iroh URI pairs as [`Client::pair`]; a lite one as
+    /// [`Client::pair_lite`], trying its TCP addresses, then its WebSocket
+    /// URLs, in order, moving on only while one is unreachable (the code is
+    /// one-time, so a refusal ends it). An iroh URI's lite addresses
+    /// (`addr`, `ws`) are kept in [`Machine::lite`]; they pair instead when
+    /// the host is unreachable over iroh or this crate has no `iroh`
+    /// feature (the machine is still saved as an iroh one).
     pub async fn pair_from_uri(&self, uri: &str, device_name: &str) -> Result<Machine> {
+        self.pair_from_uri_with(uri, device_name, &|_| {}, &PairCancel::new())
+            .await
+    }
+
+    /// As [`Client::pair_from_uri`], with progress and cancel (see
+    /// [`Client::pair_with`]).
+    pub async fn pair_from_uri_with(
+        &self,
+        uri: &str,
+        device_name: &str,
+        progress: OnProgress<'_>,
+        cancel: &PairCancel,
+    ) -> Result<Machine> {
         let u = PairUri::parse(uri).map_err(|e| Error::Invalid(e.to_string()))?;
         match u.target {
-            #[cfg(feature = "iroh")]
-            PairTarget::Iroh { ticket } => {
+            PairTarget::Iroh { ticket, addrs, ws } => {
                 let t: Ticket = ticket.parse()?;
-                self.pair(&t, &u.code, device_name).await
+                let lite: Vec<String> = addrs.into_iter().chain(ws).collect();
+                #[cfg(feature = "iroh")]
+                let r = match self
+                    .pair_with(&t, &u.code, device_name, progress, cancel)
+                    .await
+                {
+                    Err(Error::Unreachable(m)) if !lite.is_empty() => self
+                        .pair_lite_any(&lite, &t.host_id(), &u.code, device_name, progress, cancel)
+                        .await
+                        .map_err(|e| match e {
+                            Error::Unreachable(l) => Error::Unreachable(format!("{m}; lite: {l}")),
+                            e => e,
+                        }),
+                    r => r,
+                };
+                #[cfg(not(feature = "iroh"))]
+                let r = if lite.is_empty() {
+                    Err(Error::Invalid(
+                        "this pairing URI names an iroh host without lite addresses: it needs \
+                         an iroh client (the `iroh` feature)"
+                            .into(),
+                    ))
+                } else {
+                    self.pair_lite_any(&lite, &t.host_id(), &u.code, device_name, progress, cancel)
+                        .await
+                };
+                let mut m = r?;
+                m.ticket = t.encode();
+                m.transport = "iroh".into();
+                m.lite = lite;
+                Ok(m)
             }
-            #[cfg(not(feature = "iroh"))]
-            PairTarget::Iroh { .. } => Err(Error::Invalid(
-                "this pairing URI names an iroh host: it needs an iroh client (the `iroh` feature)"
-                    .into(),
-            )),
             PairTarget::Lite { host, addrs, ws } => {
-                let mut last = None;
-                for a in addrs.iter().chain(ws.iter()) {
-                    let addr: LiteAddr = match a.parse() {
-                        Ok(a) => a,
-                        Err(e) => {
-                            last = Some(e);
-                            continue;
-                        }
-                    };
-                    match self.pair_lite(&addr, &host, &u.code, device_name).await {
-                        Err(e @ Error::Unreachable(_)) => last = Some(e),
-                        r => return r,
-                    }
-                }
-                Err(last.unwrap_or_else(|| Error::Invalid("pairing URI without an address".into())))
+                let all: Vec<String> = addrs.into_iter().chain(ws).collect();
+                let mut m = self
+                    .pair_lite_any(&all, &host, &u.code, device_name, progress, cancel)
+                    .await?;
+                m.lite = all.into_iter().filter(|a| *a != m.ticket).collect();
+                Ok(m)
             }
         }
     }
@@ -409,25 +635,54 @@ impl Client {
     /// A machine with `transport: "lite"` is dialled over lite (see
     /// [`Client::pair_lite`]).
     pub async fn connect(&self, machine: &Machine) -> Result<Session> {
+        let lite = machine.lite_addrs();
         if machine.is_lite() {
-            return self.connect_lite(&machine.lite_addr()?, &machine.id);
+            if lite.is_empty() {
+                machine.lite_addr()?;
+            }
+            return self.connect_lite_any(lite, &machine.id);
         }
         #[cfg(feature = "iroh")]
-        return self.connect_ticket(&machine.ticket()?).await;
+        {
+            let mut s = self.connect_ticket(&machine.ticket()?).await?;
+            if let (Target::Iroh { fallback, .. }, false) = (&mut s.target, lite.is_empty()) {
+                // A host id that is no lite key leaves iroh only.
+                if let Ok(host) = lite::host_key(&machine.id) {
+                    *fallback = Some(LiteFallback {
+                        key: self.key.clone(),
+                        host,
+                        addrs: lite,
+                        prefer: Arc::new(AtomicBool::new(false)),
+                    });
+                }
+            }
+            Ok(s)
+        }
         #[cfg(not(feature = "iroh"))]
-        Err(Error::Invalid(format!(
-            "{} is an iroh host: jonggrang-sdk was built without the iroh feature",
-            machine.name
-        )))
+        {
+            if !lite.is_empty() {
+                return self.connect_lite_any(lite, &machine.id);
+            }
+            Err(Error::Invalid(format!(
+                "{} is an iroh host without lite addresses: jonggrang-sdk was built without the \
+                 iroh feature",
+                machine.name
+            )))
+        }
     }
 
     /// A session with a host over the lite transport, by its address and
     /// host id. Nothing is dialled until a stream is opened.
     pub fn connect_lite(&self, addr: &LiteAddr, host_id: &str) -> Result<Session> {
+        self.connect_lite_any(vec![addr.clone()], host_id)
+    }
+
+    /// A lite session that tries `addrs` in order on each stream.
+    fn connect_lite_any(&self, addrs: Vec<LiteAddr>, host_id: &str) -> Result<Session> {
         Ok(Session {
             target: Target::Lite {
                 key: self.key.clone(),
-                addr: addr.clone(),
+                addrs,
                 host: lite::host_key(host_id)?,
             },
             client_name: self.name.clone(),
@@ -442,6 +697,7 @@ impl Client {
             target: Target::Iroh {
                 ep,
                 ticket: ticket.clone(),
+                fallback: None,
             },
             client_name: self.name.clone(),
         })
@@ -464,12 +720,96 @@ pub struct Session {
 #[derive(Debug, Clone)]
 enum Target {
     #[cfg(feature = "iroh")]
-    Iroh { ep: Endpoint, ticket: Ticket },
+    Iroh {
+        ep: Endpoint,
+        ticket: Ticket,
+        /// The machine's lite addresses, tried when iroh is unreachable.
+        fallback: Option<LiteFallback>,
+    },
     Lite {
         key: DeviceKey,
-        addr: LiteAddr,
+        /// Tried in order while unreachable.
+        addrs: Vec<LiteAddr>,
         host: [u8; 32],
     },
+}
+
+/// The lite addresses of an iroh machine ([`Machine::lite`]).
+#[cfg(feature = "iroh")]
+#[derive(Debug, Clone)]
+struct LiteFallback {
+    key: DeviceKey,
+    host: [u8; 32],
+    addrs: Vec<LiteAddr>,
+    /// Set once iroh was unreachable and lite answered: later streams of
+    /// this session go straight to lite.
+    prefer: Arc<AtomicBool>,
+}
+
+/// A dialled stream: an iroh connection (streams not open yet) or a lite
+/// stream with its header written.
+#[cfg(feature = "iroh")]
+enum Dialed {
+    Iroh(Connection),
+    Lite(Conn, StreamWrite, StreamRead),
+}
+
+/// Opens a lite stream of `kind` on the first of `addrs` that answers.
+async fn lite_stream(
+    key: &DeviceKey,
+    host: &[u8; 32],
+    addrs: &[LiteAddr],
+    kind: StreamKind,
+) -> Result<(Conn, StreamWrite, StreamRead)> {
+    let mut last = None;
+    for addr in addrs {
+        match lite::dial(key, host, addr, kind, DIAL_TIMEOUT).await {
+            Ok((lc, r, mut w)) => {
+                let conn = Conn::Lite(lc);
+                if let Err(e) =
+                    tokio::io::AsyncWriteExt::write_all(&mut w, wire::STREAM_HEADER).await
+                {
+                    return Err(conn.error(Error::Closed(e.to_string())).await);
+                }
+                return Ok((conn, Box::new(w), Box::new(r)));
+            }
+            Err(e @ Error::Unreachable(_)) => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| Error::Invalid("no lite address".into())))
+}
+
+/// Dials `kind` over iroh, or over the fallback's lite addresses when iroh
+/// is unreachable (or was, earlier in this session).
+#[cfg(feature = "iroh")]
+async fn dial_or_fallback(
+    ep: &Endpoint,
+    ticket: &Ticket,
+    fallback: &Option<LiteFallback>,
+    kind: StreamKind,
+) -> Result<Dialed> {
+    if let Some(f) = fallback
+        .as_ref()
+        .filter(|f| f.prefer.load(Ordering::SeqCst))
+    {
+        let (c, w, r) = lite_stream(&f.key, &f.host, &f.addrs, kind).await?;
+        return Ok(Dialed::Lite(c, w, r));
+    }
+    match (dial(ep, ticket, kind.alpn()).await, fallback) {
+        (Ok(c), _) => Ok(Dialed::Iroh(c)),
+        (Err(Error::Unreachable(m)), Some(f)) => {
+            match lite_stream(&f.key, &f.host, &f.addrs, kind).await {
+                Ok((c, w, r)) => {
+                    f.prefer.store(true, Ordering::SeqCst);
+                    Ok(Dialed::Lite(c, w, r))
+                }
+                Err(Error::Unreachable(l)) => Err(Error::Unreachable(format!("{m}; lite: {l}"))),
+                Err(e) => Err(e),
+            }
+        }
+        (Err(e), _) => Err(e),
+    }
 }
 
 impl Session {
@@ -482,20 +822,35 @@ impl Session {
         }
     }
 
-    /// The host's lite address (`None` over iroh).
+    /// The host's (first) lite address: `None` over iroh, unless the
+    /// session fell back to the machine's lite addresses.
     pub fn lite_addr(&self) -> Option<&LiteAddr> {
         match &self.target {
-            Target::Lite { addr, .. } => Some(addr),
+            Target::Lite { addrs, .. } => addrs.first(),
             #[cfg(feature = "iroh")]
-            Target::Iroh { .. } => None,
+            Target::Iroh { fallback, .. } => fallback
+                .as_ref()
+                .filter(|f| f.prefer.load(Ordering::SeqCst))
+                .and_then(|f| f.addrs.first()),
         }
     }
 
-    /// How this session reaches the host: `iroh` or `lite`.
+    /// How this session reaches the host: `iroh` or `lite` (also for an
+    /// iroh machine once iroh was unreachable and its lite addresses
+    /// answered).
     pub fn transport(&self) -> &'static str {
         match &self.target {
             #[cfg(feature = "iroh")]
-            Target::Iroh { .. } => "iroh",
+            Target::Iroh { fallback, .. } => {
+                if fallback
+                    .as_ref()
+                    .is_some_and(|f| f.prefer.load(Ordering::SeqCst))
+                {
+                    "lite"
+                } else {
+                    "iroh"
+                }
+            }
             Target::Lite { .. } => "lite",
         }
     }
@@ -504,21 +859,18 @@ impl Session {
     async fn stream(&self, kind: StreamKind) -> Result<(Conn, StreamWrite, StreamRead)> {
         match &self.target {
             #[cfg(feature = "iroh")]
-            Target::Iroh { ep, ticket } => {
-                let conn = dial(ep, ticket, kind.alpn()).await?;
-                let (send, recv) = open(&conn).await?;
-                Ok((Conn::Iroh(conn), Box::new(send), Box::new(recv)))
-            }
-            Target::Lite { key, addr, host } => {
-                let (lc, r, mut w) = lite::dial(key, host, addr, kind, DIAL_TIMEOUT).await?;
-                let conn = Conn::Lite(lc);
-                if let Err(e) =
-                    tokio::io::AsyncWriteExt::write_all(&mut w, wire::STREAM_HEADER).await
-                {
-                    return Err(conn.error(Error::Closed(e.to_string())).await);
+            Target::Iroh {
+                ep,
+                ticket,
+                fallback,
+            } => match dial_or_fallback(ep, ticket, fallback, kind).await? {
+                Dialed::Iroh(conn) => {
+                    let (send, recv) = open(&conn).await?;
+                    Ok((Conn::Iroh(conn), Box::new(send), Box::new(recv)))
                 }
-                Ok((conn, Box::new(w), Box::new(r)))
-            }
+                Dialed::Lite(c, w, r) => Ok((c, w, r)),
+            },
+            Target::Lite { key, addrs, host } => lite_stream(key, host, addrs, kind).await,
         }
     }
 
@@ -560,17 +912,25 @@ impl Session {
         crate::terminal::check(&opts)?;
         match &self.target {
             #[cfg(feature = "iroh")]
-            Target::Iroh { ep, ticket } => {
-                let conn = dial(ep, ticket, ALPN_TERM).await?;
-                let (send, recv) = open(&conn).await?;
-                Terminal::start(
-                    Conn::Iroh(conn),
-                    TermSend::Iroh(send),
-                    Box::new(recv),
-                    &opts,
-                )
-                .await
-            }
+            Target::Iroh {
+                ep,
+                ticket,
+                fallback,
+            } => match dial_or_fallback(ep, ticket, fallback, StreamKind::Term).await? {
+                Dialed::Iroh(conn) => {
+                    let (send, recv) = open(&conn).await?;
+                    Terminal::start(
+                        Conn::Iroh(conn),
+                        TermSend::Iroh(send),
+                        Box::new(recv),
+                        &opts,
+                    )
+                    .await
+                }
+                Dialed::Lite(conn, send, recv) => {
+                    Terminal::start(conn, TermSend::Lite(send), recv, &opts).await
+                }
+            },
             Target::Lite { .. } => {
                 let (conn, send, recv) = self.stream(StreamKind::Term).await?;
                 Terminal::start(conn, TermSend::Lite(send), recv, &opts).await
@@ -627,6 +987,8 @@ async fn exchange_pair(
     recv: StreamRead,
     code: &str,
     device_name: &str,
+    progress: OnProgress<'_>,
+    cancel: &PairCancel,
 ) -> Result<PairReply> {
     let req = PairRequest {
         code: code.into(),
@@ -635,9 +997,26 @@ async fn exchange_pair(
     if let Err(e) = wire::write_json(&mut send, &req).await {
         return Err(conn.error(Error::Closed(e.to_string())).await);
     }
+    progress(PairProgress::WaitingForApproval);
     let mut r = BufReader::new(recv);
-    match wire::read_json(&mut r).await {
-        Ok(Some(reply)) => Ok(reply),
+    let read = tokio::select! {
+        read = wire::read_json::<PairReply, _>(&mut r) => read,
+        _ = cancel.cancelled() => {
+            conn.close(close::DONE, "pairing cancelled");
+            return Err(Error::Cancelled);
+        }
+    };
+    match read {
+        Ok(Some(reply)) => {
+            if reply.ok {
+                progress(PairProgress::Approved);
+            } else {
+                progress(PairProgress::refused(
+                    reply.error.as_deref().unwrap_or("no reason given"),
+                ));
+            }
+            Ok(reply)
+        }
         Ok(None) => Err(conn
             .error(Error::Closed("no answer from the host".into()))
             .await),
@@ -663,6 +1042,7 @@ fn machine_from(reply: PairReply, id: String, ticket: String, transport: &str) -
         added: now(),
         expires: reply.expires,
         transport: transport.into(),
+        lite: Vec::new(),
     })
 }
 

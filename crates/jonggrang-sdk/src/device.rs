@@ -142,6 +142,13 @@ pub struct Machine {
     /// How it is reached: `iroh`, or `lite` ([`crate::Client::pair_lite`]).
     #[serde(default = "iroh_transport")]
     pub transport: String,
+    /// Lite addresses of the same host ([`crate::LiteAddr`] text), for an
+    /// iroh host that also listens on the lite transport: from a pairing
+    /// URI's `addr`/`ws`. [`crate::Client::connect`] falls back to them
+    /// when iroh is unreachable or this crate has no `iroh` feature. Left
+    /// out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lite: Vec<String>,
 }
 
 fn iroh_transport() -> String {
@@ -174,6 +181,22 @@ impl Machine {
             )));
         }
         self.ticket.parse()
+    }
+
+    /// Every lite address to try, in order: a `lite` machine's own address
+    /// first, then [`Machine::lite`]; duplicates and entries that do not
+    /// parse are skipped.
+    pub fn lite_addrs(&self) -> Vec<crate::LiteAddr> {
+        let own = self.is_lite().then_some(&self.ticket);
+        let mut v: Vec<crate::LiteAddr> = Vec::new();
+        for a in own.into_iter().chain(self.lite.iter()) {
+            if let Ok(a) = a.parse::<crate::LiteAddr>() {
+                if !v.contains(&a) {
+                    v.push(a);
+                }
+            }
+        }
+        v
     }
 }
 
@@ -409,6 +432,28 @@ mod tests {
         assert_eq!(t.host_id(), key.public().to_string());
         assert!(matches!(Ticket::decode("nope"), Err(Error::Invalid(_))));
         assert!(Ticket::decode("jgt1!!").is_err());
+    }
+
+    #[test]
+    fn machines_keep_lite_addresses_and_old_files_parse() {
+        let old = r#"{"name":"a","id":"x","ticket":"jgt1x","mode":"control","added":1}"#;
+        let m: Machine = serde_json::from_str(old).unwrap();
+        assert!(m.lite.is_empty() && !m.is_lite());
+        assert!(m.lite_addrs().is_empty());
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(!text.contains("lite"), "{text}");
+        let mut m2 = m.clone();
+        m2.lite = vec![
+            "192.168.1.5:7394".into(),
+            "ws://192.168.1.5:7394/jonggrang-lite/1".into(),
+            "192.168.1.5:7394".into(),
+        ];
+        let back: Machine = serde_json::from_str(&serde_json::to_string(&m2).unwrap()).unwrap();
+        assert_eq!(back, m2);
+        assert_eq!(m2.lite_addrs().len(), 2);
+        m2.transport = "lite".into();
+        m2.ticket = "10.0.0.2:7394".into();
+        assert_eq!(m2.lite_addrs()[0].to_string(), "10.0.0.2:7394");
     }
 
     #[test]

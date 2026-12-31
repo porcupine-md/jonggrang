@@ -768,7 +768,18 @@ pub async fn dial_stream(
     host_id: &[u8; 32],
     alpn: &[u8],
 ) -> Result<tokio::io::DuplexStream> {
-    let (mut reader, mut writer) = connect_raw(addr, false).await?;
+    dial_stream_on(addr, false, seed, host_id, alpn).await
+}
+
+/// [`dial_stream`] over raw TCP or (`websocket`) WebSocket on [`WS_PATH`].
+pub async fn dial_stream_on(
+    addr: SocketAddr,
+    websocket: bool,
+    seed: &[u8; 32],
+    host_id: &[u8; 32],
+    alpn: &[u8],
+) -> Result<tokio::io::DuplexStream> {
+    let (mut reader, mut writer) = connect_raw(addr, websocket).await?;
     let mut init = Initiator::new(seed, host_id, random_bytes()).map_err(|e| anyhow!("{e}"))?;
     let msg = init
         .hello_alpn(alpn, HOST_MAX_RECORD)

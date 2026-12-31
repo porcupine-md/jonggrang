@@ -161,6 +161,7 @@ pub(super) fn pair(host: &TunnelDir, client: &TunnelDir, d: &Daemon, mode: Mode)
             added: 1,
             expires: None,
             transport: "iroh".into(),
+            lite: Vec::new(),
         }],
     }
     .save(&client.machines())
@@ -197,6 +198,7 @@ fn tunnel_attach_bridges_a_sandbox_session_over_iroh() {
             added: 1,
             expires: None,
             transport: "iroh".into(),
+            lite: Vec::new(),
         }],
     }
     .save(&client.machines())
