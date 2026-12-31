@@ -208,6 +208,8 @@ pub struct HeadlessServer {
     next_client_id: u64,
     /// The client currently driving session-wide host presentation and side effects.
     foreground_client_id: Option<u64>,
+    /// Per-pane limit on `jonggrang open` requests.
+    open_rate_limiter: crate::protocol::open_url::OpenRateLimiter,
     /// Ephemeral shell connection controlling PTY geometry for each stable tab id.
     tab_geometry_controllers: HashMap<String, u64>,
     /// Stable tab id whose viewers may see and interact with the one terminal popup.
@@ -377,6 +379,7 @@ impl HeadlessServer {
             #[cfg(unix)]
             next_client_id: 1,
             foreground_client_id: None,
+            open_rate_limiter: Default::default(),
             tab_geometry_controllers: HashMap::new(),
             popup_owner_tab_id: None,
             client_shell_boot_id: format!(
@@ -1668,6 +1671,33 @@ impl HeadlessServer {
     }
 
     /// Sends a client-local side effect to the foreground client only.
+    /// `jonggrang open` from a pane: rate-limit it per pane, then hand the URL
+    /// to the foreground (most recently active) client only. That client
+    /// applies its `[open]` policy.
+    pub(crate) fn route_open_request(
+        &mut self,
+        request: crate::protocol::open_url::OpenRequest,
+        now: Instant,
+    ) -> crate::protocol::open_url::OpenResult {
+        use crate::protocol::open_url::{url_message, OpenResult, OPEN_RATE_LIMIT};
+
+        let pane = request.pane_id.clone().unwrap_or_default();
+        if !self.open_rate_limiter.allow(&pane, now) {
+            return OpenResult::refused(
+                "rate_limited",
+                format!("this pane already opened {OPEN_RATE_LIMIT} links in the last minute"),
+            );
+        }
+        if self.foreground_client_id.is_none() {
+            return OpenResult::refused("no_client", "no client is attached to this session");
+        }
+        if self.send_to_foreground_client(url_message(&request)) {
+            OpenResult::delivered()
+        } else {
+            OpenResult::refused("no_client", "the attached client went away")
+        }
+    }
+
     fn send_to_foreground_client(&mut self, msg: ServerMessage) -> bool {
         let Some(client_id) = self.foreground_client_id else {
             return false;
@@ -2675,6 +2705,10 @@ impl HeadlessServer {
                     return false;
                 };
                 client.take_deferred_render() != DeferredRender::None
+            }
+            ServerEvent::OpenUrlRequest { request, reply } => {
+                let _ = reply.send(self.route_open_request(request, Instant::now()));
+                false
             }
             ServerEvent::QuitSignal => {
                 // The quit check at the top of the loop handles this.

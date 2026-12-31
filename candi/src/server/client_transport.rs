@@ -531,6 +531,12 @@ impl ClientWriterQueue {
 /// Internal event sent from client transport threads to the main event loop.
 #[derive(Debug)]
 pub(crate) enum ServerEvent {
+    /// `jonggrang open` in a pane asked to open a URL on the attached client.
+    /// The loop answers on `reply`.
+    OpenUrlRequest {
+        request: crate::protocol::open_url::OpenRequest,
+        reply: std::sync::mpsc::Sender<crate::protocol::open_url::OpenResult>,
+    },
     /// A new client completed the handshake.
     ClientConnected {
         client_id: u64,
@@ -804,6 +810,48 @@ fn set_client_recv_timeout(
 ///
 /// Reads the `TerminalHello` or `ClientShellHello` message, validates the version,
 /// sends `Welcome`, and then enters a read loop forwarding messages to the server event channel.
+/// How long an opener waits for the server loop to route its request.
+const OPEN_REQUEST_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One-shot open request (see `protocol::open_url`): validate, hand it to the
+/// server loop, write its answer and close. Never registers a client.
+fn handle_open_request(
+    stream: &mut LocalStream,
+    client_id: u64,
+    data: &str,
+    server_event_tx: &mpsc::Sender<ServerEvent>,
+) {
+    use crate::protocol::open_url::{result_message, validate_url, OpenRequest, OpenResult};
+
+    let result = match serde_json::from_str::<OpenRequest>(data) {
+        Err(error) => OpenResult::refused("invalid", format!("invalid open request: {error}")),
+        Ok(request) => match validate_url(&request.url) {
+            Err(message) => OpenResult::refused("invalid", message),
+            Ok(()) => {
+                let (reply, answer) = std::sync::mpsc::channel();
+                if server_event_tx
+                    .blocking_send(ServerEvent::OpenUrlRequest { request, reply })
+                    .is_err()
+                {
+                    OpenResult::refused("server_unavailable", "the candi server is stopping")
+                } else {
+                    answer
+                        .recv_timeout(OPEN_REQUEST_REPLY_TIMEOUT)
+                        .unwrap_or_else(|_| {
+                            OpenResult::refused("timeout", "the candi server did not answer")
+                        })
+                }
+            }
+        },
+    };
+    debug!(
+        client_id,
+        delivered = result.delivered,
+        "answered open request"
+    );
+    let _ = protocol::write_message(stream, &result_message(&result));
+}
+
 pub(crate) fn handle_client_handshake(
     mut stream: LocalStream,
     client_id: u64,
@@ -926,6 +974,12 @@ pub(crate) fn handle_client_handshake(
                     hello.surface_scroll,
                 )),
             )
+        }
+        ClientMessage::EndpointControl { kind, data }
+            if kind == crate::protocol::open_url::OPEN_REQUEST_KIND =>
+        {
+            handle_open_request(&mut stream, client_id, &data, server_event_tx);
+            return Ok(());
         }
         ClientMessage::ClientShellHello { .. } => {
             let welcome = ServerMessage::Welcome {

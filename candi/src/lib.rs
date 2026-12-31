@@ -454,6 +454,14 @@ const DEFAULT_CONFIG: &str = r##"# candi configuration
 # local = "allow"
 # remote = "ask"
 
+[open]
+# What happens when a program in a pane opens a link (`jonggrang open`,
+# $BROWSER). "allow" opens it in this machine's browser, "ask" shows a y/n
+# prompt with the full URL, "off" drops it. Only http(s) URLs are sent.
+# `--open allow|ask|off` overrides both for one attach.
+# local = "allow"
+# remote = "ask"
+
 [experimental]
 # Allow launching candi from inside a candi-managed pane.
 # allow_nested = false
@@ -588,6 +596,16 @@ pub(crate) fn process_args() -> Vec<String> {
 /// (space-separated) next to `CANDI_BIN_PATH`. Call before [`run`].
 pub fn set_launch_prefix(args: Vec<String>) {
     let _ = LAUNCH_PREFIX.set(args);
+}
+
+pub use protocol::open_url::{OpenRequest as OpenUrlRequest, OpenResult as OpenUrlResult};
+
+/// Ask the candi server this process runs under (the pane's
+/// `CANDI_SOCKET_PATH`) to open `request.url` on its most recently active
+/// attached client (`jonggrang open`). `delivered: false` with `no_client`
+/// means nobody is attached; an `Err` means no candi server answered.
+pub fn request_open_url(request: &OpenUrlRequest) -> io::Result<OpenUrlResult> {
+    client::open_url::send_open_request(&server::socket_paths::client_socket_path(), request)
 }
 
 /// Extra env vars for the local client process of `--remote` attaches

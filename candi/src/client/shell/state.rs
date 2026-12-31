@@ -727,6 +727,9 @@ pub(super) struct ClientConfirmCloseOverlay {
     /// A pane's OSC 52 clipboard write waiting for `y` (clipboard policy
     /// `ask`). Confirming writes these bytes to the local clipboard.
     pub(super) clipboard_write: Option<Box<ClipboardWrite>>,
+    /// A URL a pane asked to open here (`jonggrang open`, open policy
+    /// `ask`). Confirming opens it with the system opener.
+    pub(super) open_url: Option<String>,
 }
 
 /// The bytes a pane asked to copy (OSC 52), held until the user answers.

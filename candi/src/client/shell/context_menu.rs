@@ -956,6 +956,7 @@ impl ClientShellState {
                             session_action: None,
                             jonggrang_confirm: None,
                             clipboard_write: None,
+                            open_url: None,
                         },
                     ));
                 }

@@ -1842,6 +1842,7 @@ impl ClientShellState {
                 session_action: None,
                 jonggrang_confirm: None,
                 clipboard_write: None,
+                open_url: None,
             },
         ));
     }
@@ -2040,6 +2041,7 @@ impl ClientShellState {
                         session_action: None,
                         jonggrang_confirm: Some(Box::new(confirm)),
                         clipboard_write: None,
+                        open_url: None,
                     },
                 ));
             }

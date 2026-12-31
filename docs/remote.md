@@ -217,6 +217,56 @@ To try both:
 The `remote-drop` and `remote-image-paste` [e2e scenarios](e2e.md) cover
 both.
 
+### Opening links on this machine
+
+A program on the host that opens a browser normally tries to open it on the
+host, where there is none. Examples: `claude` login, `gh auth login --web`,
+`npm login`, docs links. In a candi pane, links open on the machine you
+attached from instead:
+
+- `jonggrang open <URL|FILE>...` opens a link for you. Inside a candi pane, an
+  http(s) URL goes to your attached client. Outside candi, with no client
+  attached, or when the server is too old to forward links, it opens with this
+  machine's opener (xdg-open or wslview, `open`, or the Windows URL handler)
+  and says so. It exits non-zero when nothing could open the link.
+- Every pane gets `BROWSER` pointing at a small script that runs
+  `jonggrang open`, so tools that honour `$BROWSER` go through it. Panes also
+  get `JONGGRANG_OPEN=1`. candi keeps your own `BROWSER` if you set it under
+  candi's pane env config.
+- Only `http://` and `https://` URLs travel to the client. A file opens on the
+  machine that has it, which is the host for a remote pane. Other schemes are
+  refused.
+- URLs longer than 2048 bytes are refused. Each pane can send at most 5 links
+  a minute.
+- With several clients attached, only the most recently active one opens the
+  link.
+
+The open policy works like the clipboard policy (see [Security](#security)):
+
+| Policy | What happens |
+|---|---|
+| `allow` | the link opens in your browser |
+| `ask` | a prompt shows the full URL and the pane or agent that asked. `y` opens it, `n` or Esc drops it; Enter does nothing |
+| `off` | the link is dropped |
+
+The default is `ask` for remote sessions and `allow` for local ones. When
+another dialog is open, an `ask` link is dropped. The client checks the URL
+again before it opens anything and never passes it through a shell.
+
+| Scope | How |
+|---|---|
+| one attach | `jonggrang attach --open allow` (or `ask`, `off`), local or with `--remote` |
+| always | `remote = "ask"` and `local = "allow"` under `[open]` in candi's config |
+
+```toml
+[open]
+local = "allow"
+remote = "ask"
+```
+
+An older client ignores the request, so nothing opens. An older server makes
+`jonggrang open` fall back to the host's own opener.
+
 ### Security
 
 The host runs programs you did not write, agents included. Two things stop

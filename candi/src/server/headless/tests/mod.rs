@@ -127,6 +127,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         #[cfg(unix)]
         next_client_id: 1,
         foreground_client_id: None,
+        open_rate_limiter: Default::default(),
         tab_geometry_controllers: HashMap::new(),
         popup_owner_tab_id: None,
         client_shell_boot_id: "test-boot".into(),
@@ -8427,5 +8428,60 @@ fn failed_workspace_create_does_not_shut_down_the_server() {
     assert!(!server.app.state.should_quit);
     assert!(!server.shutting_down);
     assert_eq!(server.app.state.workspaces.len(), workspaces_before);
+    shutdown_test_runtimes(&mut server);
+}
+
+fn open_request(pane: &str) -> crate::protocol::open_url::OpenRequest {
+    crate::protocol::open_url::OpenRequest {
+        url: "https://example.com/device".into(),
+        pane_id: Some(pane.into()),
+        agent: Some("worker-1".into()),
+    }
+}
+
+#[test]
+fn open_request_reaches_only_the_foreground_client_and_is_rate_limited() {
+    use crate::protocol::open_url::{OPEN_RATE_LIMIT, OPEN_URL_KIND};
+
+    let mut server = test_headless_server();
+    let now = Instant::now();
+    // Detached: nobody to open it.
+    let result = server.route_open_request(open_request("p_9"), now);
+    assert_eq!(result.error.as_deref(), Some("no_client"));
+
+    let (mut server, control_rx) = window_title_test_server();
+    let result = server.route_open_request(open_request("p_1"), now);
+    assert!(result.delivered, "{result:?}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got = None;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(bytes) = control_rx.recv_timeout(remaining) else {
+            break;
+        };
+        if let ServerMessage::EndpointControl { kind, data } = read_server_message(bytes) {
+            if kind == OPEN_URL_KIND {
+                got = Some(data);
+                break;
+            }
+        }
+    }
+    let request: crate::protocol::open_url::OpenRequest =
+        serde_json::from_str(&got.expect("open control sent to the client")).unwrap();
+    assert_eq!(request, open_request("p_1"));
+
+    for _ in 1..OPEN_RATE_LIMIT {
+        assert!(
+            server
+                .route_open_request(open_request("p_1"), now)
+                .delivered
+        );
+    }
+    let limited = server.route_open_request(open_request("p_1"), now);
+    assert_eq!(limited.error.as_deref(), Some("rate_limited"));
+    assert!(
+        server
+            .route_open_request(open_request("p_2"), now)
+            .delivered
+    );
     shutdown_test_runtimes(&mut server);
 }

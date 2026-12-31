@@ -1208,6 +1208,27 @@ fn render_confirm_close_overlay(
                 .collect();
             (width, lines)
         }
+        // An open request: the full URL, hard-wrapped (it has no spaces),
+        // as far as the screen allows.
+        None if c.open_url.is_some() => {
+            let width = 100.min(b.area.width.saturating_sub(4));
+            let text_width = width.saturating_sub(4).max(8) as usize;
+            let max_lines = b.area.height.saturating_sub(9).max(3) as usize;
+            let mut lines: Vec<String> = Vec::new();
+            for line in c.detail.lines() {
+                if line.starts_with("  ") {
+                    lines.extend(wrap_chars(line, text_width));
+                } else {
+                    lines.extend(wrap_plain(line, text_width));
+                }
+            }
+            if lines.len() > max_lines {
+                let hidden = lines.len() - max_lines + 1;
+                lines.truncate(max_lines - 1);
+                lines.push(format!("… ({hidden} more lines do not fit this window)"));
+            }
+            (width, lines)
+        }
         // Any other confirm: its detail wrapped at word boundaries, so a
         // long one grows the dialog instead of being cut at its edge.
         None => {
@@ -1253,8 +1274,14 @@ fn render_confirm_close_overlay(
         .jonggrang_confirm
         .as_ref()
         .map_or(" ↵ confirm ", |run| run.button);
-    let clipboard = c.clipboard_write.is_some();
-    let label = if clipboard { " y copy " } else { label };
+    let clipboard = c.clipboard_write.is_some() || c.open_url.is_some();
+    let label = if c.open_url.is_some() {
+        " y open "
+    } else if clipboard {
+        " y copy "
+    } else {
+        label
+    };
     let now = c
         .jonggrang_confirm
         .as_ref()
@@ -1318,6 +1345,15 @@ fn render_confirm_close_overlay(
 /// Split `line` into pieces of at most `width` columns at spaces, with no
 /// hanging indent (prose). A word longer than `width` keeps a line of its
 /// own.
+/// Split `line` into pieces of at most `width` characters, anywhere (URLs).
+fn wrap_chars(line: &str, width: usize) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    chars
+        .chunks(width.max(8))
+        .map(|chunk| chunk.iter().collect())
+        .collect()
+}
+
 fn wrap_plain(line: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
     let mut out: Vec<String> = Vec::new();

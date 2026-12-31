@@ -113,6 +113,7 @@ fn destructive_buttons_keep_their_own_foreground_when_accent_text_changes() {
             session_action: None,
             jonggrang_confirm: None,
             clipboard_write: None,
+            open_url: None,
         }),
         ClientShellOverlay::WorktreeRemove(ClientWorktreeRemoveOverlay {
             workspace_id: "ws_1".into(),

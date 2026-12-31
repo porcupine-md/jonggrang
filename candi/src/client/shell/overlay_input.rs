@@ -965,7 +965,7 @@ impl ClientShellState {
         );
     }
 
-    /// A pane's OSC 52 write is waiting for `y` or `n`.
+    /// A pane's OSC 52 write or open request is waiting for `y` or `n`.
     pub(super) fn clipboard_prompt_open(&self) -> bool {
         matches!(
             &self.overlay,
@@ -973,9 +973,34 @@ impl ClientShellState {
                 ClientConfirmCloseOverlay {
                     clipboard_write: Some(_),
                     ..
+                } | ClientConfirmCloseOverlay {
+                    open_url: Some(_),
+                    ..
                 }
             ))
         )
+    }
+
+    /// Open policy `ask`: show the full URL and who asked; `y` opens it in
+    /// this machine's browser, `n` or Esc drops it. Enter does nothing.
+    pub(crate) fn open_url_prompt(&mut self, url: String, source: String) {
+        self.overlay = Some(ClientShellOverlay::ConfirmClose(
+            ClientConfirmCloseOverlay {
+                workspace_id: String::new(),
+                close_group: false,
+                tab_target: None,
+                title: "Open this link on this machine?".to_owned(),
+                detail: format!(
+                    "From {source}:\n  {url}\nIt opens in your browser here. Open only links you expect."
+                ),
+                stop_agent: None,
+                close_clone: None,
+                session_action: None,
+                jonggrang_confirm: None,
+                clipboard_write: None,
+                open_url: Some(url),
+            },
+        ));
     }
 
     /// Whether a clipboard prompt can be shown now: no other dialog is open.
@@ -1002,6 +1027,7 @@ impl ClientShellState {
                 session_action: None,
                 jonggrang_confirm: None,
                 clipboard_write: Some(Box::new(ClipboardWrite { bytes })),
+                open_url: None,
             },
         ));
     }
@@ -1040,6 +1066,10 @@ impl ClientShellState {
             outcome
                 .actions
                 .push(ClientShellAction::ClipboardWrite(write.bytes));
+            return;
+        }
+        if let Some(url) = confirm.open_url {
+            outcome.actions.push(ClientShellAction::OpenSafeWebUrl(url));
             return;
         }
         if let Some(action) = confirm.session_action {
@@ -1201,6 +1231,7 @@ impl ClientShellState {
                 session_action: None,
                 jonggrang_confirm: None,
                 clipboard_write: None,
+                open_url: None,
             },
         ));
         true

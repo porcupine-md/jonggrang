@@ -26,10 +26,155 @@ pub(crate) const GROK_HOME_ENV_VAR: &str = "GROK_HOME";
 pub(crate) const HERMES_HOME_ENV_VAR: &str = "HERMES_HOME";
 pub(crate) const OPENCODE_CONFIG_DIR_ENV_VAR: &str = "OPENCODE_CONFIG_DIR";
 
+/// Set in every pane: `jonggrang open` and `$BROWSER` route links to the
+/// attached client (the laptop) through the candi server.
+pub(crate) const JONGGRANG_OPEN_ENV_VAR: &str = "JONGGRANG_OPEN";
+
 pub(crate) fn apply_pane_base_env(cmd: &mut CommandBuilder) {
     cmd.env(crate::api::SOCKET_PATH_ENV_VAR, crate::api::socket_path());
     for (key, value) in crate::bin_env() {
         cmd.env(key, value);
+    }
+    let pane_browser = cmd.get_env("BROWSER").map(|v| v.to_os_string());
+    let inherited_browser = std::env::var_os("BROWSER");
+    for (key, value) in open_env(
+        pane_browser.as_deref(),
+        inherited_browser.as_deref(),
+        browser_opener_path().as_deref(),
+    ) {
+        cmd.env(key, value);
+    }
+}
+
+/// `JONGGRANG_OPEN=1`, and `BROWSER` set to the opener script unless the
+/// pane's env config set a BROWSER of its own (a value that differs from the
+/// one the server inherited). An inherited BROWSER names a browser on the
+/// machine running the server, which is the wrong machine when attached
+/// remotely, so it is replaced.
+pub(crate) fn open_env(
+    pane_browser: Option<&std::ffi::OsStr>,
+    inherited_browser: Option<&std::ffi::OsStr>,
+    opener: Option<&std::path::Path>,
+) -> Vec<(String, std::ffi::OsString)> {
+    let mut env = vec![(JONGGRANG_OPEN_ENV_VAR.to_owned(), "1".into())];
+    let explicit = pane_browser.is_some_and(|value| Some(value) != inherited_browser);
+    if let (false, Some(opener)) = (explicit, opener) {
+        env.push(("BROWSER".to_owned(), opener.as_os_str().to_owned()));
+    }
+    env
+}
+
+/// A short `sh` script that runs `<this binary> open "$@"`, written once next
+/// to the API socket. `$BROWSER` must name one executable: many tools exec it
+/// without a shell, so `jonggrang open` with an argument would fail. `None`
+/// off Unix, when candi is not embedded in jonggrang, or when the script
+/// cannot be written.
+#[cfg(unix)]
+fn browser_opener_path() -> Option<PathBuf> {
+    static OPENER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    OPENER
+        .get_or_init(|| {
+            if crate::launch_prefix().is_empty() {
+                return None;
+            }
+            let exe = crate::platform::launch_executable().ok()?;
+            let dir = crate::api::socket_path().parent()?.to_path_buf();
+            write_browser_opener(&dir, &exe)
+                .map_err(|err| tracing::warn!(err = %err, "cannot write the BROWSER opener"))
+                .ok()
+        })
+        .clone()
+}
+
+#[cfg(not(unix))]
+fn browser_opener_path() -> Option<PathBuf> {
+    None
+}
+
+#[cfg_attr(not(unix), allow(dead_code))] // only Unix panes get the sh opener
+pub(crate) fn browser_opener_script(exe: &std::path::Path) -> String {
+    let quoted = exe.display().to_string().replace('\'', r"'\''");
+    format!(
+        "#!/bin/sh\n# Written by candi: opens links on the attached client.\nexec '{quoted}' open \"$@\"\n"
+    )
+}
+
+#[cfg(unix)]
+fn write_browser_opener(dir: &std::path::Path, exe: &std::path::Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join("browser-open");
+    let script = browser_opener_script(exe);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
+        let tmp = dir.join(format!("browser-open.{}", std::process::id()));
+        std::fs::write(&tmp, script)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod open_env_tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    fn browser(env: &[(String, std::ffi::OsString)]) -> Option<&OsStr> {
+        env.iter()
+            .find(|(k, _)| k == "BROWSER")
+            .map(|(_, v)| v.as_os_str())
+    }
+
+    #[test]
+    fn browser_points_at_the_opener_unless_set_explicitly() {
+        let opener = Path::new("/run/candi/browser-open");
+        let env = open_env(None, None, Some(opener));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == JONGGRANG_OPEN_ENV_VAR && v == "1"));
+        assert_eq!(browser(&env), Some(opener.as_os_str()));
+
+        // Inherited from the server's environment: replaced.
+        let ff = OsStr::new("firefox");
+        let env = open_env(Some(ff), Some(ff), Some(opener));
+        assert_eq!(browser(&env), Some(opener.as_os_str()));
+
+        // Set in candi's pane env config: kept.
+        let env = open_env(Some(OsStr::new("w3m")), Some(ff), Some(opener));
+        assert_eq!(browser(&env), None);
+        let env = open_env(Some(OsStr::new("w3m")), None, Some(opener));
+        assert_eq!(browser(&env), None);
+
+        // No opener: only JONGGRANG_OPEN.
+        assert_eq!(browser(&open_env(None, None, None)), None);
+    }
+
+    #[test]
+    fn opener_script_quotes_the_binary_path() {
+        let script = browser_opener_script(Path::new("/opt/it's/jonggrang"));
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(
+            script.contains(r#"exec '/opt/it'\''s/jonggrang' open "$@""#),
+            "{script}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opener_script_is_written_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("candi-opener-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_browser_opener(&dir, Path::new("/bin/jonggrang")).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // Idempotent.
+        assert_eq!(
+            write_browser_opener(&dir, Path::new("/bin/jonggrang")).unwrap(),
+            path
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

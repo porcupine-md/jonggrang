@@ -31,6 +31,7 @@ mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+pub(crate) mod open_url;
 pub(crate) mod session_switch;
 mod shell;
 mod shell_runtime;
@@ -2168,6 +2169,49 @@ async fn run_client_loop(
                             state.pane_keyboard_report_all = enabled;
                             sync_client_shell_keyboard_report_all(&mut state)?;
                         }
+                    }
+                    ServerMessage::EndpointControl { kind, data }
+                        if kind == crate::protocol::open_url::OPEN_URL_KIND =>
+                    {
+                        // `jonggrang open` in a pane: apply the open policy
+                        // (allow | ask | off) before anything opens here.
+                        let Ok(request) =
+                            serde_json::from_str::<crate::protocol::open_url::OpenRequest>(&data)
+                        else {
+                            warn!("received invalid open request from server");
+                            continue;
+                        };
+                        let policy = open_url::current_policy(!endpoint_id.is_local());
+                        let can_ask = state
+                            .shell
+                            .as_ref()
+                            .is_some_and(|shell| shell.can_prompt_clipboard());
+                        let (width, height) = state.reported_size;
+                        let frame = match open_url::decide(policy, can_ask, &request.url) {
+                            open_url::OpenDecision::Open(url) => {
+                                match crate::platform::open_url(&url) {
+                                    Ok(Some(child)) => state.detached_process_children.push(child),
+                                    Ok(None) => {}
+                                    Err(err) => warn!(err = %err, "failed to open URL from pane"),
+                                }
+                                None
+                            }
+                            open_url::OpenDecision::Ask(url) => {
+                                let source = open_url::open_source(&endpoint_id, &request);
+                                state.shell.as_mut().and_then(|shell| {
+                                    shell.open_url_prompt(url, source);
+                                    shell.compose(width, height)
+                                })
+                            }
+                            open_url::OpenDecision::Drop(reason) => {
+                                debug!(policy = policy.as_str(), reason, "dropped open request");
+                                None
+                            }
+                        };
+                        if let Some(frame) = frame {
+                            state.present_frame(frame);
+                        }
+                        let _ = io::stdout().flush();
                     }
                     ServerMessage::EndpointControl { kind, data } => {
                         if kind == crate::protocol::endpoint::PRESENTATION_EFFECTS_READY_KIND {
