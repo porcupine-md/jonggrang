@@ -265,7 +265,7 @@ generated files are checked in: `crates/jonggrang-sdk/src/api/generated.rs`,
 | agents | `agent_add`, `agent_stop`, `agent_restart`, `agent_prompt` |
 | reviews | `review_approve`, `review_reject` |
 | planning | `task_retry`, `task_revert`, `task_import`, `memory_search`, `memory_get`, `team_get`, `team_set`, `layout`, `board_hide`, `board_show`, `compact`, `branch`, `report` |
-| candi | `workspace_list`, `workspace_focus`, `workspace_close`, `tab_list`, `tab_create`, `tab_close`, `tab_focus`, `pane_list`, `pane_read`, `pane_send`, `pane_keys`, `pane_split`, `pane_close`, `pane_focus`, `pane_zoom`, `layout_apply`, `notify` |
+| candi | `workspace_list`, `workspace_focus`, `workspace_close`, `tab_list`, `tab_create`, `tab_close`, `tab_focus`, `tab_rename`, `tab_move`, `layout_get`, `split_resize`, `pane_list`, `pane_read`, `pane_send`, `pane_keys`, `pane_split`, `pane_close`, `pane_focus`, `pane_zoom`, `layout_apply`, `notify` |
 | watching | `events_wait` |
 | files | `diff`, `files_read` |
 | raw | `candi_call` (full mode, when the host enables it) |
@@ -293,7 +293,10 @@ op.run(TaskCancelArgs::new("duplicate", "t7").replaced_by("t3")).await?;
   `SplitDirection`, `ZoomMode`, `CompactAction`, `BranchAction`.
 - Results: a typed struct where the spec gives the shape (`ProjectList`,
   `SessionList`, `BoardStatus`, `Vec<TaskSummary>`, `TaskDetail`,
-  `WorkspaceList`, `TabList`, `PaneList`, `EventsPage`; fields the SDK
+  `WorkspaceList`, `TabList`, `PaneList` (each pane's `agent` a typed
+  `PaneAgent`: id, name, role, harness, status, project), `LayoutInfo`
+  (`layout_get`, `split_resize`: a tree of `LayoutNode`s and the preset),
+  `EventsPage`; `AgentSummary::pane` names an agent's pane; fields the SDK
   does not know yet land in `extra`), `String` for tools that answer plain
   text (`task_add`, reviews, `pane_read`, `diff`, `files_read`, the
   `(ok)` tools), and `serde_json::Value` for the rest.

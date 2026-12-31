@@ -167,6 +167,8 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | `tab.renamed` | candi | workspace, project?, tab, label |  |
 | `tab.focused` | candi | workspace, project?, tab |  |
 | `tab.closed` | candi | workspace, project?, tab |  |
+| `tab.moved` | candi | workspace, project?, tab, position | The tab's place among its workspace's tabs changed (position 1 = first); a tab closing or opening does not move the others. |
+| `layout.changed` | candi | workspace, project?, tab | The tab's split tree changed: a split, a close, a resize or a zoom. Read it with layout_get. |
 | `pane.created` | candi | workspace, project?, pane, tab |  |
 | `pane.focused` | candi | workspace, project?, pane, tab |  |
 | `pane.closed` | candi | workspace, project?, pane, tab |  |
@@ -229,6 +231,10 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | [`tab_create`](#tab_create) | candi | `control`, `full` | never |
 | [`tab_close`](#tab_close) | candi | `control`, `full` | conditional: the tab holds a shell pane or the board |
 | [`tab_focus`](#tab_focus) | candi | `control`, `full` | never |
+| [`tab_rename`](#tab_rename) | candi | `control`, `full` | never |
+| [`tab_move`](#tab_move) | candi | `control`, `full` | never |
+| [`layout_get`](#layout_get) | candi | `read-only`, `control`, `full` | never |
+| [`split_resize`](#split_resize) | candi | `control`, `full` | never |
 | [`pane_list`](#pane_list) | candi | `read-only`, `control`, `full` | never |
 | [`pane_read`](#pane_read) | candi | `read-only`, `control`, `full` | never |
 | [`pane_send`](#pane_send) | candi | `control`, `full` | conditional: the pane is not an agent's (input to a shell pane or the board) |
@@ -521,11 +527,11 @@ A project's board as JSON: tasks, agents, leases and tasks awaiting approval wit
 |---|---|---|---|
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind, status, context_used 0..1), leases (glob, task, holder) and tasks awaiting approval with their review lanes.
+**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind (the harness), status, context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder) and tasks awaiting approval with their review lanes.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"team_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_used\": 0.38,\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"name\": \"worker-1\",\n      \"role\": \"worker\",\n      \"status\": \"working\"\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_used\": 0.38,\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"name\": \"worker-1\",\n      \"pane\": \"w1:p2\",\n      \"role\": \"worker\",\n      \"status\": \"working\"\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -538,6 +544,7 @@ The result text, parsed:
       "id": "a2",
       "kind": "claude",
       "name": "worker-1",
+      "pane": "w1:p2",
       "role": "worker",
       "status": "working"
     }
@@ -1442,6 +1449,179 @@ Errors besides the [common ones](#common-errors):
 
 - `no tab <x> in this operator's scope (see tab_list)`
 
+### `tab_rename`
+
+Rename a tab (its label).
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `label` | string | yes | The new label. |
+| `tab` | string | yes | Tab id or label (see tab_list). |
+
+**Result** (text): `(ok)`.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"label":"…","tab":"team"},"name":"tab_rename"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no tab <x> in this operator's scope (see tab_list)`
+
+### `tab_move`
+
+Move a tab to another place among its workspace's tabs.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `position` | integer | yes | Its new place, 1 = first (tab_list order). |
+| `tab` | string | yes | Tab id or label (see tab_list). |
+
+**Result** (text): `(ok)` (also when the tab is already there).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"position":10,"tab":"team"},"name":"tab_move"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no tab <x> in this operator's scope (see tab_list)`
+- `position must be 1 to <n> (the workspace's tab count)`
+
+### `layout_get`
+
+A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `tab` | string | yes | Tab id or label (see tab_list). |
+
+**Result** (json): `{tab, workspace, label, focused_pane, zoomed, panes, root, preset}`: `root` is the split tree, each node `{type: "split", direction, ratio, children: [first, second]}` or `{type: "pane", pane}`; direction `right` (side by side) or `down` (stacked); ratio is the first child's share, 0.1..0.9. `panes`: the pane ids left to right / top to bottom. `zoomed`: the zoomed pane's id, or null. `preset`: `{layout, board}` for a team's agents tab (as `jonggrang layout <tab>` prints it), else null.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"tab":"team"},"name":"layout_get"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"focused_pane\": \"w1:p1\",\n  \"label\": \"team\",\n  \"panes\": [\n    \"w1:p1\",\n    \"w1:p2\",\n    \"w1:p3\"\n  ],\n  \"preset\": {\n    \"board\": \"right\",\n    \"layout\": \"main-left\"\n  },\n  \"root\": {\n    \"children\": [\n      {\n        \"children\": [\n          {\n            \"pane\": \"w1:p1\",\n            \"type\": \"pane\"\n          },\n          {\n            \"pane\": \"w1:p2\",\n            \"type\": \"pane\"\n          }\n        ],\n        \"direction\": \"down\",\n        \"ratio\": 0.5,\n        \"type\": \"split\"\n      },\n      {\n        \"pane\": \"w1:p3\",\n        \"type\": \"pane\"\n      }\n    ],\n    \"direction\": \"right\",\n    \"ratio\": 0.7,\n    \"type\": \"split\"\n  },\n  \"tab\": \"w1:t1\",\n  \"workspace\": \"w1\",\n  \"zoomed\": null\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "focused_pane": "w1:p1",
+  "label": "team",
+  "panes": [
+    "w1:p1",
+    "w1:p2",
+    "w1:p3"
+  ],
+  "preset": {
+    "board": "right",
+    "layout": "main-left"
+  },
+  "root": {
+    "children": [
+      {
+        "children": [
+          {
+            "pane": "w1:p1",
+            "type": "pane"
+          },
+          {
+            "pane": "w1:p2",
+            "type": "pane"
+          }
+        ],
+        "direction": "down",
+        "ratio": 0.5,
+        "type": "split"
+      },
+      {
+        "pane": "w1:p3",
+        "type": "pane"
+      }
+    ],
+    "direction": "right",
+    "ratio": 0.7,
+    "type": "split"
+  },
+  "tab": "w1:t1",
+  "workspace": "w1",
+  "zoomed": null
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no tab <x> in this operator's scope (see tab_list)`
+
+### `split_resize`
+
+Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `delta` | number |  | Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio. |
+| `pane` | string | yes | Pane id (see pane_list). |
+| `ratio` | number |  | The pane's new share of its split, 0.1 to 0.9. |
+
+**Result** (json): The tab's new layout, as layout_get shows it (without label and preset). The pane's share is kept within 0.1..0.9.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"split_resize"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"focused_pane\": \"w1:p1\",\n  \"panes\": [\n    \"w1:p1\",\n    \"w1:p2\"\n  ],\n  \"root\": {\n    \"children\": [\n      {\n        \"pane\": \"w1:p1\",\n        \"type\": \"pane\"\n      },\n      {\n        \"pane\": \"w1:p2\",\n        \"type\": \"pane\"\n      }\n    ],\n    \"direction\": \"right\",\n    \"ratio\": 0.6,\n    \"type\": \"split\"\n  },\n  \"tab\": \"w1:t1\",\n  \"workspace\": \"w1\",\n  \"zoomed\": null\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "focused_pane": "w1:p1",
+  "panes": [
+    "w1:p1",
+    "w1:p2"
+  ],
+  "root": {
+    "children": [
+      {
+        "pane": "w1:p1",
+        "type": "pane"
+      },
+      {
+        "pane": "w1:p2",
+        "type": "pane"
+      }
+    ],
+    "direction": "right",
+    "ratio": 0.6,
+    "type": "split"
+  },
+  "tab": "w1:t1",
+  "workspace": "w1",
+  "zoomed": null
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no pane <id> in this operator's scope (see pane_list)`
+- `pass ratio or delta (one of them)`
+- `ratio must be 0.1 to 0.9, not <r>`
+- `pane <id> fills its tab: there is no split to resize`
+
 ### `pane_list`
 
 Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
@@ -1453,11 +1633,11 @@ Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, ki
 |---|---|---|---|
 | `workspace` | string |  | Workspace id or label (see workspace_list). Optional when only one is in scope. |
 
-**Result** (json): `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+**Result** (json): `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"pane_list"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"cargo\",\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"harness\": \"claude\",\n        \"id\": \"a1\",\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"cargo\",\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -1467,6 +1647,8 @@ The result text, parsed:
   "panes": [
     {
       "agent": {
+        "harness": "claude",
+        "id": "a1",
         "name": "lead",
         "project": "/home/me/code/app",
         "role": "lead",
@@ -1736,7 +1918,7 @@ Long-poll for what changed.
 
 ### `events_wait`
 
-Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
@@ -1750,7 +1932,7 @@ Wait (long-poll) for what changed since `cursor`: candi events (workspace.create
 | `project` | string |  | Only events of this project (name or root path). |
 | `timeout` | integer |  | Seconds to wait for an event. Default 30, at most 60; 0 returns at once. |
 
-**Result** (json): `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
+**Result** (json): `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"events_wait"}}

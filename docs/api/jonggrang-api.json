@@ -106,6 +106,18 @@
         "source": "candi"
       },
       {
+        "fields": "workspace, project?, tab, position",
+        "kind": "tab.moved",
+        "notes": "The tab's place among its workspace's tabs changed (position 1 = first); a tab closing or opening does not move the others.",
+        "source": "candi"
+      },
+      {
+        "fields": "workspace, project?, tab",
+        "kind": "layout.changed",
+        "notes": "The tab's split tree changed: a split, a close, a resize or a zoom. Read it with layout_get.",
+        "source": "candi"
+      },
+      {
         "fields": "workspace, project?, pane, tab",
         "kind": "pane.created",
         "notes": "",
@@ -611,7 +623,7 @@
         "name": "team_status",
         "result": {
           "content": "json",
-          "description": "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind, status, context_used 0..1), leases (glob, task, holder) and tasks awaiting approval with their review lanes.",
+          "description": "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind (the harness), status, context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder) and tasks awaiting approval with their review lanes.",
           "example": {
             "agents": [
               {
@@ -619,6 +631,7 @@
                 "id": "a2",
                 "kind": "claude",
                 "name": "worker-1",
+                "pane": "w1:p2",
                 "role": "worker",
                 "status": "working"
               }
@@ -2044,6 +2057,226 @@
         "confirm": {
           "control": "never"
         },
+        "description": "Rename a tab (its label).",
+        "errors": [
+          "no tab <x> in this operator's scope (see tab_list)"
+        ],
+        "group": "candi",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "label": {
+              "description": "The new label.",
+              "type": "string"
+            },
+            "tab": {
+              "description": "Tab id or label (see tab_list).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab",
+            "label"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "tab_rename",
+        "result": {
+          "content": "text",
+          "description": "`(ok)`.",
+          "example": "(ok)"
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Move a tab to another place among its workspace's tabs.",
+        "errors": [
+          "no tab <x> in this operator's scope (see tab_list)",
+          "position must be 1 to <n> (the workspace's tab count)"
+        ],
+        "group": "candi",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "position": {
+              "description": "Its new place, 1 = first (tab_list order).",
+              "type": "integer"
+            },
+            "tab": {
+              "description": "Tab id or label (see tab_list).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab",
+            "position"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "tab_move",
+        "result": {
+          "content": "text",
+          "description": "`(ok)` (also when the tab is already there).",
+          "example": "(ok)"
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.",
+        "errors": [
+          "no tab <x> in this operator's scope (see tab_list)"
+        ],
+        "group": "candi",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "tab": {
+              "description": "Tab id or label (see tab_list).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tab"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "layout_get",
+        "result": {
+          "content": "json",
+          "description": "`{tab, workspace, label, focused_pane, zoomed, panes, root, preset}`: `root` is the split tree, each node `{type: \"split\", direction, ratio, children: [first, second]}` or `{type: \"pane\", pane}`; direction `right` (side by side) or `down` (stacked); ratio is the first child's share, 0.1..0.9. `panes`: the pane ids left to right / top to bottom. `zoomed`: the zoomed pane's id, or null. `preset`: `{layout, board}` for a team's agents tab (as `jonggrang layout <tab>` prints it), else null.",
+          "example": {
+            "focused_pane": "w1:p1",
+            "label": "team",
+            "panes": [
+              "w1:p1",
+              "w1:p2",
+              "w1:p3"
+            ],
+            "preset": {
+              "board": "right",
+              "layout": "main-left"
+            },
+            "root": {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "pane": "w1:p1",
+                      "type": "pane"
+                    },
+                    {
+                      "pane": "w1:p2",
+                      "type": "pane"
+                    }
+                  ],
+                  "direction": "down",
+                  "ratio": 0.5,
+                  "type": "split"
+                },
+                {
+                  "pane": "w1:p3",
+                  "type": "pane"
+                }
+              ],
+              "direction": "right",
+              "ratio": 0.7,
+              "type": "split"
+            },
+            "tab": "w1:t1",
+            "workspace": "w1",
+            "zoomed": null
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).",
+        "errors": [
+          "no pane <id> in this operator's scope (see pane_list)",
+          "pass ratio or delta (one of them)",
+          "ratio must be 0.1 to 0.9, not <r>",
+          "pane <id> fills its tab: there is no split to resize"
+        ],
+        "group": "candi",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "delta": {
+              "description": "Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio.",
+              "type": "number"
+            },
+            "pane": {
+              "description": "Pane id (see pane_list).",
+              "type": "string"
+            },
+            "ratio": {
+              "description": "The pane's new share of its split, 0.1 to 0.9.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "pane"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "split_resize",
+        "result": {
+          "content": "json",
+          "description": "The tab's new layout, as layout_get shows it (without label and preset). The pane's share is kept within 0.1..0.9.",
+          "example": {
+            "focused_pane": "w1:p1",
+            "panes": [
+              "w1:p1",
+              "w1:p2"
+            ],
+            "root": {
+              "children": [
+                {
+                  "pane": "w1:p1",
+                  "type": "pane"
+                },
+                {
+                  "pane": "w1:p2",
+                  "type": "pane"
+                }
+              ],
+              "direction": "right",
+              "ratio": 0.6,
+              "type": "split"
+            },
+            "tab": "w1:t1",
+            "workspace": "w1",
+            "zoomed": null
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
         "description": "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).",
         "errors": [],
         "group": "candi",
@@ -2066,11 +2299,13 @@
         "name": "pane_list",
         "result": {
           "content": "json",
-          "description": "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.",
+          "description": "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.",
           "example": {
             "panes": [
               {
                 "agent": {
+                  "harness": "claude",
+                  "id": "a1",
                   "name": "lead",
                   "project": "/home/me/code/app",
                   "role": "lead",
@@ -2639,7 +2874,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
+        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
         "errors": [
           "output needs pane: the pane whose output to match"
         ],
@@ -2686,7 +2921,7 @@
         "name": "events_wait",
         "result": {
           "content": "json",
-          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
+          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
           "example": {
             "cursor": "c2",
             "events": [

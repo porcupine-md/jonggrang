@@ -84,6 +84,7 @@ fn read_only_lists_only_read_tools() {
             "report",
             "workspace_list",
             "tab_list",
+            "layout_get",
             "pane_list",
             "pane_read",
             "events_wait",

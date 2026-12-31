@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 64
+#define JG_OP_TOOL_COUNT 68
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -331,6 +331,37 @@ typedef struct {
 } jg_tab_focus_args;
 int jg_op_tab_focus(jg_client *c, const jg_tab_focus_args *a, const char **text, size_t *len);
 
+/* tab_rename: Rename a tab (its label). Modes: control, full. */
+typedef struct {
+    const char *label; /* The new label. Required. */
+    const char *tab; /* Tab id or label (see tab_list). Required. */
+} jg_tab_rename_args;
+int jg_op_tab_rename(jg_client *c, const jg_tab_rename_args *a, const char **text, size_t *len);
+
+/* tab_move: Move a tab to another place among its workspace's tabs. Modes: control, full. */
+typedef struct {
+    long long position; /* Its new place, 1 = first (tab_list order). Required. Sent when nonzero or has_position is set. */
+    int has_position;
+    const char *tab; /* Tab id or label (see tab_list). Required. */
+} jg_tab_move_args;
+int jg_op_tab_move(jg_client *c, const jg_tab_move_args *a, const char **text, size_t *len);
+
+/* layout_get: A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset. Modes: read-only, control, full. */
+typedef struct {
+    const char *tab; /* Tab id or label (see tab_list). Required. */
+} jg_layout_get_args;
+int jg_op_layout_get(jg_client *c, const jg_layout_get_args *a, const char **text, size_t *len);
+
+/* split_resize: Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta). Modes: control, full. */
+typedef struct {
+    const char *pane; /* Pane id (see pane_list). Required. */
+    double delta; /* Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio. Sent when nonzero or has_delta is set. */
+    int has_delta;
+    double ratio; /* The pane's new share of its split, 0.1 to 0.9. Sent when nonzero or has_ratio is set. */
+    int has_ratio;
+} jg_split_resize_args;
+int jg_op_split_resize(jg_client *c, const jg_split_resize_args *a, const char **text, size_t *len);
+
 /* pane_list: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process). Modes: read-only, control, full. */
 typedef struct {
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
@@ -409,7 +440,7 @@ int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_
 
 /* --- watching: Long-poll for what changed. --- */
 
-/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Modes: read-only, control, full. */
+/* events_wait: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Modes: read-only, control, full. */
 typedef struct {
     const char *cursor; /* The cursor the previous call returned. */
     const char *const *kinds; /* Only these kinds or kind prefixes, e.g. ["pane.agent_status_changed", "task"]. NULL-terminated. */

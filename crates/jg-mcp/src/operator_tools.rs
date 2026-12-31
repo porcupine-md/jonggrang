@@ -474,7 +474,7 @@ pub(crate) fn team_status(l: &dyn Ledger) -> ToolOut {
         .iter()
         .map(|a| {
             json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "kind": a.kind,
-                   "status": a.status, "context_used": a.context_used})
+                   "status": a.status, "context_used": a.context_used, "pane": a.pane_id})
         })
         .collect();
     let leases: Vec<Value> = l

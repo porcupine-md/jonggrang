@@ -50,6 +50,9 @@ struct Fake {
     tabs: RefCell<Vec<Value>>,
     panes: RefCell<Vec<Value>>,
     calls: RefCell<Vec<(String, Value)>>,
+    /// The first child's share of each agents tab's split (p1 | pB).
+    ratio: RefCell<f64>,
+    zoomed: RefCell<bool>,
 }
 
 impl Fake {
@@ -80,7 +83,24 @@ impl Fake {
             tabs: RefCell::new(tabs),
             panes: RefCell::new(panes),
             calls: RefCell::new(vec![]),
+            ratio: RefCell::new(0.5),
+            zoomed: RefCell::new(false),
         }
+    }
+
+    /// candi's `layout.export` result for `tab`: the agents tab splits p1
+    /// right of pB, the shell tab is p2 alone.
+    fn layout(&self, tab: &str) -> Value {
+        let (ws, t) = tab.split_once(':').unwrap();
+        let root = if t == "t1" {
+            json!({"type": "split", "direction": "right", "ratio": *self.ratio.borrow(),
+                   "first": {"type": "pane", "pane_id": format!("{ws}:p1")},
+                   "second": {"type": "pane", "pane_id": format!("{ws}:pB"), "label": "board"}})
+        } else {
+            json!({"type": "pane", "pane_id": format!("{ws}:p2")})
+        };
+        json!({"type": "layout_export", "layout": {"workspace_id": ws, "tab_id": tab,
+               "zoomed": *self.zoomed.borrow(), "focused_pane_id": format!("{ws}:p1"), "root": root}})
     }
 
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -100,6 +120,13 @@ impl Fake {
             "pane.read" => Ok(
                 json!({"read": {"text": format!("screen of {}\nline 2", params["pane_id"].as_str().unwrap())}}),
             ),
+            "layout.export" => Ok(self.layout(params["tab_id"].as_str().unwrap())),
+            "layout.set_split_ratio" => {
+                *self.ratio.borrow_mut() = params["ratio"].as_f64().unwrap();
+                let tab = params["tab_id"].as_str().unwrap().to_string();
+                self.calls.borrow_mut().push((method.into(), params));
+                Ok(self.layout(&tab))
+            }
             "pane.wait_for_output" => Ok(json!({"matched_line": "BUILD OK"})),
             "pane.program_status" => Ok(json!({"type": "pane_program_status", "panes": []})),
             "pane.process_info" => Ok(json!({"type": "pane_process_info",
@@ -388,6 +415,7 @@ fn read_only_lists_the_candi_read_tools_and_refuses_the_rest() {
         "tab_list",
         "pane_list",
         "pane_read",
+        "layout_get",
         "events_wait",
         "diff",
         "files_read",
@@ -402,6 +430,9 @@ fn read_only_lists_the_candi_read_tools_and_refuses_the_rest() {
         "workspace_close",
         "tab_close",
         "tab_create",
+        "tab_rename",
+        "tab_move",
+        "split_resize",
         "layout_apply",
         "candi_call",
         "notify",
@@ -811,4 +842,269 @@ fn pane_keys_names_match_the_spec_and_description() {
         json!({"name": "enter", "aliases": ["return"]})
     );
     assert!(v["rules"].as_str().unwrap().contains("ctrl+c"));
+}
+
+#[test]
+fn layout_get_shows_the_split_tree_zoom_and_preset() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let fake = Fake::new();
+    let argvs = RefCell::new(vec![]);
+    let c = |m: &str, p: Value| fake.call(m, p);
+    let r = |a: &[String]| -> ToolOut {
+        argvs.borrow_mut().push(a.to_vec());
+        if a.get(2).map(String::as_str) == Some("layout") && a.last().unwrap() == "agents" {
+            return Ok(r#"{"tab": "agents", "layout": "columns", "board": "right"}"#.into());
+        }
+        Err("no tab \"shell\" in jonggrang.yaml".into())
+    };
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![alpha.clone()]), &r).with_candi(&c);
+    let get = |tab: &str| -> Value {
+        serde_json::from_str(&op.call("layout_get", &args(json!({"tab": tab}))).unwrap()).unwrap()
+    };
+    let v = get("w1:t1");
+    assert_eq!(v["tab"], "w1:t1");
+    assert_eq!(v["label"], "agents");
+    assert_eq!(v["panes"], json!(["w1:p1", "w1:pB"]));
+    assert_eq!(v["focused_pane"], "w1:p1");
+    assert_eq!(v["zoomed"], Value::Null);
+    assert_eq!(v["root"]["type"], "split");
+    assert_eq!(v["root"]["direction"], "right");
+    assert_eq!(v["root"]["ratio"], json!(0.5));
+    assert_eq!(
+        v["root"]["children"][1],
+        json!({"type": "pane", "pane": "w1:pB"})
+    );
+    assert_eq!(v["preset"], json!({"layout": "columns", "board": "right"}));
+    let a = argvs.borrow().last().unwrap().clone();
+    assert_eq!(a[..2], ["--root".to_string(), alpha.display().to_string()]);
+
+    // A plain tab: one pane, no preset; a zoomed tab names its pane.
+    *fake.zoomed.borrow_mut() = true;
+    let v = get("shell");
+    assert_eq!(v["root"], json!({"type": "pane", "pane": "w1:p2"}));
+    assert_eq!(v["preset"], Value::Null);
+    assert_eq!(v["zoomed"], "w1:p1");
+    // Out of scope.
+    let e = op
+        .call("layout_get", &args(json!({"tab": "w2:t1"})))
+        .unwrap_err();
+    assert!(e.contains("no tab w2:t1"), "{e}");
+}
+
+#[test]
+fn split_resize_sets_the_panes_share_of_its_split() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let fake = Fake::new();
+    let cli = Cli::new(vec![]);
+    let (c, r) = (
+        |m: &str, p: Value| fake.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::Control, vec![alpha]), &r).with_candi(&c);
+    let resize = |a: Value| op.call("split_resize", &args(a));
+    // The board is the second child: its share 0.3 is a first ratio of 0.7.
+    let v: Value =
+        serde_json::from_str(&resize(json!({"pane": "w1:pB", "ratio": 0.3})).unwrap()).unwrap();
+    assert_eq!(v["root"]["ratio"], json!(0.7));
+    let last = fake.calls.borrow().last().unwrap().clone();
+    assert_eq!(last.0, "layout.set_split_ratio");
+    assert_eq!(last.1["path"], json!([]));
+    assert_eq!(last.1["tab_id"], "w1:t1");
+    // Grow the first pane by 0.1 (0.7 → 0.8), then past the cap (0.9).
+    resize(json!({"pane": "w1:p1", "delta": 0.1})).unwrap();
+    assert_eq!(*fake.ratio.borrow(), 0.8);
+    resize(json!({"pane": "w1:p1", "delta": 0.5})).unwrap();
+    assert_eq!(*fake.ratio.borrow(), 0.9);
+    // Refusals: both or neither, out of range, a pane alone in its tab.
+    for (a, want) in [
+        (json!({"pane": "w1:p1"}), "pass ratio or delta"),
+        (
+            json!({"pane": "w1:p1", "ratio": 0.5, "delta": 0.1}),
+            "pass ratio or delta",
+        ),
+        (
+            json!({"pane": "w1:p1", "ratio": 1.5}),
+            "ratio must be 0.1 to 0.9",
+        ),
+        (json!({"pane": "w1:p2", "ratio": 0.5}), "no split to resize"),
+        (json!({"pane": "w2:p1", "ratio": 0.5}), "no pane w2:p1"),
+    ] {
+        let e = resize(a).unwrap_err();
+        assert!(e.contains(want), "{e}");
+    }
+    // No confirm in control mode: the resize ran without a prompt.
+    assert_eq!(
+        fake.methods(),
+        [
+            "layout.set_split_ratio",
+            "layout.set_split_ratio",
+            "layout.set_split_ratio"
+        ]
+    );
+}
+
+#[test]
+fn tab_rename_and_move_run_without_a_confirm() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let fake = Fake::new();
+    let cli = Cli::new(vec![]);
+    let (c, r) = (
+        |m: &str, p: Value| fake.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::Control, vec![alpha]), &r).with_candi(&c);
+    op.call(
+        "tab_rename",
+        &args(json!({"tab": "shell", "label": "logs"})),
+    )
+    .unwrap();
+    // Positions are 1-based; candi takes the slot before the tab is removed.
+    op.call("tab_move", &args(json!({"tab": "w1:t1", "position": 2})))
+        .unwrap();
+    op.call("tab_move", &args(json!({"tab": "w1:t2", "position": 1})))
+        .unwrap();
+    assert_eq!(
+        op.call("tab_move", &args(json!({"tab": "w1:t1", "position": 1})))
+            .unwrap(),
+        "(ok)"
+    );
+    let calls = fake.calls.borrow().clone();
+    assert_eq!(
+        calls[0],
+        (
+            "tab.rename".into(),
+            json!({"tab_id": "w1:t2", "label": "logs"})
+        )
+    );
+    assert_eq!(
+        calls[1],
+        (
+            "tab.move".into(),
+            json!({"tab_id": "w1:t1", "insert_index": 2})
+        )
+    );
+    assert_eq!(
+        calls[2],
+        (
+            "tab.move".into(),
+            json!({"tab_id": "w1:t2", "insert_index": 0})
+        )
+    );
+    assert_eq!(calls.len(), 3);
+    for (a, want) in [
+        (
+            json!({"tab": "w1:t1", "position": 3}),
+            "position must be 1 to 2",
+        ),
+        (
+            json!({"tab": "w1:t1", "position": 0}),
+            "position must be 1 to 2",
+        ),
+        (
+            json!({"tab": "w1:t1"}),
+            "missing required argument `position`",
+        ),
+    ] {
+        let e = op.call("tab_move", &args(a)).unwrap_err();
+        assert!(e.contains(want), "{e}");
+    }
+    let e = op
+        .call("tab_rename", &args(json!({"tab": "w1:t1", "label": " "})))
+        .unwrap_err();
+    assert!(e.contains("missing required argument `label`"), "{e}");
+}
+
+#[test]
+fn events_wait_reports_layout_changes_and_tab_moves() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let fake = Fake::new();
+    fake.tabs
+        .borrow_mut()
+        .push(json!({"tab_id": "w1:t3", "workspace_id": "w1", "label": "logs", "pane_count": 0}));
+    let cli = Cli::new(vec![]);
+    let (c, r) = (
+        |m: &str, p: Value| fake.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![alpha]), &r).with_candi(&c);
+    let wait = |a: Value| -> Value {
+        serde_json::from_str(&op.call("events_wait", &args(a)).unwrap()).unwrap()
+    };
+    let cur = wait(json!({"timeout": 0}))["cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // A resize changes the agents tab's tree; t1 moves to the end.
+    *fake.ratio.borrow_mut() = 0.7;
+    let t1 = fake.tabs.borrow_mut().remove(0);
+    fake.tabs.borrow_mut().push(t1);
+    let got = wait(json!({"timeout": 0, "cursor": cur, "kinds": ["tab", "layout"]}));
+    let ev = got["events"].as_array().unwrap();
+    assert_eq!(ev.len(), 2, "{got}");
+    assert_eq!(ev[0]["kind"], "tab.moved");
+    assert_eq!(ev[0]["tab"], "w1:t1");
+    assert_eq!(ev[0]["position"], 3);
+    assert_eq!(ev[1]["kind"], "layout.changed");
+    assert_eq!(ev[1]["tab"], "w1:t1");
+    assert_eq!(ev[1]["workspace"], "w1");
+    // A closed tab moves nobody.
+    let cur = got["cursor"].as_str().unwrap().to_string();
+    fake.tabs.borrow_mut().retain(|t| t["tab_id"] != "w1:t2");
+    let got = wait(json!({"timeout": 0, "cursor": cur, "kinds": ["tab", "layout"]}));
+    let kinds: Vec<&str> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["tab.closed"], "{got}");
+}
+
+#[test]
+fn panes_and_team_status_link_agents_both_ways() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let l = jg_core::SqliteLedger::open(&alpha).unwrap();
+    l.register_agent(AgentInfo {
+        id: "a2".into(),
+        name: "worker-2".into(),
+        aliases: vec![],
+        role: Role::Worker,
+        kind: "pi".into(),
+        pane_id: Some("w1:p2".into()),
+        status: "working".into(),
+        context_used: None,
+        last_seen: 0,
+    })
+    .unwrap();
+    let fake = Fake::new();
+    let cli = Cli::new(vec![]);
+    let (c, r) = (
+        |m: &str, p: Value| fake.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![alpha.clone()]), &r).with_candi(&c);
+    let v: Value = serde_json::from_str(&op.call("pane_list", &Map::new()).unwrap()).unwrap();
+    assert_eq!(
+        v["panes"][2]["agent"],
+        json!({"id": "a2", "name": "worker-2", "role": "worker", "harness": "pi",
+               "status": "working", "project": alpha.display().to_string()})
+    );
+    // An agent candi detected outside the team: no id or role.
+    assert_eq!(
+        v["panes"][0]["agent"],
+        json!({"name": "claude", "harness": "claude", "status": "idle"})
+    );
+    let b: Value = serde_json::from_str(&op.call("team_status", &Map::new()).unwrap()).unwrap();
+    let a2 = b["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "a2")
+        .unwrap();
+    assert_eq!(a2["pane"], "w1:p2");
 }

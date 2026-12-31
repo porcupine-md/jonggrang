@@ -385,7 +385,7 @@ The device's mode on B picks the tool set, as in [Modes](#modes):
 
 | Device mode on B | Operator tools |
 |---|---|
-| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff`); other tools are refused |
+| `read-only` | the read tools only (`projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` list/show, `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff`); other tools are refused |
 | `control` | every tool but `candi_call`; the risky ones wait for a confirm on B |
 | `full` | every tool, no confirm (`candi_call` only with `operator.candi_call: true` in B's global team file). Note that `full` also allows a shell and the ssh stream on B, not bound by the scope ([Tunnel: Modes in practice](tunnel.md#modes-in-practice)) |
 
@@ -515,7 +515,7 @@ not built.
 
 | Mode | Tools listed | Risky actions |
 |---|---|---|
-| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
+| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
 | `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
@@ -611,7 +611,10 @@ then watch the team with `team_status` and `events_wait`.
 | | `workspace_close` | close a workspace and its panes; **confirm** in control mode |
 | | `tab_list`, `tab_create`, `tab_focus` | tabs in scope; a new tab with a shell; focus one |
 | | `tab_close` | **confirm** when it holds a shell pane or the board |
-| | `pane_list` | panes in scope: id, workspace, tab, title, cwd, kind (`agent`, `board`, `shell`), the agent's name, role and status |
+| | `tab_rename`, `tab_move` | `label`: a new label; `position`: the tab's new place among its workspace's tabs (1 = first). No confirm |
+| | `layout_get` | `tab`: its split tree (`{type: split, direction, ratio, children}` down to `{type: pane, pane}`; `ratio` is the first child's share), the pane ids in order, `focused_pane`, `zoomed` (the zoomed pane or null) and, for a team's agents tab, its `preset` (`{layout, board}`) |
+| | `split_resize` | `pane` and `ratio` (its share of the split that holds it, 0.1 to 0.9) or `delta` (grow, or shrink when negative): returns the new layout. No confirm |
+| | `pane_list` | panes in scope: id, workspace, tab, title, cwd, kind (`agent`, `board`, `shell`), and `agent`: a team agent's id, name, role, harness, status and project (an agent candi detected outside a team: name, harness, status). `team_status` names each agent's `pane` the other way round |
 | | `pane_read` | `pane`: recent output with scrollback (`lines`, default 200), or `screen: true`. `offset` skips the newest lines to page back (`offset` 0 `lines` 200, then `offset` 200 …; `offset` + `lines` at most 2000; a short page is the top of the history). `ansi: true` keeps colours and attributes as ANSI escapes |
 | | `pane_send`, `pane_keys` | text (Enter unless `enter: false`) or key names; an agent's pane takes them, a shell pane needs a **confirm**. Key names: `enter`, `esc`, `tab`, `backspace`, `space`, arrows `up`/`down`/`left`/`right`, `f1`…`f12`, any single character, and punctuation names (`plus`, `minus`, `slash`, …), after modifiers `ctrl`, `shift`, `alt`, `cmd`, `hyper` joined with `+` (`ctrl+c`, `shift+tab`). The full list with aliases is `key_names` on `pane_keys` in [the API reference](api.md#pane_keys) |
 | | `pane_split`, `pane_focus`, `pane_zoom` | a new shell beside a pane; focus; zoom `toggle`/`on`/`off` |
@@ -650,7 +653,10 @@ starts now.
 - `timeout`: seconds to wait for an event (default 30, at most 60; 0
   answers at once).
 - candi events: `workspace.created` / `closed` / `focused` / `renamed`,
-  `tab.created` / `closed` / `focused` / `renamed`, `pane.created` /
+  `tab.created` / `closed` / `focused` / `renamed` / `moved` (`position`,
+  1 = first; a tab opening or closing moves nobody), `layout.changed` (a
+  tab's split tree changed: a split, a close, a resize or a zoom; read it
+  with `layout_get`), `pane.created` /
   `closed` / `focused`, `pane.agent_status_changed`,
   `pane.program_status_changed` (pane_list's `program_status`: the OSC 7501
   record, the agent's status, or busy/idle from the foreground process),

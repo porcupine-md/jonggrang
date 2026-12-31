@@ -10,8 +10,8 @@ use serde_json::Value;
 use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};
 #[allow(unused_imports)]
 use super::{
-    BoardStatus, EventsPage, PaneList, ProjectList, SessionList, TabList, TaskDetail, TaskSummary,
-    WorkspaceList,
+    BoardStatus, EventsPage, LayoutInfo, PaneList, ProjectList, SessionList, TabList, TaskDetail,
+    TaskSummary, WorkspaceList,
 };
 use crate::error::Result;
 
@@ -2205,6 +2205,138 @@ impl Tool for TabFocusArgs {
     }
 }
 
+/// The arguments of `tab_rename` (candi): Rename a tab (its label).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TabRenameArgs {
+    /// The new label.
+    pub label: String,
+    /// Tab id or label (see tab_list).
+    pub tab: String,
+}
+
+impl TabRenameArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(label: impl Into<String>, tab: impl Into<String>) -> Self {
+        TabRenameArgs {
+            label: label.into(),
+            tab: tab.into(),
+        }
+    }
+}
+
+impl Tool for TabRenameArgs {
+    const NAME: &'static str = "tab_rename";
+    type Output = String;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_text(text)
+    }
+}
+
+/// The arguments of `tab_move` (candi): Move a tab to another place among its workspace's tabs.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TabMoveArgs {
+    /// Its new place, 1 = first (tab_list order).
+    pub position: u64,
+    /// Tab id or label (see tab_list).
+    pub tab: String,
+}
+
+impl TabMoveArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(position: u64, tab: impl Into<String>) -> Self {
+        TabMoveArgs {
+            position,
+            tab: tab.into(),
+        }
+    }
+}
+
+impl Tool for TabMoveArgs {
+    const NAME: &'static str = "tab_move";
+    type Output = String;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_text(text)
+    }
+}
+
+/// The arguments of `layout_get` (candi): A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LayoutGetArgs {
+    /// Tab id or label (see tab_list).
+    pub tab: String,
+}
+
+impl LayoutGetArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(tab: impl Into<String>) -> Self {
+        LayoutGetArgs { tab: tab.into() }
+    }
+}
+
+impl Tool for LayoutGetArgs {
+    const NAME: &'static str = "layout_get";
+    type Output = LayoutInfo;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
+/// The arguments of `split_resize` (candi): Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SplitResizeArgs {
+    /// Pane id (see pane_list).
+    pub pane: String,
+    /// Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<f64>,
+    /// The pane's new share of its split, 0.1 to 0.9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
+}
+
+impl SplitResizeArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(pane: impl Into<String>) -> Self {
+        SplitResizeArgs {
+            pane: pane.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `delta`: Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio.
+    pub fn delta(mut self, delta: f64) -> Self {
+        self.delta = Some(delta);
+        self
+    }
+    /// Sets `ratio`: The pane's new share of its split, 0.1 to 0.9.
+    pub fn ratio(mut self, ratio: f64) -> Self {
+        self.ratio = Some(ratio);
+        self
+    }
+}
+
+impl Tool for SplitResizeArgs {
+    const NAME: &'static str = "split_resize";
+    type Output = LayoutInfo;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
+impl Call<'_, SplitResizeArgs> {
+    /// Sets `delta`: Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio.
+    pub fn delta(self, delta: f64) -> Self {
+        self.map(|p| p.delta(delta))
+    }
+    /// Sets `ratio`: The pane's new share of its split, 0.1 to 0.9.
+    pub fn ratio(self, ratio: f64) -> Self {
+        self.map(|p| p.ratio(ratio))
+    }
+}
+
 /// The arguments of `pane_list` (candi): Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -2641,7 +2773,7 @@ impl Call<'_, NotifyArgs> {
     }
 }
 
-/// The arguments of `events_wait` (watching): Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+/// The arguments of `events_wait` (watching): Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct EventsWaitArgs {
@@ -3864,6 +3996,38 @@ impl<'a> Tools<'a> {
         Call::new(self.op, TabFocusArgs::new(tab))
     }
 
+    /// `tab_rename`: Rename a tab (its label).
+    ///
+    /// Modes: control, full.
+    pub fn tab_rename(
+        &self,
+        label: impl Into<String>,
+        tab: impl Into<String>,
+    ) -> Call<'a, TabRenameArgs> {
+        Call::new(self.op, TabRenameArgs::new(label, tab))
+    }
+
+    /// `tab_move`: Move a tab to another place among its workspace's tabs.
+    ///
+    /// Modes: control, full.
+    pub fn tab_move(&self, position: u64, tab: impl Into<String>) -> Call<'a, TabMoveArgs> {
+        Call::new(self.op, TabMoveArgs::new(position, tab))
+    }
+
+    /// `layout_get`: A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.
+    ///
+    /// Modes: read-only, control, full.
+    pub fn layout_get(&self, tab: impl Into<String>) -> Call<'a, LayoutGetArgs> {
+        Call::new(self.op, LayoutGetArgs::new(tab))
+    }
+
+    /// `split_resize`: Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).
+    ///
+    /// Modes: control, full. Optional: `delta`, `ratio`.
+    pub fn split_resize(&self, pane: impl Into<String>) -> Call<'a, SplitResizeArgs> {
+        Call::new(self.op, SplitResizeArgs::new(pane))
+    }
+
     /// `pane_list`: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
     ///
     /// Modes: read-only, control, full. Optional: `workspace`.
@@ -3944,7 +4108,7 @@ impl<'a> Tools<'a> {
 
     // --- watching: Long-poll for what changed. ---
 
-    /// `events_wait`: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+    /// `events_wait`: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
     ///
     /// Modes: read-only, control, full. Optional: `cursor`, `kinds`, `output`, `pane`, `project`, `timeout`.
     pub fn events_wait(&self) -> Call<'a, EventsWaitArgs> {
@@ -4431,6 +4595,42 @@ pub static TOOLS: &[ToolInfo] = &[
         output: "String",
     },
     ToolInfo {
+        name: "tab_rename",
+        group: "candi",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["label", "tab"],
+        required: &["label", "tab"],
+        output: "String",
+    },
+    ToolInfo {
+        name: "tab_move",
+        group: "candi",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["position", "tab"],
+        required: &["position", "tab"],
+        output: "String",
+    },
+    ToolInfo {
+        name: "layout_get",
+        group: "candi",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["tab"],
+        required: &["tab"],
+        output: "LayoutInfo",
+    },
+    ToolInfo {
+        name: "split_resize",
+        group: "candi",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["delta", "pane", "ratio"],
+        required: &["pane"],
+        output: "LayoutInfo",
+    },
+    ToolInfo {
         name: "pane_list",
         group: "candi",
         modes: &["read-only", "control", "full"],
@@ -4706,6 +4906,10 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "tab_create" => TabCreateArgs::decode(text).map(|_| ()),
         "tab_close" => TabCloseArgs::decode(text).map(|_| ()),
         "tab_focus" => TabFocusArgs::decode(text).map(|_| ()),
+        "tab_rename" => TabRenameArgs::decode(text).map(|_| ()),
+        "tab_move" => TabMoveArgs::decode(text).map(|_| ()),
+        "layout_get" => LayoutGetArgs::decode(text).map(|_| ()),
+        "split_resize" => SplitResizeArgs::decode(text).map(|_| ()),
         "pane_list" => PaneListArgs::decode(text).map(|_| ()),
         "pane_read" => PaneReadArgs::decode(text).map(|_| ()),
         "pane_send" => PaneSendArgs::decode(text).map(|_| ()),

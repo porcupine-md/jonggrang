@@ -45,6 +45,10 @@ export const TOOL_NAMES = [
   "tab_create",
   "tab_close",
   "tab_focus",
+  "tab_rename",
+  "tab_move",
+  "layout_get",
+  "split_resize",
   "pane_list",
   "pane_read",
   "pane_send",
@@ -115,6 +119,10 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   tab_create: { json: true, modes: ["control","full"], project: false },
   tab_close: { json: false, modes: ["control","full"], project: false },
   tab_focus: { json: false, modes: ["control","full"], project: false },
+  tab_rename: { json: false, modes: ["control","full"], project: false },
+  tab_move: { json: false, modes: ["control","full"], project: false },
+  layout_get: { json: true, modes: ["read-only","control","full"], project: false },
+  split_resize: { json: true, modes: ["control","full"], project: false },
   pane_list: { json: true, modes: ["read-only","control","full"], project: false },
   pane_read: { json: false, modes: ["read-only","control","full"], project: false },
   pane_send: { json: false, modes: ["control","full"], project: false },
@@ -770,6 +778,62 @@ export interface TabFocusArgs {
 }
 
 /**
+ * Arguments of `tab_rename`.
+ */
+export interface TabRenameArgs {
+  /**
+   * The new label.
+   */
+  label: string;
+  /**
+   * Tab id or label (see tab_list).
+   */
+  tab: string;
+}
+
+/**
+ * Arguments of `tab_move`.
+ */
+export interface TabMoveArgs {
+  /**
+   * Its new place, 1 = first (tab_list order).
+   */
+  position: number;
+  /**
+   * Tab id or label (see tab_list).
+   */
+  tab: string;
+}
+
+/**
+ * Arguments of `layout_get`.
+ */
+export interface LayoutGetArgs {
+  /**
+   * Tab id or label (see tab_list).
+   */
+  tab: string;
+}
+
+/**
+ * Arguments of `split_resize`.
+ */
+export interface SplitResizeArgs {
+  /**
+   * Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio.
+   */
+  delta?: number;
+  /**
+   * Pane id (see pane_list).
+   */
+  pane: string;
+  /**
+   * The pane's new share of its split, 0.1 to 0.9.
+   */
+  ratio?: number;
+}
+
+/**
  * Arguments of `pane_list`.
  */
 export interface PaneListArgs {
@@ -1290,7 +1354,7 @@ export abstract class ToolMethods {
    * A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.
    *
    * Tool `team_status`; modes: read-only, control, full.
-   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind, status, context_used 0..1), leases (glob, task, holder) and tasks awaiting approval with their review lanes.
+   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind (the harness), status, context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder) and tasks awaiting approval with their review lanes.
    */
   teamStatus(args?: TeamStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("team_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1607,10 +1671,50 @@ export abstract class ToolMethods {
   }
 
   /**
+   * Rename a tab (its label).
+   *
+   * Tool `tab_rename`; modes: control, full.
+   * @returns `(ok)`.
+   */
+  tabRename(args: TabRenameArgs, opts?: CallOptions): Promise<string> {
+    return this.callTool("tab_rename", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<string>;
+  }
+
+  /**
+   * Move a tab to another place among its workspace's tabs.
+   *
+   * Tool `tab_move`; modes: control, full.
+   * @returns `(ok)` (also when the tab is already there).
+   */
+  tabMove(args: TabMoveArgs, opts?: CallOptions): Promise<string> {
+    return this.callTool("tab_move", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<string>;
+  }
+
+  /**
+   * A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.
+   *
+   * Tool `layout_get`; modes: read-only, control, full.
+   * @returns `{tab, workspace, label, focused_pane, zoomed, panes, root, preset}`: `root` is the split tree, each node `{type: "split", direction, ratio, children: [first, second]}` or `{type: "pane", pane}`; direction `right` (side by side) or `down` (stacked); ratio is the first child's share, 0.1..0.9. `panes`: the pane ids left to right / top to bottom. `zoomed`: the zoomed pane's id, or null. `preset`: `{layout, board}` for a team's agents tab (as `jonggrang layout <tab>` prints it), else null.
+   */
+  layoutGet(args: LayoutGetArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("layout_get", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).
+   *
+   * Tool `split_resize`; modes: control, full.
+   * @returns The tab's new layout, as layout_get shows it (without label and preset). The pane's share is kept within 0.1..0.9.
+   */
+  splitResize(args: SplitResizeArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("split_resize", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
    * Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).
    *
    * Tool `pane_list`; modes: read-only, control, full.
-   * @returns `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` has name, role, status and project. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+   * @returns `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
    */
   paneList(args?: PaneListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("pane_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1707,10 +1811,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+   * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
    *
    * Tool `events_wait`; modes: read-only, control, full.
-   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
+   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
    */
   eventsWait(args?: EventsWaitArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("events_wait", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

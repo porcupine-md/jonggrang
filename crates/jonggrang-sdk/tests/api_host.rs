@@ -175,7 +175,7 @@ async fn one_call_per_group_in_control_mode() {
     // candi
     let panes = api.pane_list().await.unwrap();
     assert_eq!(panes.panes[0].kind.as_deref(), Some("agent"));
-    assert_eq!(panes.panes[0].agent.as_ref().unwrap()["name"], "lead");
+    assert_eq!(panes.panes[0].agent.as_ref().unwrap().name, "lead");
     assert_eq!(api.pane_keys(["ctrl+c"], "w1:p1").await.unwrap(), "(ok)");
     api.layout(Preset::MainLeft, "w1:t1")
         .save(true)

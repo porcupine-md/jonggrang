@@ -21,7 +21,7 @@
 //! Each tool also has an argument struct (`<Tool>Args`, e.g.
 //! [`AgentPromptArgs`]) implementing [`Tool`]; [`Operator::run`] calls one
 //! directly. A tool's result is a typed struct where the spec gives its
-//! shape ([`BoardStatus`], [`TaskDetail`], [`PaneList`], ...), a `String`
+//! shape ([`BoardStatus`], [`TaskDetail`], [`PaneList`], [`LayoutInfo`], ...), a `String`
 //! for tools that answer plain text (`pane_read`, `diff`, `(ok)`, ...), and
 //! a [`Value`] otherwise. [`TOOLS`] lists every tool with its group, modes
 //! and argument names.
@@ -347,6 +347,9 @@ pub struct AgentSummary {
     /// Context window used, 0..1.
     #[serde(default)]
     pub context_used: Option<f64>,
+    /// Its candi pane id (see [`PaneInfo`]), when it has one.
+    #[serde(default)]
+    pub pane: Option<String>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -491,9 +494,111 @@ pub struct PaneInfo {
     /// The project root it belongs to.
     #[serde(default)]
     pub project: Option<String>,
-    /// The agent in it (`name`, `role`, `status`, `project`), for kind `agent`.
+    /// The agent in it, for kind `agent`.
     #[serde(default)]
-    pub agent: Option<Value>,
+    pub agent: Option<PaneAgent>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The agent in a pane ([`PaneInfo::agent`]). A team agent has every field;
+/// an agent candi detected outside a team has only `name`, `harness` and
+/// `status`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PaneAgent {
+    /// Its stable id, e.g. `a2` (team agents; see [`AgentSummary::id`]).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its display name, e.g. `worker-1`.
+    #[serde(default)]
+    pub name: String,
+    /// `lead`, `worker` or `reviewer` (team agents).
+    #[serde(default)]
+    pub role: Option<String>,
+    /// The harness, e.g. `claude` or `pi`.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// `working`, `idle`, ...
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The project root of its team (team agents).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `layout_get` and `split_resize`: one tab's split tree.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LayoutInfo {
+    /// The tab's id, e.g. `w1:t1`.
+    #[serde(default)]
+    pub tab: String,
+    /// Its workspace.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Its label (`layout_get` only).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// The focused pane.
+    #[serde(default)]
+    pub focused_pane: Option<String>,
+    /// The zoomed pane, if one is.
+    #[serde(default)]
+    pub zoomed: Option<String>,
+    /// Its pane ids, left to right / top to bottom.
+    #[serde(default)]
+    pub panes: Vec<String>,
+    /// The split tree.
+    #[serde(default)]
+    pub root: LayoutNode,
+    /// A team agents tab's preset (`layout_get` only).
+    #[serde(default)]
+    pub preset: Option<LayoutPreset>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One node of [`LayoutInfo::root`]: a split (`kind` `split`: `direction`,
+/// `ratio`, two `children`) or a pane (`kind` `pane`: `pane`).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LayoutNode {
+    /// `split` or `pane`.
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    /// The pane id, for a pane.
+    #[serde(default)]
+    pub pane: Option<String>,
+    /// `right` (side by side) or `down` (stacked), for a split.
+    #[serde(default)]
+    pub direction: Option<String>,
+    /// The first child's share, 0.1..0.9, for a split.
+    #[serde(default)]
+    pub ratio: Option<f64>,
+    /// The first and the second child, for a split.
+    #[serde(default)]
+    pub children: Vec<LayoutNode>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A team tab's layout preset ([`LayoutInfo::preset`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LayoutPreset {
+    /// `rows`, `columns`, `grid`, `main-top` or `main-left`.
+    #[serde(default)]
+    pub layout: String,
+    /// Where the board goes: `right`, `bottom` or `none`.
+    #[serde(default)]
+    pub board: Option<String>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

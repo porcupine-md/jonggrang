@@ -39,6 +39,7 @@ TOOLS: Dict[str, Any] = {
     'host_info': (True, False, {}),
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
+    'layout_get': (True, False, {'tab': 'tab'}),
     'memory_get': (True, True, {'id': 'id', 'project': 'project'}),
     'memory_search': (True, True, {'limit': 'limit', 'path': 'path', 'project': 'project', 'query': 'query'}),
     'notify': (False, False, {'body': 'body', 'title': 'title'}),
@@ -59,10 +60,13 @@ TOOLS: Dict[str, Any] = {
     'review_reject': (False, True, {'project': 'project', 'reason': 'reason', 'task': 'task'}),
     'session_list': (True, False, {}),
     'session_move': (True, True, {'project': 'project', 'target': 'target'}),
+    'split_resize': (True, False, {'delta': 'delta', 'pane': 'pane', 'ratio': 'ratio'}),
     'tab_close': (False, False, {'tab': 'tab'}),
     'tab_create': (True, False, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'workspace': 'workspace'}),
     'tab_focus': (False, False, {'tab': 'tab'}),
     'tab_list': (True, False, {'workspace': 'workspace'}),
+    'tab_move': (False, False, {'position': 'position', 'tab': 'tab'}),
+    'tab_rename': (False, False, {'label': 'label', 'tab': 'tab'}),
     'task_add': (False, True, {'accept': 'accept', 'agent': 'agent', 'deps': 'deps', 'goal': 'goal', 'id': 'id', 'paths': 'paths', 'profile': 'profile', 'project': 'project', 'reviews': 'reviews', 'role': 'role', 'title': 'title'}),
     'task_cancel': (False, True, {'project': 'project', 'reason': 'reason', 'replaced_by': 'replaced_by', 'task': 'task'}),
     'task_get': (True, True, {'id': 'id', 'project': 'project'}),
@@ -348,6 +352,14 @@ class LayoutApplyParams(_LayoutApplyParamsRequired, total=False):
     project: str
 
 
+class _LayoutGetParamsRequired(TypedDict):
+    tab: str
+
+
+class LayoutGetParams(_LayoutGetParamsRequired, total=False):
+    """Parameters of ``layout_get``."""
+
+
 class _MemoryGetParamsRequired(TypedDict):
     id: str
 
@@ -533,6 +545,16 @@ class SessionMoveParams(_SessionMoveParamsRequired, total=False):
     project: str
 
 
+class _SplitResizeParamsRequired(TypedDict):
+    pane: str
+
+
+class SplitResizeParams(_SplitResizeParamsRequired, total=False):
+    """Parameters of ``split_resize``."""
+    delta: float
+    ratio: float
+
+
 class _TabCloseParamsRequired(TypedDict):
     tab: str
 
@@ -568,6 +590,24 @@ class _TabListParamsRequired(TypedDict):
 class TabListParams(_TabListParamsRequired, total=False):
     """Parameters of ``tab_list``."""
     workspace: str
+
+
+class _TabMoveParamsRequired(TypedDict):
+    position: int
+    tab: str
+
+
+class TabMoveParams(_TabMoveParamsRequired, total=False):
+    """Parameters of ``tab_move``."""
+
+
+class _TabRenameParamsRequired(TypedDict):
+    label: str
+    tab: str
+
+
+class TabRenameParams(_TabRenameParamsRequired, total=False):
+    """Parameters of ``tab_rename``."""
 
 
 class _TaskAddParamsRequired(TypedDict):
@@ -892,15 +932,16 @@ class AsyncTools:
 
     async def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
-        (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed,
-        pane.created/closed/focused, pane.agent_status_changed,
-        pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground
-        program started/exited), pane.output (new output, no content, at most 4/s per
-        pane), pane.output_matched), host events (host.notify, host.confirm_pending,
-        host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*,
-        lease.*, operator.* — operator actions) of the projects in scope, all behind one
-        cursor. Returns {cursor, events}; pass the cursor to the next call. Without
-        cursor it starts now.
+        (workspace.created/closed/focused/renamed,
+        tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree;
+        read it with layout_get), pane.created/closed/focused,
+        pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd,
+        pane.process (foreground program started/exited), pane.output (new output, no
+        content, at most 4/s per pane), pane.output_matched), host events (host.notify,
+        host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*,
+        review.*, agent.*, lease.*, operator.* — operator actions) of the projects in
+        scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the
+        next call. Without cursor it starts now.
 
         Args:
             cursor: The cursor the previous call returned.
@@ -915,8 +956,8 @@ class AsyncTools:
 
         Returns: `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each
         event has `kind`; the data of every kind is in the spec's event list (Events).
-        candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the
-        ids involved; host events (host.notify, host.confirm_pending,
+        candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project`
+        and the ids involved; host events (host.notify, host.confirm_pending,
         host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
         when set. `reset: true` when the cursor was unknown and the wait started over.
@@ -1207,6 +1248,27 @@ class AsyncTools:
         """
         return await self._tool('layout_apply', {'board': board, 'preset': preset, 'project': project, 'tab': tab}, True, True)
 
+    async def layout_get(self, tab: str) -> Any:
+        """A tab's split tree: splits (direction, ratio, children) down to its panes, the
+        pane ids in order, the zoomed and the focused pane, and for a team tab its
+        layout preset.
+
+        Args:
+            tab: Tab id or label (see tab_list).
+
+        Returns: `{tab, workspace, label, focused_pane, zoomed, panes, root, preset}`:
+        `root` is the split tree, each node `{type: "split", direction, ratio, children:
+        [first, second]}` or `{type: "pane", pane}`; direction `right` (side by side) or
+        `down` (stacked); ratio is the first child's share, 0.1..0.9. `panes`: the pane
+        ids left to right / top to bottom. `zoomed`: the zoomed pane's id, or null.
+        `preset`: `{layout, board}` for a team's agents tab (as `jonggrang layout <tab>`
+        prints it), else null.
+
+        Modes: read-only, control, full.
+        Errors: no tab <x> in this operator's scope (see tab_list)
+        """
+        return await self._tool('layout_get', {'tab': tab}, True, False)
+
     async def memory_get(self, id: str, *, project: Optional[str] = None) -> Any:
         """One memory node with its links and older versions (`jonggrang memory show
         --json`).
@@ -1318,14 +1380,15 @@ class AsyncTools:
 
         Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
         agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`;
-        `agent` has name, role, status and project. `program_status` (every pane):
-        `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the
-        pane's OSC 7501 root record: state idle, working, blocked, done or error; kind
-        permission, question or auth when blocked; progress 0..100; seen false for a
-        done/error nobody looked at), `agent` (the detected agent's status) or `process`
-        (`working` while a program other than the shell runs in the foreground, else
-        `idle`; `unknown` without process info). `process`: the foreground program other
-        than the shell, `{pid, name, cmdline}`.
+        `agent` (kind agent): a team agent has id, name, role, harness, status and
+        project; an agent candi detected outside a team has only name, harness and
+        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
+        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
+        idle, working, blocked, done or error; kind permission, question or auth when
+        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
+        (the detected agent's status) or `process` (`working` while a program other than
+        the shell runs in the foreground, else `idle`; `unknown` without process info).
+        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
 
         Modes: read-only, control, full.
         """
@@ -1540,6 +1603,26 @@ class AsyncTools:
         """
         return await self._tool('session_move', {'project': project, 'target': target}, True, True)
 
+    async def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
+        """Resize a pane against its sibling in the split that holds it: set its share of
+        that split (ratio) or grow / shrink it (delta).
+
+        Args:
+            delta: Add this to the pane's share (negative shrinks it), e.g. 0.1. Not
+                with ratio.
+            pane: Pane id (see pane_list).
+            ratio: The pane's new share of its split, 0.1 to 0.9.
+
+        Returns: The tab's new layout, as layout_get shows it (without label and
+        preset). The pane's share is kept within 0.1..0.9.
+
+        Modes: control, full.
+        Errors: no pane <id> in this operator's scope (see pane_list); pass ratio or
+        delta (one of them); ratio must be 0.1 to 0.9, not <r>; pane <id> fills its tab:
+        there is no split to resize
+        """
+        return await self._tool('split_resize', {'delta': delta, 'pane': pane, 'ratio': ratio}, True, False)
+
     async def tab_close(self, tab: str) -> str:
         """Close a tab and its panes. Needs the user's confirm in control mode when it
         holds a shell pane or the board.
@@ -1597,6 +1680,35 @@ class AsyncTools:
         Modes: read-only, control, full.
         """
         return await self._tool('tab_list', {'workspace': workspace}, True, False)
+
+    async def tab_move(self, tab: str, position: int) -> str:
+        """Move a tab to another place among its workspace's tabs.
+
+        Args:
+            position: Its new place, 1 = first (tab_list order).
+            tab: Tab id or label (see tab_list).
+
+        Returns: `(ok)` (also when the tab is already there).
+
+        Modes: control, full.
+        Errors: no tab <x> in this operator's scope (see tab_list); position must be 1
+        to <n> (the workspace's tab count)
+        """
+        return await self._tool('tab_move', {'position': position, 'tab': tab}, False, False)
+
+    async def tab_rename(self, tab: str, label: str) -> str:
+        """Rename a tab (its label).
+
+        Args:
+            label: The new label.
+            tab: Tab id or label (see tab_list).
+
+        Returns: `(ok)`.
+
+        Modes: control, full.
+        Errors: no tab <x> in this operator's scope (see tab_list)
+        """
+        return await self._tool('tab_rename', {'label': label, 'tab': tab}, False, False)
 
     async def task_add(self, title: str, *, accept: Optional[str] = None, agent: Optional[str] = None, deps: Optional[List[str]] = None, goal: Optional[str] = None, id: Optional[str] = None, paths: Optional[List[str]] = None, profile: Optional[str] = None, project: Optional[str] = None, reviews: Optional[List[str]] = None, role: Optional[str] = None) -> str:
         """Add a task to a project's board (as its lead would): a short kebab-case id,
@@ -1791,9 +1903,9 @@ class AsyncTools:
                 when only one project is in scope.
 
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
-        status, assignee, deps), agents (id, name, role, kind, status, context_used
-        0..1), leases (glob, task, holder) and tasks awaiting approval with their review
-        lanes.
+        status, assignee, deps), agents (id, name, role, kind (the harness), status,
+        context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder)
+        and tasks awaiting approval with their review lanes.
 
         Modes: read-only, control, full.
         """
@@ -2041,15 +2153,16 @@ class SyncTools:
 
     def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
-        (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed,
-        pane.created/closed/focused, pane.agent_status_changed,
-        pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground
-        program started/exited), pane.output (new output, no content, at most 4/s per
-        pane), pane.output_matched), host events (host.notify, host.confirm_pending,
-        host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*,
-        lease.*, operator.* — operator actions) of the projects in scope, all behind one
-        cursor. Returns {cursor, events}; pass the cursor to the next call. Without
-        cursor it starts now.
+        (workspace.created/closed/focused/renamed,
+        tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree;
+        read it with layout_get), pane.created/closed/focused,
+        pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd,
+        pane.process (foreground program started/exited), pane.output (new output, no
+        content, at most 4/s per pane), pane.output_matched), host events (host.notify,
+        host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*,
+        review.*, agent.*, lease.*, operator.* — operator actions) of the projects in
+        scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the
+        next call. Without cursor it starts now.
 
         Args:
             cursor: The cursor the previous call returned.
@@ -2064,8 +2177,8 @@ class SyncTools:
 
         Returns: `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each
         event has `kind`; the data of every kind is in the spec's event list (Events).
-        candi events (workspace.*, tab.*, pane.*) carry `workspace`, `project` and the
-        ids involved; host events (host.notify, host.confirm_pending,
+        candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project`
+        and the ids involved; host events (host.notify, host.confirm_pending,
         host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
         when set. `reset: true` when the cursor was unknown and the wait started over.
@@ -2356,6 +2469,27 @@ class SyncTools:
         """
         return self._run(self._op.layout_apply(board=board, preset=preset, project=project, tab=tab))
 
+    def layout_get(self, tab: str) -> Any:
+        """A tab's split tree: splits (direction, ratio, children) down to its panes, the
+        pane ids in order, the zoomed and the focused pane, and for a team tab its
+        layout preset.
+
+        Args:
+            tab: Tab id or label (see tab_list).
+
+        Returns: `{tab, workspace, label, focused_pane, zoomed, panes, root, preset}`:
+        `root` is the split tree, each node `{type: "split", direction, ratio, children:
+        [first, second]}` or `{type: "pane", pane}`; direction `right` (side by side) or
+        `down` (stacked); ratio is the first child's share, 0.1..0.9. `panes`: the pane
+        ids left to right / top to bottom. `zoomed`: the zoomed pane's id, or null.
+        `preset`: `{layout, board}` for a team's agents tab (as `jonggrang layout <tab>`
+        prints it), else null.
+
+        Modes: read-only, control, full.
+        Errors: no tab <x> in this operator's scope (see tab_list)
+        """
+        return self._run(self._op.layout_get(tab=tab))
+
     def memory_get(self, id: str, *, project: Optional[str] = None) -> Any:
         """One memory node with its links and older versions (`jonggrang memory show
         --json`).
@@ -2467,14 +2601,15 @@ class SyncTools:
 
         Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
         agent?, program_status, process?}]}`; kind is `agent`, `board` or `shell`;
-        `agent` has name, role, status and project. `program_status` (every pane):
-        `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the
-        pane's OSC 7501 root record: state idle, working, blocked, done or error; kind
-        permission, question or auth when blocked; progress 0..100; seen false for a
-        done/error nobody looked at), `agent` (the detected agent's status) or `process`
-        (`working` while a program other than the shell runs in the foreground, else
-        `idle`; `unknown` without process info). `process`: the foreground program other
-        than the shell, `{pid, name, cmdline}`.
+        `agent` (kind agent): a team agent has id, name, role, harness, status and
+        project; an agent candi detected outside a team has only name, harness and
+        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
+        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
+        idle, working, blocked, done or error; kind permission, question or auth when
+        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
+        (the detected agent's status) or `process` (`working` while a program other than
+        the shell runs in the foreground, else `idle`; `unknown` without process info).
+        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
 
         Modes: read-only, control, full.
         """
@@ -2689,6 +2824,26 @@ class SyncTools:
         """
         return self._run(self._op.session_move(project=project, target=target))
 
+    def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
+        """Resize a pane against its sibling in the split that holds it: set its share of
+        that split (ratio) or grow / shrink it (delta).
+
+        Args:
+            delta: Add this to the pane's share (negative shrinks it), e.g. 0.1. Not
+                with ratio.
+            pane: Pane id (see pane_list).
+            ratio: The pane's new share of its split, 0.1 to 0.9.
+
+        Returns: The tab's new layout, as layout_get shows it (without label and
+        preset). The pane's share is kept within 0.1..0.9.
+
+        Modes: control, full.
+        Errors: no pane <id> in this operator's scope (see pane_list); pass ratio or
+        delta (one of them); ratio must be 0.1 to 0.9, not <r>; pane <id> fills its tab:
+        there is no split to resize
+        """
+        return self._run(self._op.split_resize(delta=delta, pane=pane, ratio=ratio))
+
     def tab_close(self, tab: str) -> str:
         """Close a tab and its panes. Needs the user's confirm in control mode when it
         holds a shell pane or the board.
@@ -2746,6 +2901,35 @@ class SyncTools:
         Modes: read-only, control, full.
         """
         return self._run(self._op.tab_list(workspace=workspace))
+
+    def tab_move(self, tab: str, position: int) -> str:
+        """Move a tab to another place among its workspace's tabs.
+
+        Args:
+            position: Its new place, 1 = first (tab_list order).
+            tab: Tab id or label (see tab_list).
+
+        Returns: `(ok)` (also when the tab is already there).
+
+        Modes: control, full.
+        Errors: no tab <x> in this operator's scope (see tab_list); position must be 1
+        to <n> (the workspace's tab count)
+        """
+        return self._run(self._op.tab_move(position=position, tab=tab))
+
+    def tab_rename(self, tab: str, label: str) -> str:
+        """Rename a tab (its label).
+
+        Args:
+            label: The new label.
+            tab: Tab id or label (see tab_list).
+
+        Returns: `(ok)`.
+
+        Modes: control, full.
+        Errors: no tab <x> in this operator's scope (see tab_list)
+        """
+        return self._run(self._op.tab_rename(label=label, tab=tab))
 
     def task_add(self, title: str, *, accept: Optional[str] = None, agent: Optional[str] = None, deps: Optional[List[str]] = None, goal: Optional[str] = None, id: Optional[str] = None, paths: Optional[List[str]] = None, profile: Optional[str] = None, project: Optional[str] = None, reviews: Optional[List[str]] = None, role: Optional[str] = None) -> str:
         """Add a task to a project's board (as its lead would): a short kebab-case id,
@@ -2940,9 +3124,9 @@ class SyncTools:
                 when only one project is in scope.
 
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
-        status, assignee, deps), agents (id, name, role, kind, status, context_used
-        0..1), leases (glob, task, holder) and tasks awaiting approval with their review
-        lanes.
+        status, assignee, deps), agents (id, name, role, kind (the harness), status,
+        context_used 0..1, pane: its candi pane id or null), leases (glob, task, holder)
+        and tasks awaiting approval with their review lanes.
 
         Modes: read-only, control, full.
         """

@@ -227,8 +227,8 @@ impl Space {
                     if let Some(p) = &a.pane_id {
                         agents.insert(
                             p.clone(),
-                            json!({"name": a.name, "role": a.role.as_str(), "status": a.status,
-                                   "project": root.display().to_string()}),
+                            json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "harness": a.kind,
+                                   "status": a.status, "project": root.display().to_string()}),
                         );
                     }
                 }
@@ -361,7 +361,9 @@ impl Space {
         if let Some(a) = self.agents.get(id) {
             v["agent"] = a.clone();
         } else if !s(p, "agent").is_empty() {
-            v["agent"] = json!({"name": s(p, "agent"), "status": s(p, "agent_status")});
+            // An agent candi detected, not one of a team: no id or role.
+            v["agent"] = json!({"name": s(p, "agent"), "harness": s(p, "agent"),
+                                "status": s(p, "agent_status")});
         }
         if let Some(root) = self.project_of.get(s(p, "workspace_id")) {
             v["project"] = json!(root.display().to_string());
@@ -413,6 +415,22 @@ pub fn defs() -> Vec<ToolSpec> {
             json!({"tab": tab}), &["tab"])),
         spec("tab_focus", false, tool(
             "tab_focus", "Focus a tab.", json!({"tab": tab}), &["tab"])),
+        spec("tab_rename", false, tool(
+            "tab_rename", "Rename a tab (its label).",
+            json!({"tab": tab, "label": prop("The new label.")}), &["tab", "label"])),
+        spec("tab_move", false, tool(
+            "tab_move", "Move a tab to another place among its workspace's tabs.",
+            json!({"tab": tab, "position": {"type": "integer", "description": "Its new place, 1 = first (tab_list order)."}}), &["tab", "position"])),
+        spec("layout_get", true, tool(
+            "layout_get",
+            "A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.",
+            json!({"tab": tab}), &["tab"])),
+        spec("split_resize", false, tool(
+            "split_resize",
+            "Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).",
+            json!({"pane": pane,
+                   "ratio": {"type": "number", "description": "The pane's new share of its split, 0.1 to 0.9."},
+                   "delta": {"type": "number", "description": "Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio."}}), &["pane"])),
         spec("pane_list", true, tool(
             "pane_list",
             "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process) and the foreground program other than the shell (process).",
@@ -540,6 +558,49 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             };
             done(op.candi(method, json!({"tab_id": id}))?)
         })(),
+        "tab_rename" | "tab_move" => (|| {
+            let sp = Space::load(op)?;
+            let t = sp.tab(op, &req_str(args, "tab")?)?;
+            let id = s(&t, "tab_id").to_string();
+            let ws = s(&t, "workspace_id").to_string();
+            sp.touch(op, &ws);
+            if name == "tab_rename" {
+                let label = req_str(args, "label")?;
+                return done(op.candi("tab.rename", json!({"tab_id": id, "label": label}))?);
+            }
+            let order: Vec<String> = sp
+                .tabs(op)?
+                .iter()
+                .filter(|t| s(t, "workspace_id") == ws)
+                .map(|t| s(t, "tab_id").to_string())
+                .collect();
+            let pos = match args.get("position") {
+                None | Some(Value::Null) => {
+                    return Err("missing required argument `position`".into())
+                }
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| *n >= 1 && (*n as usize) <= order.len())
+                    .ok_or_else(|| {
+                        format!(
+                            "position must be 1 to {} (the workspace's tab count)",
+                            order.len()
+                        )
+                    })?,
+            };
+            let (from, to) = (
+                order.iter().position(|t| *t == id).unwrap_or(0),
+                pos as usize - 1,
+            );
+            if from == to {
+                return Ok("(ok)".into());
+            }
+            // candi takes the insert slot before removing the tab.
+            let insert = if from < to { to + 1 } else { to };
+            done(op.candi("tab.move", json!({"tab_id": id, "insert_index": insert}))?)
+        })(),
+        "layout_get" => layout_get(op, args),
+        "split_resize" => split_resize(op, args),
         "pane_list" => (|| {
             let sp = Space::load(op)?;
             let want = opt_str(args, "workspace")?.filter(|w| !w.trim().is_empty());
@@ -607,6 +668,144 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
         "candi_call" => candi_call(op, args),
         _ => return None,
     })
+}
+
+/// candi's layout tree (`layout.export`'s `root`) as `layout_get` shows
+/// it; pushes the pane ids, left to right, onto `panes`.
+fn tree_view(node: &Value, panes: &mut Vec<String>) -> Value {
+    if s(node, "type") == "split" {
+        let first = tree_view(node.get("first").unwrap_or(&Value::Null), panes);
+        let second = tree_view(node.get("second").unwrap_or(&Value::Null), panes);
+        json!({"type": "split", "direction": s(node, "direction"),
+               "ratio": node.get("ratio").and_then(Value::as_f64).map(round3),
+               "children": [first, second]})
+    } else {
+        let id = s(node, "pane_id").to_string();
+        panes.push(id.clone());
+        json!({"type": "pane", "pane": id})
+    }
+}
+
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+
+/// A `layout.export` result (`{layout: LayoutDescription}`) as `layout_get`
+/// shows it, without the preset.
+pub(crate) fn layout_view(r: &Value) -> Value {
+    let l = r.get("layout").unwrap_or(r);
+    let mut panes = vec![];
+    let root = tree_view(l.get("root").unwrap_or(&Value::Null), &mut panes);
+    let focused = s(l, "focused_pane_id");
+    let zoomed = l.get("zoomed").and_then(Value::as_bool).unwrap_or(false);
+    json!({
+        "tab": s(l, "tab_id"),
+        "workspace": s(l, "workspace_id"),
+        "focused_pane": focused,
+        "zoomed": if zoomed { json!(focused) } else { Value::Null },
+        "panes": panes,
+        "root": root,
+    })
+}
+
+fn layout_get(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let sp = Space::load(op)?;
+    let t = sp.tab(op, &req_str(args, "tab")?)?;
+    let (id, ws, label) = (s(&t, "tab_id"), s(&t, "workspace_id"), s(&t, "label"));
+    sp.touch(op, ws);
+    let mut v = layout_view(&op.candi("layout.export", json!({"tab_id": id}))?);
+    v["label"] = json!(label);
+    v["preset"] = Value::Null;
+    // A team tab's preset: what `jonggrang layout <tab>` prints.
+    if let (Some(root), false) = (sp.project_of.get(ws), label.is_empty()) {
+        let argv: Vec<String> = [
+            "--root",
+            &root.display().to_string(),
+            "layout",
+            "--json",
+            "--",
+            label,
+        ]
+        .iter()
+        .map(|x| x.to_string())
+        .collect();
+        if let Some(p) = (op.cli)(&argv)
+            .ok()
+            .and_then(|o| serde_json::from_str::<Value>(&o).ok())
+            .filter(|p| p.get("layout").is_some_and(Value::is_string))
+        {
+            v["preset"] = json!({"layout": p["layout"], "board": p.get("board")});
+        }
+    }
+    Ok(pretty(&v))
+}
+
+/// The path (false: first child, true: second) from `node` down to pane `id`.
+fn path_to(node: &Value, id: &str, path: &mut Vec<bool>) -> bool {
+    if s(node, "type") != "split" {
+        return s(node, "pane_id") == id;
+    }
+    for (side, key) in [(false, "first"), (true, "second")] {
+        path.push(side);
+        if node.get(key).is_some_and(|n| path_to(n, id, path)) {
+            return true;
+        }
+        path.pop();
+    }
+    false
+}
+
+fn split_resize(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let sp = Space::load(op)?;
+    let id = req_str(args, "pane")?;
+    let p = sp.pane(op, &id)?;
+    sp.touch(op, s(&p, "workspace_id"));
+    let num = |k: &str| -> Result<Option<f64>, String> {
+        match args.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .map(Some)
+                .ok_or_else(|| format!("{k} must be a number")),
+        }
+    };
+    let (ratio, delta) = (num("ratio")?, num("delta")?);
+    if ratio.is_some() == delta.is_some() {
+        return Err("pass ratio or delta (one of them)".into());
+    }
+    if let Some(r) = ratio.filter(|r| !(0.1..=0.9).contains(r)) {
+        return Err(format!("ratio must be 0.1 to 0.9, not {r}"));
+    }
+    let tab = s(&p, "tab_id").to_string();
+    let r = op.candi("layout.export", json!({"tab_id": tab}))?;
+    let l = r.get("layout").unwrap_or(&r);
+    let mut path = vec![];
+    if !l.get("root").is_some_and(|n| path_to(n, &id, &mut path)) {
+        return Err(format!("pane {id} is not in its tab's layout"));
+    }
+    let Some(second) = path.pop() else {
+        return Err(format!(
+            "pane {id} fills its tab: there is no split to resize"
+        ));
+    };
+    let mut split = l.get("root").unwrap_or(&Value::Null);
+    for side in &path {
+        split = split
+            .get(if *side { "second" } else { "first" })
+            .unwrap_or(&Value::Null);
+    }
+    let first = split.get("ratio").and_then(Value::as_f64).unwrap_or(0.5);
+    let share = if second { 1.0 - first } else { first };
+    let share = ratio
+        .unwrap_or_else(|| share + delta.unwrap_or(0.0))
+        .clamp(0.1, 0.9);
+    let first = if second { 1.0 - share } else { share };
+    let out = op.candi(
+        "layout.set_split_ratio",
+        json!({"tab_id": tab, "path": path, "ratio": round3(first)}),
+    )?;
+    Ok(pretty(&layout_view(&out)))
 }
 
 fn done(v: Value) -> ToolOut {

@@ -47,6 +47,8 @@ TYPED = {
     "workspace_list": "WorkspaceList",
     "tab_list": "TabList",
     "pane_list": "PaneList",
+    "layout_get": "LayoutInfo",
+    "split_resize": "LayoutInfo",
     "events_wait": "EventsPage",
 }
 
@@ -101,6 +103,8 @@ def kind(prop):
         return "enum" if "enum" in prop else "str"
     if t == "integer":
         return "int"
+    if t == "number":
+        return "num"
     if t == "boolean":
         return "bool"
     if t == "array" and prop.get("items", {}).get("type") == "string":
@@ -142,6 +146,7 @@ def rust_field_type(a):
     base = {
         "str": "String",
         "int": "u64",
+        "num": "f64",
         "bool": "bool",
         "strs": "Vec<String>",
         "obj": "Value",
@@ -158,6 +163,8 @@ def rust_param(a):
         return "impl IntoIterator<Item = impl Into<String>>", f"{n}.into_iter().map(Into::into).collect()"
     if k == "int":
         return "u64", n
+    if k == "num":
+        return "f64", n
     if k == "bool":
         return "bool", n
     if k == "obj":
@@ -191,7 +198,7 @@ def gen_rust(groups, tools):
          "#[allow(unused_imports)]\n",
          "use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};\n",
          "#[allow(unused_imports)]\n",
-         "use super::{BoardStatus, EventsPage, PaneList, ProjectList, SessionList, TabList, TaskDetail, TaskSummary, WorkspaceList};\n",
+         "use super::{BoardStatus, EventsPage, LayoutInfo, PaneList, ProjectList, SessionList, TabList, TaskDetail, TaskSummary, WorkspaceList};\n",
          "use crate::error::Result;\n\n"]
 
     # enums
@@ -322,6 +329,9 @@ def c_field(a):
     if k == "int":
         return [f"    long long {n}; /* {d} Sent when nonzero or has_{n} is set. */\n",
                 f"    int has_{n};\n"]
+    if k == "num":
+        return [f"    double {n}; /* {d} Sent when nonzero or has_{n} is set. */\n",
+                f"    int has_{n};\n"]
     if k == "bool":
         return [f"    int {n}; /* {d} 0: not sent, JG_TRUE, JG_FALSE. */\n"]
     if k == "strs":
@@ -337,6 +347,10 @@ def c_write(a):
         return f"    jg_jw_kstr(&w, \"{n}\", a->{n});\n"
     if k == "int":
         return f"    if (a->{n} || a->has_{n}) {{\n        jg_jw_kint(&w, \"{n}\", a->{n});\n    }}\n"
+    if k == "num":
+        return (f"    if (a->{n} || a->has_{n}) {{\n        char num[32];\n"
+                f"        snprintf(num, sizeof num, \"%.6g\", a->{n});\n"
+                f"        jg_jw_key(&w, \"{n}\");\n        jg_jw_raw(&w, num);\n        w.need_comma = 1;\n    }}\n")
     if k == "bool":
         return f"    if (a->{n}) {{\n        jg_jw_key(&w, \"{n}\");\n        jg_jw_bool(&w, a->{n} > 0);\n    }}\n"
     if k == "strs":
@@ -375,7 +389,7 @@ def gen_c(groups, tools):
          f"/* Every tool name in the spec, in its order. */\n#define JG_OP_TOOL_COUNT {len(tools)}\n",
          "extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];\n\n"]
     c = [f"/* jonggrang C SDK (MIT): {HEADER}. */\n",
-         "#include \"jg_api.h\"\n\n",
+         "#include \"jg_api.h\"\n\n#include <stdio.h>\n\n",
          "const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {\n"]
     c += [f"    \"{t['name']}\",\n" for t in tools]
     c.append("};\n\n")

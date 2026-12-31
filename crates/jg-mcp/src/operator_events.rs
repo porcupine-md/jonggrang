@@ -66,6 +66,10 @@ pub(crate) struct Snap {
     ws: BTreeMap<String, (String, bool)>,
     /// id → (workspace, label, focused)
     tabs: BTreeMap<String, (String, String, bool)>,
+    /// workspace → its tab ids in order
+    tab_order: BTreeMap<String, Vec<String>>,
+    /// tab id → hash of its `layout.export`; absent: not read
+    layouts: BTreeMap<String, u64>,
     panes: BTreeMap<String, PaneSnap>,
     /// Host log length.
     host_off: Option<u64>,
@@ -116,7 +120,7 @@ impl EventsState {
 pub(crate) fn def() -> Value {
     tool(
         "events_wait",
-        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed, pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
+        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.",
         json!({
             "cursor": {"type": "string", "description": "The cursor the previous call returned."},
             "timeout": {"type": "integer", "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once."},
@@ -422,6 +426,15 @@ pub(crate) fn snapshot_with(
         );
     }
     for t in sp.tabs(op)? {
+        let id = s(&t, "tab_id");
+        snap.tab_order
+            .entry(s(&t, "workspace_id").into())
+            .or_default()
+            .push(id.into());
+        if let Ok(l) = op.candi("layout.export", json!({"tab_id": id})) {
+            let l = l.get("layout").cloned().unwrap_or(l);
+            snap.layouts.insert(id.into(), hash(&l.to_string()));
+        }
         snap.tabs.insert(
             s(&t, "tab_id").into(),
             (
@@ -480,6 +493,34 @@ pub(crate) fn snapshot_with(
     Ok(snap)
 }
 
+/// The longest run of `b` that keeps `a`'s order (the tabs that did not
+/// move); the rest moved.
+fn in_order(a: &[String], b: &[String]) -> Vec<String> {
+    let (n, m) = (a.len(), b.len());
+    let mut l = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            l[i][j] = if a[i] == b[j] {
+                l[i + 1][j + 1] + 1
+            } else {
+                l[i + 1][j].max(l[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, vec![]);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push(a[i].clone());
+            (i, j) = (i + 1, j + 1);
+        } else if l[i + 1][j] >= l[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
 /// What changed from `a` to `b`, oldest kinds first.
 pub(crate) fn diff(a: &Snap, b: &Snap) -> Vec<Value> {
     let mut out = vec![];
@@ -530,6 +571,27 @@ pub(crate) fn diff(a: &Snap, b: &Snap) -> Vec<Value> {
     }
     for (id, (ws, _, _)) in a.tabs.iter().filter(|(id, _)| !b.tabs.contains_key(*id)) {
         out.push(ev("tab.closed", ws, json!({"tab": id})));
+    }
+    // A move changes the order of the tabs both looks share.
+    for (ws, order) in &b.tab_order {
+        let Some(old) = a.tab_order.get(ws) else {
+            continue;
+        };
+        let common = |x: &Vec<String>, y: &Vec<String>| -> Vec<String> {
+            x.iter().filter(|t| y.contains(t)).cloned().collect()
+        };
+        let (was, now) = (common(old, order), common(order, old));
+        let stayed = in_order(&was, &now);
+        for id in now.iter().filter(|t| !stayed.contains(*t)) {
+            let pos = order.iter().position(|t| t == id).unwrap_or(0) + 1;
+            out.push(ev("tab.moved", ws, json!({"tab": id, "position": pos})));
+        }
+    }
+    for (id, h) in &b.layouts {
+        if a.layouts.get(id).is_some_and(|h0| h0 != h) {
+            let ws = b.tabs.get(id).map(|t| t.0.as_str()).unwrap_or("");
+            out.push(ev("layout.changed", ws, json!({"tab": id})));
+        }
     }
     for (id, p) in &b.panes {
         let (ws, tab) = (&p.ws, &p.tab);
