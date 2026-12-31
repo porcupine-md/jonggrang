@@ -65,6 +65,21 @@ pub fn defs() -> Vec<ToolSpec> {
             "session_move",
             "Move a project's team to another candi session (its space closes here and starts there; tasks and leases are kept). Needs the user's confirm in control mode.",
             with_project(json!({"target": s("The session to move to (`default` is the shared one).")})), &["target"])),
+        spec("session_create", false, tool(
+            "session_create",
+            "Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope.",
+            json!({"name": s("Session name: ASCII letters, numbers, '.', '_' and '-'.")}), &["name"])),
+        spec("session_rename", false, tool(
+            "session_rename",
+            "Rename a stopped named candi session. Refused for `default`, the operator's own session, a running session or a new name that exists or is outside the scope.",
+            json!({"session": s("The session to rename."), "name": s("Its new name.")}), &["session", "name"])),
+        spec("session_kill", false, tool(
+            "session_kill",
+            "Kill a candi session: its server stops and every pane in it exits (teams there stop; tasks and leases are kept). `delete: true` also removes a named session's directory. Always needs the user's confirm on the host; the default session and the operator's own are asked every time, also in full mode.",
+            json!({
+                "session": s("The session to kill (`default` is the shared one)."),
+                "delete": {"type": "boolean", "description": "Also delete the named session after it stopped (never `default`). Default false."}
+            }), &["session"])),
         spec("team_status", true, tool(
             "team_status",
             "A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.",
@@ -175,6 +190,9 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
                 &["session", "move", "--yes", "--json", "--", target.as_str()],
             )
         }
+        "session_create" => session_create(op, args),
+        "session_rename" => session_rename(op, args),
+        "session_kill" => session_kill(op, args),
         "project_clone" => project_clone(op, args),
         "project_new" => project_new(op, args),
         "agent_add" => agent_add(op, args),
@@ -340,6 +358,106 @@ fn session_list(op: &Operator) -> ToolOut {
         &json!({"scope": op.cfg.session, "sessions": sessions}),
     ))
 }
+
+/// `jonggrang runtime session <args…> --json`, its JSON reply.
+fn runtime_session(op: &Operator, args: &[&str]) -> Result<Value, String> {
+    let mut argv: Vec<String> = vec!["runtime".into(), "session".into()];
+    argv.extend(args.iter().map(|s| s.to_string()));
+    json_out(&(op.cli)(&argv)?)
+}
+
+/// A `SessionInfo` as an operator sees it: no socket or config paths.
+fn session_view(s: Option<&Value>) -> Value {
+    let s = s.cloned().unwrap_or(Value::Null);
+    json!({"name": s.get("name"), "running": s.get("running"), "default": s.get("default")})
+}
+
+/// A session name argument, trimmed and in the operator's scope.
+fn session_arg(op: &Operator, args: &Map<String, Value>, key: &str) -> Result<String, String> {
+    let name = req_str(args, key)?.trim().to_string();
+    if name.is_empty() {
+        return Err(format!("{key} must not be empty"));
+    }
+    if !op.cfg.allows_session(&name) {
+        return Err(format!("session {name} is not shared by this operator"));
+    }
+    Ok(name)
+}
+
+fn session_create(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let name = session_arg(op, args, "name")?;
+    if name == DEFAULT_SESSION {
+        return Err("the default session always exists".into());
+    }
+    let v = runtime_session(op, &["create", "--json", "--", name.as_str()])?;
+    Ok(pretty(
+        &json!({"created": true, "session": session_view(v.get("session"))}),
+    ))
+}
+
+fn session_rename(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let from = session_arg(op, args, "session")?;
+    let to = session_arg(op, args, "name")?;
+    if from == DEFAULT_SESSION || to == DEFAULT_SESSION {
+        return Err("the default session cannot be renamed".into());
+    }
+    if from == op.cfg.session {
+        return Err(format!(
+            "session {from} is this operator's own session; it cannot be renamed through it"
+        ));
+    }
+    let v = runtime_session(op, &["rename", "--json", "--", from.as_str(), to.as_str()])?;
+    Ok(pretty(&json!({
+        "renamed": true,
+        "from": from,
+        "session": session_view(v.get("session")),
+    })))
+}
+
+fn session_kill(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let name = session_arg(op, args, "session")?;
+    let delete = match args.get("delete") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or("delete must be true or false")?,
+    };
+    if delete && name == DEFAULT_SESSION {
+        return Err("the default session cannot be deleted".into());
+    }
+    if name == DEFAULT_SESSION {
+        op.confirm_always("session_kill", "kills the user's default candi session")?;
+    } else if name == op.cfg.session {
+        op.confirm_always("session_kill", "kills the operator's own candi session")?;
+    } else {
+        op.confirm(
+            "session_kill",
+            crate::operator::confirm_reason("session_kill", args),
+        )?;
+    }
+    let stopped = runtime_session(op, &["stop", "--json", "--", name.as_str()]);
+    if !delete {
+        let v = stopped?;
+        return Ok(pretty(
+            &json!({"killed": true, "session": session_view(v.get("session"))}),
+        ));
+    }
+    // With delete, a session that was not running is deleted all the same
+    // (delete itself refuses a running one).
+    let deleted =
+        runtime_session(op, &["delete", "--json", "--", name.as_str()]).map_err(
+            |e| match &stopped {
+                Err(s) => format!("{s}; {e}"),
+                Ok(_) => e,
+            },
+        )?;
+    Ok(pretty(&json!({
+        "killed": stopped.is_ok(),
+        "deleted": true,
+        "session": session_view(deleted.get("session")),
+    })))
+}
+
+/// The default candi session's name.
+const DEFAULT_SESSION: &str = "default";
 
 /// The project a call names (`project`: name or path), in scope. Without
 /// one: the only allowlisted project, else the only in-scope project

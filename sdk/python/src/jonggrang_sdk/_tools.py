@@ -61,8 +61,11 @@ TOOLS: Dict[str, Any] = {
     'review_approve': (False, True, {'note': 'note', 'project': 'project', 'task': 'task'}),
     'review_list': (True, True, {'project': 'project'}),
     'review_reject': (False, True, {'project': 'project', 'reason': 'reason', 'task': 'task'}),
+    'session_create': (True, False, {'name': 'name'}),
+    'session_kill': (True, False, {'delete': 'delete', 'session': 'session'}),
     'session_list': (True, False, {}),
     'session_move': (True, True, {'project': 'project', 'target': 'target'}),
+    'session_rename': (True, False, {'name': 'name', 'session': 'session'}),
     'split_resize': (True, False, {'delta': 'delta', 'pane': 'pane', 'ratio': 'ratio'}),
     'tab_close': (False, False, {'tab': 'tab'}),
     'tab_create': (True, False, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'workspace': 'workspace'}),
@@ -563,6 +566,23 @@ class ReviewRejectParams(_ReviewRejectParamsRequired, total=False):
     project: str
 
 
+class _SessionCreateParamsRequired(TypedDict):
+    name: str
+
+
+class SessionCreateParams(_SessionCreateParamsRequired, total=False):
+    """Parameters of ``session_create``."""
+
+
+class _SessionKillParamsRequired(TypedDict):
+    session: str
+
+
+class SessionKillParams(_SessionKillParamsRequired, total=False):
+    """Parameters of ``session_kill``."""
+    delete: bool
+
+
 class _SessionListParamsRequired(TypedDict):
     pass
 
@@ -578,6 +598,15 @@ class _SessionMoveParamsRequired(TypedDict):
 class SessionMoveParams(_SessionMoveParamsRequired, total=False):
     """Parameters of ``session_move``."""
     project: str
+
+
+class _SessionRenameParamsRequired(TypedDict):
+    name: str
+    session: str
+
+
+class SessionRenameParams(_SessionRenameParamsRequired, total=False):
+    """Parameters of ``session_rename``."""
 
 
 class _SplitResizeParamsRequired(TypedDict):
@@ -1686,6 +1715,46 @@ class AsyncTools:
         """
         return await self._tool('review_reject', {'project': project, 'reason': reason, 'task': task}, False, True)
 
+    async def session_create(self, name: str) -> Any:
+        """Create a named candi session (stopped; it starts when a team is opened in it or
+        someone attaches). Refused for `default`, a name that exists or a session
+        outside the operator's scope.
+
+        Args:
+            name: Session name: ASCII letters, numbers, '.', '_' and '-'.
+
+        Returns: `{created, session: {name, running, default}}`: the new named session,
+        stopped until a team opens in it or someone attaches.
+
+        Modes: control, full.
+        Errors: the default session always exists; session <name> already exists;
+        session <name> is not shared by this operator
+        """
+        return await self._tool('session_create', {'name': name}, True, False)
+
+    async def session_kill(self, session: str, *, delete: Optional[bool] = None) -> Any:
+        """Kill a candi session: its server stops and every pane in it exits (teams there
+        stop; tasks and leases are kept). `delete: true` also removes a named session's
+        directory. Always needs the user's confirm on the host; the default session and
+        the operator's own are asked every time, also in full mode.
+
+        Args:
+            delete: Also delete the named session after it stopped (never `default`).
+                Default false.
+            session: The session to kill (`default` is the shared one).
+
+        Returns: `{killed, deleted?, session: {name, running, default}}`: the session
+        after its server stopped (`running: false`); `deleted: true` when `delete`
+        removed it. With `delete`, a session that was not running is deleted all the
+        same (`killed: false`).
+
+        Modes: control, full.
+        Confirm in control mode: always.
+        Errors: the default session cannot be deleted; session <name> is not running or
+        cannot be reached at <socket>: ...; session_kill denied by the user in candi
+        """
+        return await self._tool('session_kill', {'delete': delete, 'session': session}, True, False)
+
     async def session_list(self) -> Any:
         """candi sessions on this machine (name, running, default) and the one in the
         operator's scope.
@@ -1713,6 +1782,25 @@ class AsyncTools:
         Confirm in control mode: always.
         """
         return await self._tool('session_move', {'project': project, 'target': target}, True, True)
+
+    async def session_rename(self, session: str, name: str) -> Any:
+        """Rename a stopped named candi session. Refused for `default`, the operator's own
+        session, a running session or a new name that exists or is outside the scope.
+
+        Args:
+            name: Its new name.
+            session: The session to rename.
+
+        Returns: `{renamed, from, session: {name, running, default}}`: the session under
+        its new name. Projects that last ran there keep the old name as their last
+        session.
+
+        Modes: control, full.
+        Errors: the default session cannot be renamed; session <name> is this operator's
+        own session; it cannot be renamed through it; session <name> is running; stop it
+        before renaming; session <name> already exists; no session named <name>
+        """
+        return await self._tool('session_rename', {'name': name, 'session': session}, True, False)
 
     async def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
         """Resize a pane against its sibling in the split that holds it: set its share of
@@ -2991,6 +3079,46 @@ class SyncTools:
         """
         return self._run(self._op.review_reject(project=project, reason=reason, task=task))
 
+    def session_create(self, name: str) -> Any:
+        """Create a named candi session (stopped; it starts when a team is opened in it or
+        someone attaches). Refused for `default`, a name that exists or a session
+        outside the operator's scope.
+
+        Args:
+            name: Session name: ASCII letters, numbers, '.', '_' and '-'.
+
+        Returns: `{created, session: {name, running, default}}`: the new named session,
+        stopped until a team opens in it or someone attaches.
+
+        Modes: control, full.
+        Errors: the default session always exists; session <name> already exists;
+        session <name> is not shared by this operator
+        """
+        return self._run(self._op.session_create(name=name))
+
+    def session_kill(self, session: str, *, delete: Optional[bool] = None) -> Any:
+        """Kill a candi session: its server stops and every pane in it exits (teams there
+        stop; tasks and leases are kept). `delete: true` also removes a named session's
+        directory. Always needs the user's confirm on the host; the default session and
+        the operator's own are asked every time, also in full mode.
+
+        Args:
+            delete: Also delete the named session after it stopped (never `default`).
+                Default false.
+            session: The session to kill (`default` is the shared one).
+
+        Returns: `{killed, deleted?, session: {name, running, default}}`: the session
+        after its server stopped (`running: false`); `deleted: true` when `delete`
+        removed it. With `delete`, a session that was not running is deleted all the
+        same (`killed: false`).
+
+        Modes: control, full.
+        Confirm in control mode: always.
+        Errors: the default session cannot be deleted; session <name> is not running or
+        cannot be reached at <socket>: ...; session_kill denied by the user in candi
+        """
+        return self._run(self._op.session_kill(delete=delete, session=session))
+
     def session_list(self) -> Any:
         """candi sessions on this machine (name, running, default) and the one in the
         operator's scope.
@@ -3018,6 +3146,25 @@ class SyncTools:
         Confirm in control mode: always.
         """
         return self._run(self._op.session_move(project=project, target=target))
+
+    def session_rename(self, session: str, name: str) -> Any:
+        """Rename a stopped named candi session. Refused for `default`, the operator's own
+        session, a running session or a new name that exists or is outside the scope.
+
+        Args:
+            name: Its new name.
+            session: The session to rename.
+
+        Returns: `{renamed, from, session: {name, running, default}}`: the session under
+        its new name. Projects that last ran there keep the old name as their last
+        session.
+
+        Modes: control, full.
+        Errors: the default session cannot be renamed; session <name> is this operator's
+        own session; it cannot be renamed through it; session <name> is running; stop it
+        before renaming; session <name> already exists; no session named <name>
+        """
+        return self._run(self._op.session_rename(name=name, session=session))
 
     def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
         """Resize a pane against its sibling in the split that holds it: set its share of

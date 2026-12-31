@@ -92,7 +92,8 @@ its operator streams this way ([tunnel](tunnel.md)).
   (`no project … in this operator's scope`). A directory that is not a
   recorded project is taken only by `project_open`.
 - `session_move` to a session that is not allowed is refused:
-  `session X is not shared by this operator`.
+  `session X is not shared by this operator`. So are `session_create`,
+  `session_rename` (either name) and `session_kill` of one.
 - The session in scope (`--session`) must be one of them: an explicit
   `--session` outside the list is an error; without one, the default
   session is kept when allowed, else the first allowed is used. The candi
@@ -516,7 +517,7 @@ not built.
 | Mode | Tools listed | Risky actions |
 |---|---|---|
 | `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `review_list`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
-| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`. See [Confirm](#confirm) |
+| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `session_kill`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
 The secret guards are on in every mode. The operator never returns env,
@@ -589,6 +590,9 @@ then watch the team with `team_status` and `events_wait`.
 | | `team_down` | stop a project's team; **confirm** in control mode |
 | sessions | `session_list` | candi sessions on this machine and the one in scope |
 | | `session_move` | `target`: move a team to another session; **confirm** in control mode |
+| | `session_create` | `name`: create a named session (stopped) |
+| | `session_rename` | `session`, `name`: rename a stopped named session (never `default` or the operator's own) |
+| | `session_kill` | `session`, `delete`: stop a session and every pane in it (`delete`: also remove a named one); **confirm** in control mode; for `default` and the operator's own session **confirm every time**, also in full mode and after "this kind" |
 | board | `team_status` | tasks, agents (each with its current task, harness, model, effort, context use and token/cost `usage`), leases and tasks awaiting approval with their lanes, as JSON |
 | | `task_list`, `task_get` | the board's tasks, one task in full |
 | | `task_add`, `task_cancel` | add a task, drop one (its agent is told) |

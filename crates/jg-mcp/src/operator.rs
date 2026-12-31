@@ -476,6 +476,7 @@ pub struct ToolSpec {
 const CONFIRM_TOOLS: &[(&str, &str)] = &[
     ("team_down", "stops a project's team"),
     ("session_move", "moves a team to another candi session"),
+    ("session_kill", "kills a candi session and every pane in it"),
 ];
 
 /// Why `tool` always needs the user's confirm in control mode, if it does
@@ -776,14 +777,25 @@ impl<'a> Operator<'a> {
     /// control asks the user in candi (unless they allowed this kind for
     /// this connection) and refuses on deny, timeout or nobody attached.
     pub fn confirm(&self, tool: &str, why: Option<&str>) -> Result<(), String> {
+        self.confirm_with(tool, why, false)
+    }
+
+    /// [`Operator::confirm`] that always asks the user, in full mode too,
+    /// and is never covered by an earlier "this kind" answer (nor grants
+    /// one): killing the user's default or own session.
+    pub fn confirm_always(&self, tool: &str, why: &str) -> Result<(), String> {
+        self.confirm_with(tool, Some(why), true)
+    }
+
+    fn confirm_with(&self, tool: &str, why: Option<&str>, strict: bool) -> Result<(), String> {
         let Some(why) = why else {
             return Ok(());
         };
-        if self.cfg.mode == Mode::Full {
+        if self.cfg.mode == Mode::Full && !strict {
             return Ok(());
         }
         let kind = format!("{tool}: {why}");
-        if self.granted.borrow().contains(&kind) {
+        if !strict && self.granted.borrow().contains(&kind) {
             self.verdict.replace(Some(Verdict::Kind));
             return Ok(());
         }
@@ -800,7 +812,7 @@ impl<'a> Operator<'a> {
             id: None,
         };
         let verdict = match self.confirmer {
-            Some(f) if self.cfg.mode == Mode::Control => {
+            Some(f) if self.cfg.mode == Mode::Control || strict => {
                 let n = self.asks.get() + 1;
                 self.asks.set(n);
                 let id = format!("{}-{n}", self.conn_tag);
@@ -828,7 +840,7 @@ impl<'a> Operator<'a> {
             _ => Verdict::Nobody,
         };
         self.verdict.replace(Some(verdict));
-        if verdict == Verdict::Kind {
+        if verdict == Verdict::Kind && !strict {
             self.granted.borrow_mut().insert(kind);
         }
         if verdict.allows() {

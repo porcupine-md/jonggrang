@@ -50,8 +50,44 @@ impl FakeCli {
                 {"name": "secret", "running": true, "default": false},
             ]})
             .to_string()),
+            ["runtime", "session", "stop", "--json", "--", "dead"] => {
+                Err("{\"error\":{\"message\":\"session dead is not running\"}}".into())
+            }
+            ["runtime", "session", verb, "--json", "--", name, ..] => {
+                let shown = if *verb == "rename" { a[6] } else { name };
+                Ok(json!({
+                    "ok": true,
+                    "session": {"name": shown, "running": false, "default": shown == "default",
+                                "socket_path": "/secret/candi.sock", "session_dir": "/secret"},
+                })
+                .to_string())
+            }
             _ => Ok("(ok)".into()),
         }
+    }
+
+    /// The `runtime session <verb>` calls made.
+    fn session_verbs(&self) -> Vec<String> {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|c| c.len() > 2 && c[0] == "runtime" && c[1] == "session" && c[2] != "list")
+            .map(|c| c[2..].join(" "))
+            .collect()
+    }
+}
+
+fn fake() -> FakeCli {
+    FakeCli {
+        projects: vec![],
+        calls: RefCell::new(vec![]),
+    }
+}
+
+fn mode_cfg(mode: Mode, sessions: &[&str]) -> OperatorConfig {
+    OperatorConfig {
+        mode,
+        ..cfg(sessions)
     }
 }
 
@@ -217,5 +253,229 @@ fn config_resolves_allowed_sessions() {
     assert!(c.sessions.is_empty() && c.allows_session("anything"));
     assert!(
         OperatorConfig::resolve(Some(&json!({"sessions": "a"})), &flags(None, &[]), "s").is_err()
+    );
+}
+
+#[test]
+fn session_create_runs_the_runtime_and_hides_paths() {
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(mode_cfg(Mode::Control, &[]), &run);
+    let out = op
+        .call("session_create", &args(json!({"name": " work "})))
+        .unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["created"], json!(true));
+    assert_eq!(v["session"]["name"], json!("work"));
+    assert!(!out.contains("/secret"), "{out}");
+    assert_eq!(fake.session_verbs(), ["create --json -- work"]);
+    let e = op
+        .call("session_create", &args(json!({"name": "default"})))
+        .unwrap_err();
+    assert_eq!(e, "the default session always exists");
+}
+
+#[test]
+fn session_tools_respect_the_session_scope() {
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(mode_cfg(Mode::Full, &["team", "scratch"]), &run);
+    let refused = "session other is not shared by this operator";
+    for (tool, a) in [
+        ("session_create", json!({"name": "other"})),
+        (
+            "session_rename",
+            json!({"session": "other", "name": "scratch"}),
+        ),
+        (
+            "session_rename",
+            json!({"session": "scratch", "name": "other"}),
+        ),
+        ("session_kill", json!({"session": "other"})),
+    ] {
+        assert_eq!(op.call(tool, &args(a)).unwrap_err(), refused, "{tool}");
+    }
+    assert!(fake.session_verbs().is_empty());
+}
+
+#[test]
+fn session_rename_refuses_default_and_the_operators_own() {
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(mode_cfg(Mode::Control, &[]), &run);
+    for a in [
+        json!({"session": "default", "name": "x"}),
+        json!({"session": "x", "name": "default"}),
+    ] {
+        assert_eq!(
+            op.call("session_rename", &args(a)).unwrap_err(),
+            "the default session cannot be renamed"
+        );
+    }
+    let e = op
+        .call(
+            "session_rename",
+            &args(json!({"session": "team", "name": "x"})),
+        )
+        .unwrap_err();
+    assert!(e.contains("this operator's own session"), "{e}");
+    assert!(fake.session_verbs().is_empty());
+    let out = op
+        .call(
+            "session_rename",
+            &args(json!({"session": "old", "name": "new"})),
+        )
+        .unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["from"], json!("old"));
+    assert_eq!(v["session"]["name"], json!("new"));
+    assert_eq!(fake.session_verbs(), ["rename --json -- old new"]);
+}
+
+#[test]
+fn session_tools_are_refused_in_read_only_mode() {
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(mode_cfg(Mode::ReadOnly, &[]), &run);
+    for (tool, a) in [
+        ("session_create", json!({"name": "x"})),
+        ("session_rename", json!({"session": "x", "name": "y"})),
+        ("session_kill", json!({"session": "x"})),
+    ] {
+        let e = op.call(tool, &args(a)).unwrap_err();
+        assert!(e.contains("read-only"), "{tool}: {e}");
+    }
+    assert!(fake.session_verbs().is_empty());
+}
+
+#[test]
+fn session_kill_confirms_in_control_mode() {
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let asked = RefCell::new(Vec::<String>::new());
+    let deny = |a: &Ask| {
+        asked.borrow_mut().push(a.why.clone());
+        Verdict::Denied
+    };
+    let op = Operator::new(mode_cfg(Mode::Control, &[]), &run).with_confirmer(&deny);
+    let e = op
+        .call("session_kill", &args(json!({"session": "work"})))
+        .unwrap_err();
+    assert_eq!(e, "session_kill denied by the user in candi");
+    assert_eq!(
+        *asked.borrow(),
+        ["kills a candi session and every pane in it"]
+    );
+    assert!(fake.session_verbs().is_empty());
+
+    // "This kind" covers other named sessions, never default or the own one.
+    let kind = |a: &Ask| {
+        asked.borrow_mut().push(a.why.clone());
+        Verdict::Kind
+    };
+    asked.borrow_mut().clear();
+    let op = Operator::new(mode_cfg(Mode::Control, &[]), &run).with_confirmer(&kind);
+    for s in ["a", "b", "default", "default", "team"] {
+        op.call("session_kill", &args(json!({"session": s})))
+            .unwrap();
+    }
+    assert_eq!(
+        *asked.borrow(),
+        [
+            "kills a candi session and every pane in it",
+            "kills the user's default candi session",
+            "kills the user's default candi session",
+            "kills the operator's own candi session",
+        ]
+    );
+    assert_eq!(
+        fake.session_verbs(),
+        [
+            "stop --json -- a",
+            "stop --json -- b",
+            "stop --json -- default",
+            "stop --json -- default",
+            "stop --json -- team"
+        ]
+    );
+}
+
+#[test]
+fn session_kill_of_default_asks_even_in_full_mode() {
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let asked = RefCell::new(0);
+    let deny = |_: &Ask| {
+        *asked.borrow_mut() += 1;
+        Verdict::Denied
+    };
+    let op = Operator::new(mode_cfg(Mode::Full, &[]), &run).with_confirmer(&deny);
+    // Full mode: another session needs no confirm.
+    op.call("session_kill", &args(json!({"session": "work"})))
+        .unwrap();
+    assert_eq!(*asked.borrow(), 0);
+    for s in ["default", "team"] {
+        assert!(op
+            .call("session_kill", &args(json!({"session": s})))
+            .is_err());
+    }
+    assert_eq!(*asked.borrow(), 2);
+    // No confirmer at all: refused, not killed.
+    let op = Operator::new(mode_cfg(Mode::Full, &[]), &run);
+    let e = op
+        .call("session_kill", &args(json!({"session": "default"})))
+        .unwrap_err();
+    assert!(e.contains("nobody attached"), "{e}");
+    assert_eq!(fake.session_verbs(), ["stop --json -- work"]);
+}
+
+#[test]
+fn session_kill_with_delete_removes_a_named_session() {
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(mode_cfg(Mode::Full, &[]), &run);
+    let v: Value = serde_json::from_str(
+        &op.call(
+            "session_kill",
+            &args(json!({"session": "work", "delete": true})),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v["killed"], json!(true));
+    assert_eq!(v["deleted"], json!(true));
+    // A stopped session is deleted all the same.
+    let v: Value = serde_json::from_str(
+        &op.call(
+            "session_kill",
+            &args(json!({"session": "dead", "delete": true})),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v["killed"], json!(false));
+    assert_eq!(v["deleted"], json!(true));
+    // Without delete, a stopped session is an error.
+    assert!(op
+        .call("session_kill", &args(json!({"session": "dead"})))
+        .unwrap_err()
+        .contains("not running"));
+    assert_eq!(
+        op.call(
+            "session_kill",
+            &args(json!({"session": "default", "delete": true}))
+        )
+        .unwrap_err(),
+        "the default session cannot be deleted"
+    );
+    assert_eq!(
+        fake.session_verbs(),
+        [
+            "stop --json -- work",
+            "delete --json -- work",
+            "stop --json -- dead",
+            "delete --json -- dead",
+            "stop --json -- dead"
+        ]
     );
 }

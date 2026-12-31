@@ -7,6 +7,9 @@ use interprocess::local_socket::traits::Stream as _;
 
 use crate::ipc::LocalStream;
 
+mod manage;
+pub use manage::{create_session, rename_session};
+
 pub const SESSION_ENV_VAR: &str = "CANDI_SESSION";
 pub const DEFAULT_SESSION_NAME: &str = "default";
 
@@ -310,7 +313,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
         return Err("deleting the default session is not supported".to_string());
     }
     validate_name(name)?;
-    let Some(dir) = exact_session_dir_for_delete(name)? else {
+    let Some(dir) = exact_session_dir(name)? else {
         return Ok(session_info(Some(name)));
     };
     let socket_path = dir.join("candi.sock");
@@ -327,7 +330,7 @@ pub fn delete_session(name: &str) -> Result<SessionInfo, String> {
     }
 }
 
-fn exact_session_dir_for_delete(name: &str) -> Result<Option<PathBuf>, String> {
+fn exact_session_dir(name: &str) -> Result<Option<PathBuf>, String> {
     let sessions_dir = crate::config::config_dir().join("sessions");
     let entries = match std::fs::read_dir(&sessions_dir) {
         Ok(entries) => entries,

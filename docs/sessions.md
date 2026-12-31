@@ -495,13 +495,28 @@ picked in the sidebar the picker shows no Recent, Browse, New project or Clone f
 
 ## Plain CLI
 
-`jonggrang runtime session` lists, attaches, stops and deletes sessions
-without a UI:
+`jonggrang runtime session` lists, creates, renames, attaches, stops and
+deletes sessions without a UI (each takes `--json`):
 
 ```bash
 jonggrang runtime session list
+jonggrang runtime session create <name>            # a new named session, stopped
+jonggrang runtime session rename <name> <new-name> # a stopped named session
 jonggrang runtime session stop <name>
+jonggrang runtime session delete <name>            # a stopped named session
 ```
 
 `runtime session stop` stops every team in that session. To stop only one
 team, use `jonggrang down` in its project.
+
+`create` makes the session's directory; its server starts when a team opens
+in it (`jonggrang up --session <name>`) or someone attaches. `rename` refuses
+a running session (stop it first) and a new name that exists. Neither works
+on `default`, which always exists. Projects that last ran in a renamed
+session keep the old name as their last session in the projects list.
+
+An operator client (a phone or desktop app over the tunnel) does the same
+with the `session_create`, `session_rename` and `session_kill` tools
+([operator MCP](operator-mcp.md)): `session_kill` always asks you to confirm
+in candi, and for the default session or the operator's own one it asks
+every time, also in full mode.

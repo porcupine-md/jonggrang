@@ -12,6 +12,9 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "team_down",
     "session_list",
     "session_move",
+    "session_create",
+    "session_rename",
+    "session_kill",
     "team_status",
     "task_list",
     "task_get",
@@ -187,6 +190,50 @@ int jg_op_session_move(jg_client *c, const jg_session_move_args *a, const char *
     jg_jw_kstr(&w, "project", a->project);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 600000u, text, len);
+}
+
+int jg_op_session_create(jg_client *c, const jg_session_create_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->name) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "session_create");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "name", a->name);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_session_rename(jg_client *c, const jg_session_rename_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->name || !a->session) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "session_rename");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "name", a->name);
+    jg_jw_kstr(&w, "session", a->session);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_session_kill(jg_client *c, const jg_session_kill_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->session) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "session_kill");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "session", a->session);
+    if (a->delete) {
+        jg_jw_key(&w, "delete");
+        jg_jw_bool(&w, a->delete > 0);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 150000u, text, len);
 }
 
 int jg_op_host_info(jg_client *c, const char **text, size_t *len)

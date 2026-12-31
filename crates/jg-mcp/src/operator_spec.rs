@@ -40,7 +40,7 @@ pub struct ToolDoc {
 /// Tool groups, in the order the docs show them.
 pub const GROUPS: &[(&str, &str)] = &[
     ("projects", "Projects in scope: list, open, clone, create, start and stop their teams."),
-    ("sessions", "candi sessions on the host and moving a team between them."),
+    ("sessions", "candi sessions on the host: list, create, rename and kill them, and move a team between them."),
     ("board", "One project's board: tasks, with the lead's authority."),
     ("agents", "One project's agents: size the team and prompt agents."),
     ("reviews", "Tasks awaiting approval: approve or reject with the user's authority."),
@@ -121,6 +121,18 @@ pub fn docs() -> Vec<ToolDoc> {
           "The `jonggrang session move --json` document: `moved`, `from`, `to`, `workspace`, `up_exit`.",
           r#"{"moved": true, "from": "default", "to": "work", "workspace": "w1", "up_exit": 0}"#,
           Always("moves a team to another candi session"), &[]),
+        d("session_create", "sessions", "json",
+          "`{created, session: {name, running, default}}`: the new named session, stopped until a team opens in it or someone attaches.",
+          r#"{"created": true, "session": {"name": "work", "running": false, "default": false}}"#,
+          Never, &["the default session always exists", "session <name> already exists", "session <name> is not shared by this operator"]),
+        d("session_rename", "sessions", "json",
+          "`{renamed, from, session: {name, running, default}}`: the session under its new name. Projects that last ran there keep the old name as their last session.",
+          r#"{"renamed": true, "from": "work", "session": {"name": "client-a", "running": false, "default": false}}"#,
+          Never, &["the default session cannot be renamed", "session <name> is this operator's own session; it cannot be renamed through it", "session <name> is running; stop it before renaming", "session <name> already exists", "no session named <name>"]),
+        d("session_kill", "sessions", "json",
+          "`{killed, deleted?, session: {name, running, default}}`: the session after its server stopped (`running: false`); `deleted: true` when `delete` removed it. With `delete`, a session that was not running is deleted all the same (`killed: false`).",
+          r#"{"killed": true, "session": {"name": "work", "running": false, "default": false}}"#,
+          Always("kills a candi session and every pane in it"), &["the default session cannot be deleted", "session <name> is not running or cannot be reached at <socket>: ...", "session_kill denied by the user in candi"]),
         // board
         d("team_status", "board", "json",
           "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.",

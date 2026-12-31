@@ -443,6 +443,98 @@ impl Call<'_, SessionMoveArgs> {
     }
 }
 
+/// The arguments of `session_create` (sessions): Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionCreateArgs {
+    /// Session name: ASCII letters, numbers, '.', '_' and '-'.
+    pub name: String,
+}
+
+impl SessionCreateArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(name: impl Into<String>) -> Self {
+        SessionCreateArgs { name: name.into() }
+    }
+}
+
+impl Tool for SessionCreateArgs {
+    const NAME: &'static str = "session_create";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+/// The arguments of `session_rename` (sessions): Rename a stopped named candi session. Refused for `default`, the operator's own session, a running session or a new name that exists or is outside the scope.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionRenameArgs {
+    /// Its new name.
+    pub name: String,
+    /// The session to rename.
+    pub session: String,
+}
+
+impl SessionRenameArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(name: impl Into<String>, session: impl Into<String>) -> Self {
+        SessionRenameArgs {
+            name: name.into(),
+            session: session.into(),
+        }
+    }
+}
+
+impl Tool for SessionRenameArgs {
+    const NAME: &'static str = "session_rename";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+/// The arguments of `session_kill` (sessions): Kill a candi session: its server stops and every pane in it exits (teams there stop; tasks and leases are kept). `delete: true` also removes a named session's directory. Always needs the user's confirm on the host; the default session and the operator's own are asked every time, also in full mode.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionKillArgs {
+    /// The session to kill (`default` is the shared one).
+    pub session: String,
+    /// Also delete the named session after it stopped (never `default`). Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete: Option<bool>,
+}
+
+impl SessionKillArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(session: impl Into<String>) -> Self {
+        SessionKillArgs {
+            session: session.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `delete`: Also delete the named session after it stopped (never `default`). Default false.
+    pub fn delete(mut self, delete: bool) -> Self {
+        self.delete = Some(delete);
+        self
+    }
+}
+
+impl Tool for SessionKillArgs {
+    const NAME: &'static str = "session_kill";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, SessionKillArgs> {
+    /// Sets `delete`: Also delete the named session after it stopped (never `default`). Default false.
+    pub fn delete(self, delete: bool) -> Self {
+        self.map(|p| p.delete(delete))
+    }
+}
+
 /// The arguments of `team_status` (board): A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -3921,7 +4013,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, TeamDownArgs::new())
     }
 
-    // --- sessions: candi sessions on the host and moving a team between them. ---
+    // --- sessions: candi sessions on the host: list, create, rename and kill them, and move a team between them. ---
 
     /// `session_list`: candi sessions on this machine (name, running, default) and the one in the operator's scope.
     ///
@@ -3935,6 +4027,31 @@ impl<'a> Tools<'a> {
     /// Modes: control, full. Control mode: the host user confirms it (moves a team to another candi session). Optional: `project`.
     pub fn session_move(&self, target: impl Into<String>) -> Call<'a, SessionMoveArgs> {
         Call::new(self.op, SessionMoveArgs::new(target))
+    }
+
+    /// `session_create`: Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope.
+    ///
+    /// Modes: control, full.
+    pub fn session_create(&self, name: impl Into<String>) -> Call<'a, SessionCreateArgs> {
+        Call::new(self.op, SessionCreateArgs::new(name))
+    }
+
+    /// `session_rename`: Rename a stopped named candi session. Refused for `default`, the operator's own session, a running session or a new name that exists or is outside the scope.
+    ///
+    /// Modes: control, full.
+    pub fn session_rename(
+        &self,
+        name: impl Into<String>,
+        session: impl Into<String>,
+    ) -> Call<'a, SessionRenameArgs> {
+        Call::new(self.op, SessionRenameArgs::new(name, session))
+    }
+
+    /// `session_kill`: Kill a candi session: its server stops and every pane in it exits (teams there stop; tasks and leases are kept). `delete: true` also removes a named session's directory. Always needs the user's confirm on the host; the default session and the operator's own are asked every time, also in full mode.
+    ///
+    /// Modes: control, full. Control mode: the host user confirms it (kills a candi session and every pane in it). Optional: `delete`.
+    pub fn session_kill(&self, session: impl Into<String>) -> Call<'a, SessionKillArgs> {
+        Call::new(self.op, SessionKillArgs::new(session))
     }
 
     /// `host_info`: The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
@@ -4499,6 +4616,33 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "always",
         args: &["project", "target"],
         required: &["target"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "session_create",
+        group: "sessions",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["name"],
+        required: &["name"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "session_rename",
+        group: "sessions",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["name", "session"],
+        required: &["name", "session"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "session_kill",
+        group: "sessions",
+        modes: &["control", "full"],
+        confirm: "always",
+        args: &["delete", "session"],
+        required: &["session"],
         output: "Value",
     },
     ToolInfo {
@@ -5111,6 +5255,9 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "team_down" => TeamDownArgs::decode(text).map(|_| ()),
         "session_list" => SessionListArgs::decode(text).map(|_| ()),
         "session_move" => SessionMoveArgs::decode(text).map(|_| ()),
+        "session_create" => SessionCreateArgs::decode(text).map(|_| ()),
+        "session_rename" => SessionRenameArgs::decode(text).map(|_| ()),
+        "session_kill" => SessionKillArgs::decode(text).map(|_| ()),
         "team_status" => TeamStatusArgs::decode(text).map(|_| ()),
         "task_list" => TaskListArgs::decode(text).map(|_| ()),
         "task_get" => TaskGetArgs::decode(text).map(|_| ()),

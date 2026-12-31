@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 71
+#define JG_OP_TOOL_COUNT 74
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -59,7 +59,7 @@ typedef struct {
 } jg_team_down_args;
 int jg_op_team_down(jg_client *c, const jg_team_down_args *a, const char **text, size_t *len);
 
-/* --- sessions: candi sessions on the host and moving a team between them. --- */
+/* --- sessions: candi sessions on the host: list, create, rename and kill them, and move a team between them. --- */
 
 /* session_list: candi sessions on this machine (name, running, default) and the one in the operator's scope. Modes: read-only, control, full. */
 int jg_op_session_list(jg_client *c, const char **text, size_t *len);
@@ -70,6 +70,26 @@ typedef struct {
     const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
 } jg_session_move_args;
 int jg_op_session_move(jg_client *c, const jg_session_move_args *a, const char **text, size_t *len);
+
+/* session_create: Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope. Modes: control, full. */
+typedef struct {
+    const char *name; /* Session name: ASCII letters, numbers, '.', '_' and '-'. Required. */
+} jg_session_create_args;
+int jg_op_session_create(jg_client *c, const jg_session_create_args *a, const char **text, size_t *len);
+
+/* session_rename: Rename a stopped named candi session. Refused for `default`, the operator's own session, a running session or a new name that exists or is outside the scope. Modes: control, full. */
+typedef struct {
+    const char *name; /* Its new name. Required. */
+    const char *session; /* The session to rename. Required. */
+} jg_session_rename_args;
+int jg_op_session_rename(jg_client *c, const jg_session_rename_args *a, const char **text, size_t *len);
+
+/* session_kill: Kill a candi session: its server stops and every pane in it exits (teams there stop; tasks and leases are kept). `delete: true` also removes a named session's directory. Always needs the user's confirm on the host; the default session and the operator's own are asked every time, also in full mode. Modes: control, full. Control mode: the host user confirms it (kills a candi session and every pane in it). */
+typedef struct {
+    const char *session; /* The session to kill (`default` is the shared one). Required. */
+    int delete; /* Also delete the named session after it stopped (never `default`). Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+} jg_session_kill_args;
+int jg_op_session_kill(jg_client *c, const jg_session_kill_args *a, const char **text, size_t *len);
 
 /* host_info: The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it. Modes: read-only, control, full. */
 int jg_op_host_info(jg_client *c, const char **text, size_t *len);

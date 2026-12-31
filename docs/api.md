@@ -204,6 +204,9 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | [`team_down`](#team_down) | projects | `control`, `full` | always ("stops a project's team") |
 | [`session_list`](#session_list) | sessions | `read-only`, `control`, `full` | never |
 | [`session_move`](#session_move) | sessions | `control`, `full` | always ("moves a team to another candi session") |
+| [`session_create`](#session_create) | sessions | `control`, `full` | never |
+| [`session_rename`](#session_rename) | sessions | `control`, `full` | never |
+| [`session_kill`](#session_kill) | sessions | `control`, `full` | always ("kills a candi session and every pane in it") |
 | [`team_status`](#team_status) | board | `read-only`, `control`, `full` | never |
 | [`task_list`](#task_list) | board | `read-only`, `control`, `full` | never |
 | [`task_get`](#task_get) | board | `read-only`, `control`, `full` | never |
@@ -418,7 +421,7 @@ No example: the text is the named command's `--json` document (`jonggrang <comma
 
 ## sessions
 
-candi sessions on the host and moving a team between them.
+candi sessions on the host: list, create, rename and kill them, and move a team between them.
 
 ### `session_list`
 
@@ -486,6 +489,122 @@ The result text, parsed:
   "workspace": "w1"
 }
 ```
+
+### `session_create`
+
+Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Session name: ASCII letters, numbers, '.', '_' and '-'. |
+
+**Result** (json): `{created, session: {name, running, default}}`: the new named session, stopped until a team opens in it or someone attaches.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"name":"demo"},"name":"session_create"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"created\": true,\n  \"session\": {\n    \"default\": false,\n    \"name\": \"work\",\n    \"running\": false\n  }\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "created": true,
+  "session": {
+    "default": false,
+    "name": "work",
+    "running": false
+  }
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `the default session always exists`
+- `session <name> already exists`
+- `session <name> is not shared by this operator`
+
+### `session_rename`
+
+Rename a stopped named candi session. Refused for `default`, the operator's own session, a running session or a new name that exists or is outside the scope.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Its new name. |
+| `session` | string | yes | The session to rename. |
+
+**Result** (json): `{renamed, from, session: {name, running, default}}`: the session under its new name. Projects that last ran there keep the old name as their last session.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"name":"demo","session":"…"},"name":"session_rename"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"from\": \"work\",\n  \"renamed\": true,\n  \"session\": {\n    \"default\": false,\n    \"name\": \"client-a\",\n    \"running\": false\n  }\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "from": "work",
+  "renamed": true,
+  "session": {
+    "default": false,
+    "name": "client-a",
+    "running": false
+  }
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `the default session cannot be renamed`
+- `session <name> is this operator's own session; it cannot be renamed through it`
+- `session <name> is running; stop it before renaming`
+- `session <name> already exists`
+- `no session named <name>`
+
+### `session_kill`
+
+Kill a candi session: its server stops and every pane in it exits (teams there stop; tasks and leases are kept). `delete: true` also removes a named session's directory. Always needs the user's confirm on the host; the default session and the operator's own are asked every time, also in full mode.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: always ("kills a candi session and every pane in it")
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `delete` | boolean |  | Also delete the named session after it stopped (never `default`). Default false. |
+| `session` | string | yes | The session to kill (`default` is the shared one). |
+
+**Result** (json): `{killed, deleted?, session: {name, running, default}}`: the session after its server stopped (`running: false`); `deleted: true` when `delete` removed it. With `delete`, a session that was not running is deleted all the same (`killed: false`).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"session":"…"},"name":"session_kill"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"killed\": true,\n  \"session\": {\n    \"default\": false,\n    \"name\": \"work\",\n    \"running\": false\n  }\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "killed": true,
+  "session": {
+    "default": false,
+    "name": "work",
+    "running": false
+  }
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `the default session cannot be deleted`
+- `session <name> is not running or cannot be reached at <socket>: ...`
+- `session_kill denied by the user in candi`
 
 ### `host_info`
 

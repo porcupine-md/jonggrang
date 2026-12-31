@@ -318,6 +318,8 @@ fn run_session_command(args: &[String]) -> std::io::Result<i32> {
 
     match subcommand {
         "list" => session_list(&args[1..]),
+        "create" => session_create(&args[1..]),
+        "rename" => session_rename(&args[1..]),
         "attach" => session_attach_help(&args[1..]),
         "stop" => session_stop(&args[1..]),
         "delete" => session_delete(&args[1..]),
@@ -360,6 +362,59 @@ fn session_list(args: &[String]) -> std::io::Result<i32> {
         print_session_table(&sessions);
     }
     Ok(0)
+}
+
+fn session_create(args: &[String]) -> std::io::Result<i32> {
+    let (name, json) = match parse_session_name_and_json(
+        args,
+        "usage: jonggrang runtime session create <name> [--json]",
+    ) {
+        Ok(parsed) => parsed,
+        Err(code) => return Ok(code),
+    };
+    match crate::session::create_session(&name) {
+        Ok(session) => {
+            if json {
+                _print_json(&serde_json::json!({
+                    "created": true,
+                    "session": session,
+                }));
+            } else {
+                println!("created session {}", session.name);
+            }
+            Ok(0)
+        }
+        Err(message) => {
+            print_session_error("session_create_failed", &message);
+            Ok(1)
+        }
+    }
+}
+
+fn session_rename(args: &[String]) -> std::io::Result<i32> {
+    const USAGE: &str = "usage: jonggrang runtime session rename <name> <new-name> [--json]";
+    let (names, json) = match parse_session_names_and_json(args, 2, USAGE) {
+        Ok(parsed) => parsed,
+        Err(code) => return Ok(code),
+    };
+    match crate::session::rename_session(&names[0], &names[1]) {
+        Ok(session) => {
+            if json {
+                _print_json(&serde_json::json!({
+                    "renamed": true,
+                    "from": names[0],
+                    "session": session,
+                }));
+            } else {
+                println!("renamed session {} to {}", names[0], session.name);
+            }
+            Ok(0)
+        }
+        Err(message) => {
+            print_session_error("session_rename_failed", &message);
+            Ok(1)
+        }
+    }
 }
 
 fn session_stop(args: &[String]) -> std::io::Result<i32> {
@@ -793,7 +848,17 @@ fn parse_session_json_only(args: &[String], usage: &str) -> Result<bool, i32> {
 }
 
 fn parse_session_name_and_json(args: &[String], usage: &str) -> Result<(String, bool), i32> {
-    let mut name = None;
+    let (mut names, json) = parse_session_names_and_json(args, 1, usage)?;
+    Ok((names.remove(0), json))
+}
+
+/// Exactly `count` names and an optional `--json` (`--` ends options).
+fn parse_session_names_and_json(
+    args: &[String],
+    count: usize,
+    usage: &str,
+) -> Result<(Vec<String>, bool), i32> {
+    let mut names = Vec::new();
     let mut json = false;
     let mut options_ended = false;
     for arg in args {
@@ -801,19 +866,18 @@ fn parse_session_name_and_json(args: &[String], usage: &str) -> Result<(String, 
             options_ended = true;
         } else if !options_ended && arg == "--json" {
             json = true;
-        } else if name.is_none() {
-            name = Some(arg.clone());
+        } else if names.len() < count {
+            names.push(arg.clone());
         } else {
             eprintln!("{usage}");
             return Err(2);
         }
     }
-
-    let Some(name) = name else {
+    if names.len() != count {
         eprintln!("{usage}");
         return Err(2);
-    };
-    Ok((name, json))
+    }
+    Ok((names, json))
 }
 
 fn print_session_table(sessions: &[crate::session::SessionInfo]) {
@@ -872,6 +936,8 @@ fn print_terminal_help() {
 fn print_session_help() {
     eprintln!("jonggrang runtime session commands:");
     eprintln!("  jonggrang runtime session list [--json]");
+    eprintln!("  jonggrang runtime session create <name> [--json]");
+    eprintln!("  jonggrang runtime session rename <name> <new-name> [--json]");
     eprintln!("  jonggrang runtime session attach <name>");
     eprintln!("  jonggrang runtime session stop <name> [--json]");
     eprintln!("  jonggrang runtime session delete <name> [--json]");
@@ -892,6 +958,23 @@ mod tests {
                 Ok((name.to_string(), false))
             );
         }
+    }
+
+    #[test]
+    fn session_names_parser_wants_exactly_count_names() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::parse_session_names_and_json(&a(&["old", "--json", "new"]), 2, "usage"),
+            Ok((a(&["old", "new"]), true))
+        );
+        assert_eq!(
+            super::parse_session_names_and_json(&a(&["old"]), 2, "usage"),
+            Err(2)
+        );
+        assert_eq!(
+            super::parse_session_names_and_json(&a(&["a", "b", "c"]), 2, "usage"),
+            Err(2)
+        );
     }
 
     #[test]

@@ -226,7 +226,7 @@
         "name": "projects"
       },
       {
-        "description": "candi sessions on the host and moving a team between them.",
+        "description": "candi sessions on the host: list, create, rename and kill them, and move a team between them.",
         "name": "sessions"
       },
       {
@@ -624,6 +624,145 @@
             "to": "work",
             "up_exit": 0,
             "workspace": "w1"
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope.",
+        "errors": [
+          "the default session always exists",
+          "session <name> already exists",
+          "session <name> is not shared by this operator"
+        ],
+        "group": "sessions",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Session name: ASCII letters, numbers, '.', '_' and '-'.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "session_create",
+        "result": {
+          "content": "json",
+          "description": "`{created, session: {name, running, default}}`: the new named session, stopped until a team opens in it or someone attaches.",
+          "example": {
+            "created": true,
+            "session": {
+              "default": false,
+              "name": "work",
+              "running": false
+            }
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Rename a stopped named candi session. Refused for `default`, the operator's own session, a running session or a new name that exists or is outside the scope.",
+        "errors": [
+          "the default session cannot be renamed",
+          "session <name> is this operator's own session; it cannot be renamed through it",
+          "session <name> is running; stop it before renaming",
+          "session <name> already exists",
+          "no session named <name>"
+        ],
+        "group": "sessions",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Its new name.",
+              "type": "string"
+            },
+            "session": {
+              "description": "The session to rename.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "session",
+            "name"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "session_rename",
+        "result": {
+          "content": "json",
+          "description": "`{renamed, from, session: {name, running, default}}`: the session under its new name. Projects that last ran there keep the old name as their last session.",
+          "example": {
+            "from": "work",
+            "renamed": true,
+            "session": {
+              "default": false,
+              "name": "client-a",
+              "running": false
+            }
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "always",
+          "reason": "kills a candi session and every pane in it"
+        },
+        "description": "Kill a candi session: its server stops and every pane in it exits (teams there stop; tasks and leases are kept). `delete: true` also removes a named session's directory. Always needs the user's confirm on the host; the default session and the operator's own are asked every time, also in full mode.",
+        "errors": [
+          "the default session cannot be deleted",
+          "session <name> is not running or cannot be reached at <socket>: ...",
+          "session_kill denied by the user in candi"
+        ],
+        "group": "sessions",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "delete": {
+              "description": "Also delete the named session after it stopped (never `default`). Default false.",
+              "type": "boolean"
+            },
+            "session": {
+              "description": "The session to kill (`default` is the shared one).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "session"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "session_kill",
+        "result": {
+          "content": "json",
+          "description": "`{killed, deleted?, session: {name, running, default}}`: the session after its server stopped (`running: false`); `deleted: true` when `delete` removed it. With `delete`, a session that was not running is deleted all the same (`killed: false`).",
+          "example": {
+            "killed": true,
+            "session": {
+              "default": false,
+              "name": "work",
+              "running": false
+            }
           }
         }
       },

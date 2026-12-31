@@ -13,6 +13,9 @@ export const TOOL_NAMES = [
   "team_down",
   "session_list",
   "session_move",
+  "session_create",
+  "session_rename",
+  "session_kill",
   "team_status",
   "task_list",
   "task_get",
@@ -90,6 +93,9 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   team_down: { json: true, modes: ["control","full"], project: true },
   session_list: { json: true, modes: ["read-only","control","full"], project: false },
   session_move: { json: true, modes: ["control","full"], project: true },
+  session_create: { json: true, modes: ["control","full"], project: false },
+  session_rename: { json: true, modes: ["control","full"], project: false },
+  session_kill: { json: true, modes: ["control","full"], project: false },
   team_status: { json: true, modes: ["read-only","control","full"], project: true },
   task_list: { json: true, modes: ["read-only","control","full"], project: true },
   task_get: { json: true, modes: ["read-only","control","full"], project: true },
@@ -229,6 +235,44 @@ export interface SessionMoveArgs {
    * The session to move to (`default` is the shared one).
    */
   target: string;
+}
+
+/**
+ * Arguments of `session_create`.
+ */
+export interface SessionCreateArgs {
+  /**
+   * Session name: ASCII letters, numbers, '.', '_' and '-'.
+   */
+  name: string;
+}
+
+/**
+ * Arguments of `session_rename`.
+ */
+export interface SessionRenameArgs {
+  /**
+   * Its new name.
+   */
+  name: string;
+  /**
+   * The session to rename.
+   */
+  session: string;
+}
+
+/**
+ * Arguments of `session_kill`.
+ */
+export interface SessionKillArgs {
+  /**
+   * Also delete the named session after it stopped (never `default`). Default false.
+   */
+  delete?: boolean;
+  /**
+   * The session to kill (`default` is the shared one).
+   */
+  session: string;
 }
 
 /**
@@ -1408,6 +1452,36 @@ export abstract class ToolMethods {
    */
   sessionMove(args: SessionMoveArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("session_move", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope.
+   *
+   * Tool `session_create`; modes: control, full.
+   * @returns `{created, session: {name, running, default}}`: the new named session, stopped until a team opens in it or someone attaches.
+   */
+  sessionCreate(args: SessionCreateArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("session_create", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Rename a stopped named candi session. Refused for `default`, the operator's own session, a running session or a new name that exists or is outside the scope.
+   *
+   * Tool `session_rename`; modes: control, full.
+   * @returns `{renamed, from, session: {name, running, default}}`: the session under its new name. Projects that last ran there keep the old name as their last session.
+   */
+  sessionRename(args: SessionRenameArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("session_rename", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Kill a candi session: its server stops and every pane in it exits (teams there stop; tasks and leases are kept). `delete: true` also removes a named session's directory. Always needs the user's confirm on the host; the default session and the operator's own are asked every time, also in full mode.
+   *
+   * Tool `session_kill`; modes: control, full; in control mode it waits for a confirm in candi (always).
+   * @returns `{killed, deleted?, session: {name, running, default}}`: the session after its server stopped (`running: false`); `deleted: true` when `delete` removed it. With `delete`, a session that was not running is deleted all the same (`killed: false`).
+   */
+  sessionKill(args: SessionKillArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("session_kill", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
   /**
