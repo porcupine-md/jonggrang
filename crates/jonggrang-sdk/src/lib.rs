@@ -78,8 +78,8 @@ pub use error::{close, Error, Result};
 pub use jonggrang_sdk_core::pair_uri::{PairTarget, PairUri, PairUriError, PAIR_URI_VERSION};
 pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
 pub use operator::{
-    ConfirmPending, EventFilter, EventStream, EventsPage, Grant, NewTask, Operator,
-    CONFIRM_PENDING, MCP_VERSIONS,
+    ConfirmPending, EventFilter, EventStream, EventsPage, Grant, NewTask, Notification, Operator,
+    CONFIRM_PENDING, EVENTS_CAPABILITY, EVENTS_NOTIFICATION, MCP_VERSIONS,
 };
 pub use pane::{PaneCursor, PaneEvent, PaneOptions, PaneSnapshot, PaneStream};
 pub use terminal::{TermEvent, TermOptions, TermReader, TermWriter, Terminal};

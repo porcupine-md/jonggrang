@@ -103,6 +103,30 @@ while let Some(ev) = events.next().await {
 
   `with_project(p)` names the project on every project-scoped call.
   Calls may run at the same time on one stream.
+- **Events.** `op.events(filter)` is an async `Stream` of event objects
+  until you drop it. `EventFilter` has `project`, `projects` (a list),
+  `kinds`, `pane`, `output` and `timeout`.
+  - **Push or long-poll.** `initialize` offers the push extension
+    (`capabilities.experimental["jonggrang/events"] = {}`). When the
+    server's answer advertises `{"push": true}` (`op.pushes_events()`),
+    the stream holds one `events/subscribe` subscription. Its id is chosen
+    by the SDK (`sdk-<n>`) and registered before the request, so no early
+    notification is lost. The stream sends `events/unsubscribe` when
+    dropped. The server allows at most 8 subscriptions per connection; a
+    stream past that ends with the server's error. An older server, or a
+    filter with `output`, long-polls
+    `events_wait` instead. `stream.is_push()` says which path a stream uses.
+  - **Reset.** When the server did not know the cursor and started over,
+    the stream yields `{"kind": "reset", "cursor": "..."}`. Events may have
+    been missed: re-read the state you show (`team_status`, `pane_list`).
+  - **Resume.** `stream.cursor()` is the cursor after the last event
+    returned (mid-page it stays at the page before). Pass it to
+    `op.events_from(filter, cursor)` after a reconnect to continue without
+    gaps or repeats. The server keeps the last 32 cursors per process.
+  - **Notifications.** `op.notifications()` is a broadcast of every
+    server notification (`Notification {method, params}`): push events
+    (`EVENTS_NOTIFICATION`), confirm notices (`CONFIRM_PENDING`, also typed
+    in `op.confirms()`) and anything newer.
 - **`Session::terminal(cols, rows)`** (or `terminal_with` for a candi
   session and `$TERM`) returns a `Terminal`. Use `write` for keyboard bytes,
   `read` for `TermEvent::Output` and `TermEvent::Exit`, and `resize`. Use

@@ -25,6 +25,27 @@ pub use jonggrang_sdk_core::rpc::MCP_VERSIONS;
 use jonggrang_sdk_core::rpc::{self, tools, ToolResult};
 
 type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
+/// Push subscriptions by id: where `notifications/jonggrang/events` go.
+/// `None` once the stream ended.
+type Sinks = Arc<Mutex<Option<HashMap<String, mpsc::UnboundedSender<Value>>>>>;
+
+/// The capability key of the push extension (`capabilities.experimental`).
+pub const EVENTS_CAPABILITY: &str = "jonggrang/events";
+
+/// The notification carrying a push subscription's events
+/// (`{subscription, cursor, events, reset?}`).
+pub const EVENTS_NOTIFICATION: &str = "notifications/jonggrang/events";
+
+/// A JSON-RPC notification from the operator server
+/// ([`Operator::notifications`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Notification {
+    /// e.g. [`CONFIRM_PENDING`] or [`EVENTS_NOTIFICATION`].
+    pub method: String,
+    /// Its parameters (`null` when it has none).
+    #[serde(default)]
+    pub params: Value,
+}
 
 /// The notification an operator server sends when a call starts waiting
 /// for the host user's confirm (control mode).
@@ -88,6 +109,10 @@ struct Inner {
     server: Value,
     grant: Option<Grant>,
     confirms: tokio::sync::broadcast::Sender<ConfirmPending>,
+    notifications: tokio::sync::broadcast::Sender<Notification>,
+    sinks: Sinks,
+    next_sub: AtomicU32,
+    push: bool,
     reader: tokio::task::JoinHandle<()>,
 }
 
@@ -168,13 +193,17 @@ pub struct EventFilter {
     /// Only events of this project (name or root path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Only events of these projects (names or root paths), besides `project`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<String>,
     /// Only these kinds or kind prefixes, e.g. `["task", "pane.agent_status_changed"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
     /// Only events of this pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
-    /// With `pane`: wait until its output matches this regular expression.
+    /// With `pane`: wait until its output matches this regular expression
+    /// (long-poll only: a filter with `output` never uses push).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     /// Seconds each long-poll waits (default 30, at most 60).
@@ -204,11 +233,17 @@ impl Operator {
     ) -> Result<Operator> {
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         let (confirms, _) = tokio::sync::broadcast::channel(32);
+        let (notifications, _) = tokio::sync::broadcast::channel(256);
+        let sinks: Sinks = Arc::new(Mutex::new(Some(HashMap::new())));
         let reader = tokio::spawn(read_loop(
             conn.clone(),
             recv,
             pending.clone(),
-            confirms.clone(),
+            Routes {
+                confirms: confirms.clone(),
+                notifications: notifications.clone(),
+                sinks: sinks.clone(),
+            },
         ));
         let mut inner = Inner {
             conn,
@@ -218,6 +253,10 @@ impl Operator {
             server: Value::Null,
             grant: None,
             confirms,
+            notifications,
+            sinks,
+            next_sub: AtomicU32::new(1),
+            push: false,
             reader,
         };
         let init = request_on(
@@ -225,7 +264,7 @@ impl Operator {
             "initialize",
             json!({
                 "protocolVersion": MCP_VERSIONS[0],
-                "capabilities": {},
+                "capabilities": {"experimental": {EVENTS_CAPABILITY: {}}},
                 "clientInfo": {"name": client_name, "version": env!("CARGO_PKG_VERSION")},
             }),
         )
@@ -241,6 +280,12 @@ impl Operator {
             )));
         }
         notify_on(&inner, "notifications/initialized", json!({})).await?;
+        inner.push = init
+            .pointer("/capabilities/experimental")
+            .and_then(|x| x.get(EVENTS_CAPABILITY))
+            .and_then(|x| x.get("push"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         inner.grant = init
             .get("jonggrang")
             .and_then(|g| serde_json::from_value(g.clone()).ok());
@@ -273,6 +318,20 @@ impl Operator {
     /// mode). Subscribe before the call; slow receivers lose the oldest.
     pub fn confirms(&self) -> tokio::sync::broadcast::Receiver<ConfirmPending> {
         self.inner.confirms.subscribe()
+    }
+
+    /// Every notification the server sends (confirm notices, push events,
+    /// ...), as they arrive. Subscribe before the call; slow receivers
+    /// lose the oldest.
+    pub fn notifications(&self) -> tokio::sync::broadcast::Receiver<Notification> {
+        self.inner.notifications.subscribe()
+    }
+
+    /// Whether the server pushes events (`capabilities.experimental
+    /// ["jonggrang/events"].push` in its `initialize` result):
+    /// [`Operator::events`] then subscribes instead of long-polling.
+    pub fn pushes_events(&self) -> bool {
+        self.inner.push
     }
 
     /// A handle whose project-scoped calls name `project` (a name as
@@ -519,39 +578,81 @@ impl Operator {
         if let Some(c) = cursor {
             a.insert("cursor".into(), json!(c));
         }
-        if let (None, Some(p)) = (&filter.project, &self.project) {
-            a.insert("project".into(), json!(p));
-        }
+        self.default_project(filter, &mut a);
         let v = self.call(tools::EVENTS_WAIT, Value::Object(a)).await?;
         serde_json::from_value(v).map_err(|e| Error::Protocol(format!("events_wait: {e}")))
     }
 
-    /// Every event from now on, as an async stream (long-polls
-    /// `events_wait` in a background task until the stream is dropped). An
-    /// error ends the stream.
+    /// Adds the handle's project to a filter that names none.
+    fn default_project(&self, filter: &EventFilter, a: &mut Map<String, Value>) {
+        if let (None, true, Some(p)) = (&filter.project, filter.projects.is_empty(), &self.project)
+        {
+            a.insert("project".into(), json!(p));
+        }
+    }
+
+    /// Every event from now on, as an async stream, until the stream is
+    /// dropped. When the server pushes events ([`Operator::pushes_events`])
+    /// it holds one `events/subscribe` subscription (unsubscribed on drop);
+    /// otherwise it long-polls `events_wait` in a background task. When the
+    /// server did not know the cursor and started over, the stream yields
+    /// `{"kind": "reset", "cursor": ...}` first: events may have been
+    /// missed, so re-read the state. An error ends the stream.
     pub fn events(&self, filter: EventFilter) -> EventStream {
+        self.events_at(filter, None)
+    }
+
+    /// Like [`Operator::events`], resuming after `cursor` (from
+    /// [`EventStream::cursor`] or an [`EventsPage`]), e.g. after a
+    /// reconnect. A cursor the server forgot yields a `reset` event.
+    pub fn events_from(&self, filter: EventFilter, cursor: impl Into<String>) -> EventStream {
+        self.events_at(filter, Some(cursor.into()))
+    }
+
+    fn events_at(&self, filter: EventFilter, cursor: Option<String>) -> EventStream {
         let (tx, rx) = mpsc::channel(256);
+        let shared = Arc::new(Mutex::new(cursor.clone()));
         let op = self.clone();
-        let task = tokio::spawn(async move {
-            let mut cursor: Option<String> = None;
-            loop {
-                match op.events_wait(&filter, cursor.as_deref()).await {
-                    Ok(page) => {
-                        cursor = Some(page.cursor);
-                        for e in page.events {
-                            if tx.send(Ok(e)).await.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err(e)).await;
-                        return;
-                    }
+        if self.inner.push && filter.output.is_none() {
+            let id = format!(
+                "sdk-{}",
+                self.inner.next_sub.fetch_add(1, Ordering::Relaxed)
+            );
+            let (sink_tx, sink_rx) = mpsc::unbounded_channel();
+            let registered = match self.inner.sinks.lock().unwrap().as_mut() {
+                Some(m) => {
+                    m.insert(id.clone(), sink_tx);
+                    true
                 }
-            }
-        });
-        EventStream { rx, task }
+                None => false,
+            };
+            let sub = id.clone();
+            let task = tokio::spawn(async move {
+                if !registered {
+                    let e = op
+                        .inner
+                        .conn
+                        .error(Error::Closed("operator stream ended".into()))
+                        .await;
+                    let _ = tx.send(Item::Err(e)).await;
+                    return;
+                }
+                push_loop(op, filter, cursor, sub, sink_rx, tx).await;
+            });
+            return EventStream {
+                rx,
+                task,
+                cursor: shared,
+                unsubscribe: Some((self.clone(), id)),
+            };
+        }
+        let task = tokio::spawn(poll_loop(op, filter, cursor, tx));
+        EventStream {
+            rx,
+            task,
+            cursor: shared,
+            unsubscribe: None,
+        }
     }
 
     /// Closes the stream: the host's operator server exits.
@@ -563,31 +664,217 @@ impl Operator {
     }
 }
 
+/// What the event tasks hand to the [`EventStream`]: an event with the
+/// cursor to resume after it (`None`: the page is not over yet), a cursor
+/// alone (an empty page), or the error that ends the stream.
+enum Item {
+    Event(Value, Option<String>),
+    Cursor(String),
+    Err(Error),
+}
+
+/// Sends one page (`{cursor, events, reset?}`) as items, the synthetic
+/// reset first. False once the stream is dropped.
+async fn send_page(tx: &mpsc::Sender<Item>, page: EventsPage) -> bool {
+    let EventsPage {
+        cursor,
+        events,
+        reset,
+    } = page;
+    if reset {
+        let after = events.is_empty().then(|| cursor.clone());
+        let ev = json!({"kind": "reset", "cursor": cursor});
+        if tx.send(Item::Event(ev, after)).await.is_err() {
+            return false;
+        }
+        if events.is_empty() {
+            return true;
+        }
+    }
+    if events.is_empty() {
+        return tx.send(Item::Cursor(cursor)).await.is_ok();
+    }
+    let n = events.len();
+    for (i, e) in events.into_iter().enumerate() {
+        let after = (i + 1 == n).then(|| cursor.clone());
+        if tx.send(Item::Event(e, after)).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The long-poll path of [`Operator::events`].
+async fn poll_loop(
+    op: Operator,
+    filter: EventFilter,
+    mut cursor: Option<String>,
+    tx: mpsc::Sender<Item>,
+) {
+    loop {
+        match op.events_wait(&filter, cursor.as_deref()).await {
+            Ok(page) => {
+                cursor = Some(page.cursor.clone());
+                if !send_page(&tx, page).await {
+                    return;
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Item::Err(e)).await;
+                return;
+            }
+        }
+    }
+}
+
+/// The push path of [`Operator::events`]: `events/subscribe` with the
+/// client-chosen id `sub` (its sink is registered already), then every
+/// notification the read loop routes to it.
+async fn push_loop(
+    op: Operator,
+    filter: EventFilter,
+    cursor: Option<String>,
+    sub: String,
+    mut sink: mpsc::UnboundedReceiver<Value>,
+    tx: mpsc::Sender<Item>,
+) {
+    let mut a = obj(serde_json::to_value(&filter).unwrap_or(Value::Null));
+    a.remove("timeout");
+    a.remove("output");
+    a.insert("subscription".into(), json!(sub));
+    if let Some(c) = &cursor {
+        a.insert("cursor".into(), json!(c));
+    }
+    op.default_project(&filter, &mut a);
+    let r = match op.request("events/subscribe", Value::Object(a)).await {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.send(Item::Err(e)).await;
+            return;
+        }
+    };
+    let first = EventsPage {
+        cursor: r
+            .get("cursor")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        events: Vec::new(),
+        reset: r.get("reset").and_then(Value::as_bool).unwrap_or(false),
+    };
+    if !send_page(&tx, first).await {
+        return;
+    }
+    while let Some(p) = sink.recv().await {
+        let page: EventsPage = match serde_json::from_value(p) {
+            Ok(p) => p,
+            Err(e) => {
+                let e = Error::Protocol(format!("{EVENTS_NOTIFICATION}: {e}"));
+                let _ = tx.send(Item::Err(e)).await;
+                return;
+            }
+        };
+        if !send_page(&tx, page).await {
+            return;
+        }
+    }
+    let e = op
+        .inner
+        .conn
+        .error(Error::Closed("operator stream ended".into()))
+        .await;
+    let _ = tx.send(Item::Err(e)).await;
+}
+
 /// The events of [`Operator::events`]: a [`futures_core::Stream`] of
 /// `Result<Value>`. Use [`EventStream::next`] without a stream library.
 #[derive(Debug)]
 pub struct EventStream {
-    rx: mpsc::Receiver<Result<Value>>,
+    rx: mpsc::Receiver<Item>,
     task: tokio::task::JoinHandle<()>,
+    cursor: Arc<Mutex<Option<String>>>,
+    unsubscribe: Option<(Operator, String)>,
+}
+
+impl std::fmt::Debug for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Item::Event(v, c) => f.debug_tuple("Event").field(v).field(c).finish(),
+            Item::Cursor(c) => f.debug_tuple("Cursor").field(c).finish(),
+            Item::Err(e) => f.debug_tuple("Err").field(e).finish(),
+        }
+    }
 }
 
 impl EventStream {
     /// The next event; `None` after an error was returned.
     pub async fn next(&mut self) -> Option<Result<Value>> {
-        self.rx.recv().await
+        std::future::poll_fn(|cx| self.poll_item(cx)).await
+    }
+
+    /// The cursor after the last event returned (or the one the stream
+    /// started from): pass it to [`Operator::events_from`] to resume
+    /// without missing or repeating events. `None` before the server
+    /// answered a stream started now.
+    pub fn cursor(&self) -> Option<String> {
+        self.cursor.lock().unwrap().clone()
+    }
+
+    /// Whether this stream is a push subscription (not a long-poll).
+    pub fn is_push(&self) -> bool {
+        self.unsubscribe.is_some()
+    }
+
+    fn poll_item(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Value>>> {
+        loop {
+            match self.rx.poll_recv(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Ready(Some(Item::Cursor(c))) => {
+                    *self.cursor.lock().unwrap() = Some(c);
+                }
+                Poll::Ready(Some(Item::Event(v, c))) => {
+                    if let Some(c) = c {
+                        *self.cursor.lock().unwrap() = Some(c);
+                    }
+                    return Poll::Ready(Some(Ok(v)));
+                }
+                Poll::Ready(Some(Item::Err(e))) => {
+                    self.rx.close();
+                    return Poll::Ready(Some(Err(e)));
+                }
+            }
+        }
     }
 }
 
 impl futures_core::Stream for EventStream {
     type Item = Result<Value>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.rx.poll_recv(cx)
+        self.poll_item(cx)
     }
 }
 
 impl Drop for EventStream {
     fn drop(&mut self) {
         self.task.abort();
+        let Some((op, id)) = self.unsubscribe.take() else {
+            return;
+        };
+        let open = match op.inner.sinks.lock().unwrap().as_mut() {
+            Some(m) => m.remove(&id).is_some(),
+            None => false,
+        };
+        if !open {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = op
+                    .request("events/unsubscribe", json!({"subscription": id}))
+                    .await;
+            });
+        }
     }
 }
 
@@ -659,14 +946,37 @@ fn result_code(r: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Reads responses and hands each to its caller; at the end, fails every
-/// call still waiting with the reason the connection closed.
-async fn read_loop(
-    conn: Conn,
-    recv: StreamRead,
-    pending: Pending,
+/// Where the read loop delivers server notifications.
+struct Routes {
     confirms: tokio::sync::broadcast::Sender<ConfirmPending>,
-) {
+    notifications: tokio::sync::broadcast::Sender<Notification>,
+    sinks: Sinks,
+}
+
+impl Routes {
+    /// Every notification goes to [`Operator::notifications`]; a confirm
+    /// notice also to [`Operator::confirms`], and pushed events to their
+    /// subscription's stream.
+    fn deliver(&self, method: String, params: Value) {
+        if method == CONFIRM_PENDING {
+            if let Ok(c) = serde_json::from_value::<ConfirmPending>(params.clone()) {
+                let _ = self.confirms.send(c);
+            }
+        } else if method == EVENTS_NOTIFICATION {
+            if let Some(sub) = params.get("subscription").and_then(Value::as_str) {
+                if let Some(tx) = self.sinks.lock().unwrap().as_ref().and_then(|m| m.get(sub)) {
+                    let _ = tx.send(params.clone());
+                }
+            }
+        }
+        let _ = self.notifications.send(Notification { method, params });
+    }
+}
+
+/// Reads responses and hands each to its caller, and notifications to
+/// [`Routes`]; at the end, fails every call still waiting with the reason
+/// the connection closed and ends every push subscription.
+async fn read_loop(conn: Conn, recv: StreamRead, pending: Pending, routes: Routes) {
     let mut r = BufReader::new(recv);
     let end = loop {
         let msg: rpc::Message = match wire::read_json(&mut r).await {
@@ -674,17 +984,11 @@ async fn read_loop(
             Ok(None) => break "the host ended the operator stream".to_string(),
             Err(e) => break e.to_string(),
         };
-        // Notifications from the server: the confirm notice; others are
-        // ignored.
         let Some(id) = msg.response_id() else {
-            if msg.method.as_deref() == Some(CONFIRM_PENDING) {
-                if let Some(c) = msg
-                    .params
-                    .clone()
-                    .and_then(|p| serde_json::from_value::<ConfirmPending>(p).ok())
-                {
-                    let _ = confirms.send(c);
-                }
+            // A notification (no id); server requests (with an id) are
+            // not part of the operator protocol and are ignored.
+            if let (Some(method), None) = (msg.method, &msg.id) {
+                routes.deliver(method, msg.params.unwrap_or(Value::Null));
             }
             continue;
         };
@@ -697,6 +1001,7 @@ async fn read_loop(
             let _ = tx.send(result);
         }
     };
+    routes.sinks.lock().unwrap().take();
     let waiting = pending.lock().unwrap().take().unwrap_or_default();
     if waiting.is_empty() {
         return;

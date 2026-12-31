@@ -27,7 +27,9 @@ async fn main() -> jonggrang_sdk::Result<()> {
 - `Client::pair(ticket, code, name)`: pairs this device, using the ticket and
   one-time code that `jonggrang tunnel pair` prints on the host.
 - `Session::operator()`: typed methods for the operator tools, plus
-  `call(tool, json)` for any other tool and `events()` as an async stream.
+  `call(tool, json)` for any other tool and `events()` as an async stream
+  (server push when the host offers it, else long-poll; yields a `reset`
+  event when the host started over; `cursor()` and `events_from` resume).
 - `Session::terminal(cols, rows)`: write input, read output, resize.
 - Typed errors: not paired, revoked, mode too low, version mismatch and
   more.
