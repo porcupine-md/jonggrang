@@ -60,6 +60,8 @@ export const TOOL_NAMES = [
   "layout_apply",
   "notify",
   "events_wait",
+  "events_history",
+  "gate_log",
   "diff",
   "files_read",
   "candi_call",
@@ -134,6 +136,8 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   layout_apply: { json: true, modes: ["control","full"], project: true },
   notify: { json: false, modes: ["control","full"], project: false },
   events_wait: { json: true, modes: ["read-only","control","full"], project: true },
+  events_history: { json: true, modes: ["read-only","control","full"], project: true },
+  gate_log: { json: true, modes: ["read-only","control","full"], project: true },
   diff: { json: false, modes: ["read-only","control","full"], project: true },
   files_read: { json: false, modes: ["read-only","control","full"], project: true },
   candi_call: { json: true, modes: ["full"], project: false },
@@ -1014,9 +1018,53 @@ export interface EventsWaitArgs {
    */
   project?: string;
   /**
+   * Only events of these projects (names or root paths); with project, of any of them.
+   */
+  projects?: string[];
+  /**
    * Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
    */
   timeout?: number;
+}
+
+/**
+ * Arguments of `events_history`.
+ */
+export interface EventsHistoryArgs {
+  /**
+   * Only these kinds or kind prefixes, e.g. ["task", "ci"].
+   */
+  kinds?: string[];
+  /**
+   * How many events. Default 50, at most 500.
+   */
+  n?: number;
+  /**
+   * Only events of this project (name or root path).
+   */
+  project?: string;
+  /**
+   * Only events of these projects (names or root paths).
+   */
+  projects?: string[];
+}
+
+/**
+ * Arguments of `gate_log`.
+ */
+export interface GateLogArgs {
+  /**
+   * Read at most this much of the log's end. Default 65536, at most 524288.
+   */
+  max_bytes?: number;
+  /**
+   * Project name or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+  /**
+   * Task id.
+   */
+  task: string;
 }
 
 /**
@@ -1811,13 +1859,33 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now.
+   * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
    *
    * Tool `events_wait`; modes: read-only, control, full.
    * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
    */
   eventsWait(args?: EventsWaitArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("events_wait", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * The last n events of the projects in scope, oldest first: the ledger's (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*) and the host's (host.notify, host.confirm_*), in the shapes events_wait returns. For a client that opens and wants recent history before it starts waiting.
+   *
+   * Tool `events_history`; modes: read-only, control, full.
+   * @returns `{events: [...]}`: the last `n` events of the projects in scope, oldest first, in events_wait's shapes: ledger events (task.*, review.*, agent.*, lease.*, operator.*, ci.*, notify.*; events_wait's and events_history's own operator.call entries left out) and host events (host.*) the operator may see. No cursor: start events_wait or events/subscribe without one to go on from now.
+   */
+  eventsHistory(args?: EventsHistoryArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("events_history", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.
+   *
+   * Tool `gate_log`; modes: read-only, control, full.
+   * @returns `{task, path, bytes, truncated, text}`: the end of the task's newest gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the whole log's size, `truncated` when only the last `max_bytes` (from a line start) are in `text`. Secrets in `text` are redacted.
+   */
+  gateLog(args: GateLogArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("gate_log", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
   /**
