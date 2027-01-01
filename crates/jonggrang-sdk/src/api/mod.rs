@@ -521,6 +521,14 @@ pub struct NeedsInput {
     /// Deprecated: the keys of [`NeedsInput::options`].
     #[serde(default)]
     pub answer_keys: Vec<String>,
+    /// How many tool calls wait on a permission answer (parallel tool
+    /// calls stack their prompts and the harness shows them one at a
+    /// time); `None` when the hooks name no tool call ids, or an older host.
+    #[serde(default)]
+    pub pending: Option<u32>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// One answer a prompt offers ([`NeedsInput::options`]).
@@ -532,6 +540,9 @@ pub struct PromptOption {
     /// The row's text (`Yes, and don't ask again …`).
     #[serde(default)]
     pub label: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// Tokens an agent's harness used and their cost ([`AgentSummary::usage`]).

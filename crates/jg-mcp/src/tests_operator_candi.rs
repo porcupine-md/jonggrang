@@ -128,6 +128,16 @@ impl Fake {
                 self.calls.borrow_mut().push((method.into(), params));
                 Ok(self.layout(&tab))
             }
+            "tab.create" | "pane.split" => {
+                let ws = params["workspace_id"].as_str().unwrap_or("w1").to_string();
+                let pane = json!({"pane_id": format!("{ws}:p9"), "workspace_id": ws, "tab_id": format!("{ws}:t9")});
+                self.calls.borrow_mut().push((method.into(), params));
+                Ok(if method == "tab.create" {
+                    json!({"type": "tab_created", "tab": {"tab_id": format!("{ws}:t9")}, "root_pane": pane})
+                } else {
+                    json!({"type": "pane_info", "pane": pane})
+                })
+            }
             "pane.wait_for_output" => Ok(json!({"matched_line": "BUILD OK"})),
             "pane.program_status" => Ok(json!({"type": "pane_program_status", "panes": []})),
             "pane.process_info" => Ok(json!({"type": "pane_process_info",
@@ -944,6 +954,92 @@ fn split_resize_sets_the_panes_share_of_its_split() {
             "layout.set_split_ratio"
         ]
     );
+}
+
+#[test]
+fn tab_create_and_pane_split_title_the_new_pane_with_name() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let fake = Fake::new();
+    let cli = Cli::new(vec![]);
+    let (c, r) = (
+        |m: &str, p: Value| fake.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::Control, vec![alpha]), &r).with_candi(&c);
+    let out = op
+        .call("tab_create", &args(json!({"name": "build"})))
+        .unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["root_pane"]["label"], "build", "{out}");
+    let out = op
+        .call(
+            "pane_split",
+            &args(json!({"pane": "w1:p2", "name": "tests", "cwd": "/x"})),
+        )
+        .unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["pane"]["label"], "tests", "{out}");
+    // A name and a label: the tab keeps the label.
+    op.call(
+        "tab_create",
+        &args(json!({"name": "srv", "label": "servers"})),
+    )
+    .unwrap();
+    // No name: no rename.
+    op.call("pane_split", &args(json!({"pane": "w1:p2"})))
+        .unwrap();
+    let calls = fake.calls.borrow().clone();
+    let got: Vec<(String, Value)> = calls
+        .into_iter()
+        .map(|(m, p)| {
+            let keep = match m.as_str() {
+                "tab.create" => json!({"label": p["label"]}),
+                "pane.split" => json!({"cwd": p["cwd"]}),
+                _ => p,
+            };
+            (m, keep)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("tab.create".into(), json!({"label": "build"})),
+            (
+                "pane.rename".into(),
+                json!({"pane_id": "w1:p9", "label": "build"})
+            ),
+            ("pane.split".into(), json!({"cwd": "/x"})),
+            (
+                "pane.rename".into(),
+                json!({"pane_id": "w1:p9", "label": "tests"})
+            ),
+            ("tab.create".into(), json!({"label": "servers"})),
+            (
+                "pane.rename".into(),
+                json!({"pane_id": "w1:p9", "label": "srv"})
+            ),
+            ("pane.split".into(), json!({"cwd": null})),
+        ]
+    );
+    // pane_list shows a pane's label as name (null without one).
+    let list: Value =
+        serde_json::from_str(&op.call("pane_list", &args(json!({}))).unwrap()).unwrap();
+    let by = |id: &str| {
+        list["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by("w1:pB")["name"], "board");
+    assert_eq!(by("w1:p2")["name"], Value::Null);
+    let e = op
+        .call("tab_create", &args(json!({"name": "x".repeat(65)})))
+        .unwrap_err();
+    assert_eq!(error_code(&e), "bad_argument", "{e}");
 }
 
 #[test]

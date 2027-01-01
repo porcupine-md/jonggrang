@@ -12,7 +12,9 @@ Checks, printing one `ok …` line each (a failure prints `FAIL …`, exit 1):
 - resize: pane_resize of the owned pane answers with the new size;
 - shared: pane_resize of SHARED_PANE (the user's shell) is refused, and a
   pane_write to it still needs a confirm (confirm_nobody);
-- close: pane_close of the owned pane runs with no confirm.
+- close: pane_close of the owned pane runs with no confirm;
+- named: pane_open_shell with a name titles the pane: its result and
+  pane_list show the name (as name and title), then it closes.
 """
 import base64
 import json
@@ -161,6 +163,24 @@ err, text = call("pane_close", {"pane": pane})
 if err:
     fail("pane_close owned: " + text)
 print("ok close no confirm")
+
+name = "srv %s" % mark
+err, text = call("pane_open_shell", {"project": root, "name": name})
+if err:
+    fail("pane_open_shell with a name: " + text)
+named = json.loads(text)
+if named.get("name") != name:
+    fail("pane_open_shell name in result: " + text)
+err, text = call("pane_list", {"project": root})
+if err:
+    fail("pane_list: " + text)
+rows = [p for p in json.loads(text)["panes"] if p["id"] == named["pane"]]
+if not rows or rows[0].get("name") != name or rows[0].get("title") != name:
+    fail("pane_list does not show the name %r: %s" % (name, rows))
+print("ok named pane in pane_list:", name)
+err, text = call("pane_close", {"pane": named["pane"]})
+if err:
+    fail("pane_close named: " + text)
 proc.stdin.close()
 proc.wait(timeout=20)
 print("ok closed")

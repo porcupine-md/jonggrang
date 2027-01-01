@@ -2897,9 +2897,12 @@ pub struct TabCreateArgs {
     /// Focus the new tab. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<bool>,
-    /// Tab label.
+    /// Tab label. Default: name, when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Project name or root path: act in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -2928,9 +2931,14 @@ impl TabCreateArgs {
         self.focus = Some(focus);
         self
     }
-    /// Sets `label`: Tab label.
+    /// Sets `label`: Tab label. Default: name, when given.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+    /// Sets `name`: Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
         self
     }
     /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
@@ -2970,9 +2978,13 @@ impl Call<'_, TabCreateArgs> {
     pub fn focus(self, focus: bool) -> Self {
         self.map(|p| p.focus(focus))
     }
-    /// Sets `label`: Tab label.
+    /// Sets `label`: Tab label. Default: name, when given.
     pub fn label(self, label: impl Into<String>) -> Self {
         self.map(|p| p.label(label))
+    }
+    /// Sets `name`: Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    pub fn name(self, name: impl Into<String>) -> Self {
+        self.map(|p| p.name(name))
     }
     /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
     pub fn project(self, project: impl Into<String>) -> Self {
@@ -3677,6 +3689,9 @@ pub struct PaneSplitArgs {
     /// Default right.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<SplitDirection>,
+    /// Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -3701,6 +3716,11 @@ impl PaneSplitArgs {
     /// Sets `direction`: Default right.
     pub fn direction(mut self, direction: SplitDirection) -> Self {
         self.direction = Some(direction);
+        self
+    }
+    /// Sets `name`: Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
         self
     }
     /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
@@ -3734,6 +3754,10 @@ impl Call<'_, PaneSplitArgs> {
     /// Sets `direction`: Default right.
     pub fn direction(self, direction: SplitDirection) -> Self {
         self.map(|p| p.direction(direction))
+    }
+    /// Sets `name`: Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    pub fn name(self, name: impl Into<String>) -> Self {
+        self.map(|p| p.name(name))
     }
     /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
     pub fn project(self, project: impl Into<String>) -> Self {
@@ -4696,6 +4720,9 @@ pub struct PaneOpenShellArgs {
     /// Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Project name or root path (in scope). Optional when only one project is in scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -4719,6 +4746,11 @@ impl PaneOpenShellArgs {
     /// Sets `cwd`: Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
     pub fn cwd(mut self, cwd: impl Into<String>) -> Self {
         self.cwd = Some(cwd.into());
+        self
+    }
+    /// Sets `name`: Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
         self
     }
     /// Sets `project`: Project name or root path (in scope). Optional when only one project is in scope.
@@ -4752,6 +4784,10 @@ impl Call<'_, PaneOpenShellArgs> {
     /// Sets `cwd`: Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
     pub fn cwd(self, cwd: impl Into<String>) -> Self {
         self.map(|p| p.cwd(cwd))
+    }
+    /// Sets `name`: Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+    pub fn name(self, name: impl Into<String>) -> Self {
+        self.map(|p| p.name(name))
     }
     /// Sets `project`: Project name or root path (in scope). Optional when only one project is in scope.
     pub fn project(self, project: impl Into<String>) -> Self {
@@ -6758,7 +6794,7 @@ impl<'a> Tools<'a> {
 
     /// `tab_create`: Create a tab (with one shell pane) in a workspace.
     ///
-    /// Modes: control, full. Optional: `cwd`, `focus`, `label`, `project`, `session`, `workspace`.
+    /// Modes: control, full. Optional: `cwd`, `focus`, `label`, `name`, `project`, `session`, `workspace`.
     pub fn tab_create(&self) -> Call<'a, TabCreateArgs> {
         Call::new(self.op, TabCreateArgs::new())
     }
@@ -6847,7 +6883,7 @@ impl<'a> Tools<'a> {
 
     /// `pane_split`: Split a pane: a new shell beside it.
     ///
-    /// Modes: control, full. Optional: `cwd`, `direction`, `project`, `session`.
+    /// Modes: control, full. Optional: `cwd`, `direction`, `name`, `project`, `session`.
     pub fn pane_split(&self, pane: impl Into<String>) -> Call<'a, PaneSplitArgs> {
         Call::new(self.op, PaneSplitArgs::new(pane))
     }
@@ -6903,7 +6939,7 @@ impl<'a> Tools<'a> {
 
     /// `pane_open_shell`: Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm.
     ///
-    /// Modes: control, full. Optional: `command`, `cwd`, `project`, `tab`.
+    /// Modes: control, full. Optional: `command`, `cwd`, `name`, `project`, `tab`.
     pub fn pane_open_shell(&self) -> Call<'a, PaneOpenShellArgs> {
         Call::new(self.op, PaneOpenShellArgs::new())
     }
@@ -7539,7 +7575,15 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["cwd", "focus", "label", "project", "session", "workspace"],
+        args: &[
+            "cwd",
+            "focus",
+            "label",
+            "name",
+            "project",
+            "session",
+            "workspace",
+        ],
         required: &[],
         output: "Value",
     },
@@ -7640,7 +7684,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["cwd", "direction", "pane", "project", "session"],
+        args: &["cwd", "direction", "name", "pane", "project", "session"],
         required: &["pane"],
         output: "Value",
     },
@@ -7775,7 +7819,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["command", "cwd", "project", "tab"],
+        args: &["command", "cwd", "name", "project", "tab"],
         required: &[],
         output: "Value",
     },

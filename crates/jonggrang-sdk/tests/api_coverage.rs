@@ -170,6 +170,24 @@ fn typed_results_carry_the_spec_example_fields() {
     assert!(n.options[3].label.starts_with("No"));
     assert_eq!(n.options_source.as_deref(), Some("pane"));
     assert_eq!(n.answer_keys, ["1", "2", "3", "4"]);
+    assert_eq!(
+        n.pending,
+        Some(2),
+        "stacked prompts: the spec example's pending"
+    );
+    assert!(
+        n.extra.is_empty(),
+        "every needs_input field is typed: {:?}",
+        n.extra
+    );
+    // Fields a newer host adds are kept, not dropped.
+    let newer: api::NeedsInput = serde_json::from_value(serde_json::json!({
+        "kind": "permission", "options": [{"key": "1", "label": "Yes", "hotkey": "y"}],
+        "pending": null, "since_ms": 5}))
+    .unwrap();
+    assert_eq!(newer.pending, None);
+    assert_eq!(newer.extra["since_ms"], 5);
+    assert_eq!(newer.options[0].extra["hotkey"], "y");
     let u = a.usage.as_ref().unwrap();
     assert_eq!((u.tokens, u.cost_usd), (64600, Some(0.42)));
 

@@ -426,7 +426,8 @@ int jg_op_tab_list(jg_client *c, const jg_tab_list_args *a, const char **text, s
 typedef struct {
     const char *cwd; /* Working directory of its shell. */
     int focus; /* Focus the new tab. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
-    const char *label; /* Tab label. */
+    const char *label; /* Tab label. Default: name, when given. */
+    const char *name; /* Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters. */
     const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
     const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
@@ -535,6 +536,7 @@ typedef struct {
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *cwd; /* Working directory of the new shell. */
     const char *direction; /* Default right. One of: right, down. */
+    const char *name; /* Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
     const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_split_args;
@@ -608,6 +610,7 @@ int jg_op_mark_seen(jg_client *c, const jg_mark_seen_args *a, const char **text,
 typedef struct {
     const char *command; /* A command typed into the new shell, then Enter. */
     const char *cwd; /* Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root. */
+    const char *name; /* Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters. */
     const char *project; /* Project name or root path (in scope). Optional when only one project is in scope. */
     const char *tab; /* Split this tab's first pane (id or label) instead of opening a new tab. */
 } jg_pane_open_shell_args;

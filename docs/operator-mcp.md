@@ -619,13 +619,18 @@ Which mode to pick:
 A client such as a desktop app can run a real interactive shell through
 the operator (control mode and up):
 
-1. `pane_open_shell {project, cwd?, command?, tab?}` opens a plain shell
-   pane in the project's workspace: a new `shell` tab, or a split of `tab`
-   when given. `cwd` defaults to the project root and must lie inside a
-   project in scope (`refused: cwd … is outside the projects in scope`).
-   `command` is typed into it with Enter. The result has `pane`,
-   `qualified_id` (`<session>/<pane>`), `session`, `tab`, `cwd` and
-   `owned: true`.
+1. `pane_open_shell {project, cwd?, command?, tab?, name?}` opens a plain
+   shell pane in the project's workspace: a new `shell` tab, or a split of
+   `tab` when given. `cwd` defaults to the project root and must lie inside
+   a project in scope (`refused: cwd … is outside the projects in scope`).
+   `command` is typed into it with Enter. `name` titles the pane (and
+   labels a new tab) so `pane_list` shows it instead of the program running
+   in it (see [Pane names](#pane-names)). The result has `pane`,
+   `qualified_id` (`<session>/<pane>`), `session`, `tab`, `cwd`, `name`
+   (null without one) and `owned: true`. A project whose candi session
+   runs without its workspace (its team is down) answers `not running:
+   project <p> has no workspace in its candi session <s> …`, code
+   `not_running`: bring the team up (`team_up`, `jonggrang up`).
 2. `pane/subscribe` streams its output (see [Pane streams](#pane-streams-panesubscribe)).
 3. `pane_write {pane, data, encoding}` sends raw bytes to the pty, exactly
    as given: `encoding` is `base64` (default) or `utf8`, at most 64 KiB
@@ -636,6 +641,17 @@ the operator (control mode and up):
 4. `pane_resize {pane, cols, rows}` sizes the pane's pty. Candi stops
    sizing that pane from its own layout until the pane closes.
 5. `pane_close {pane}` closes it.
+
+**Pane names.** `tab_create`, `pane_split` and `pane_open_shell` take an
+optional `name` (at most 64 characters, no control characters): the
+operator sets it as the new pane's candi label with candi's `pane.rename`
+right after creating the pane. `pane_list` shows it as `name` (null
+without one) and as `title` (the name, else the program's terminal
+title); the user can still rename the pane in candi. `tab_create` labels
+the tab with `name` too unless `label` is given. Every candi jonggrang
+ships has `pane.rename`; a host candi without it answers `unsupported:
+this host's candi (<version>) lacks pane.rename …` after the pane was
+opened (the pane stays, untitled).
 
 **Ownership.** The pane `pane_open_shell` opens is owned by the
 connection that opened it: by the paired device over the tunnel (a
@@ -730,15 +746,15 @@ then watch the team with `team_status` and `events_wait`.
 | | `gate_log` | `task`, `max_bytes` (default 64 KiB, at most 512 KiB): the end of the task's newest gate log (`{task, path, bytes, truncated, text}`, cut at a line start, secrets redacted), e.g. why a task failed its gate |
 | candi | `workspace_list`, `workspace_focus` | workspaces in scope (id, label, counts, project); focus one |
 | | `workspace_close` | close a workspace and its panes; **confirm** in control mode |
-| | `tab_list`, `tab_create`, `tab_focus` | tabs in scope; a new tab with a shell; focus one |
+| | `tab_list`, `tab_create`, `tab_focus` | tabs in scope; a new tab with a shell (`name` titles its pane, see [Pane names](#pane-names)); focus one |
 | | `tab_close` | **confirm** when it holds a shell pane or the board |
 | | `tab_rename`, `tab_move` | `label`: a new label; `position`: the tab's new place among its workspace's tabs (1 = first). No confirm |
 | | `layout_get` | `tab`: its split tree (`{type: split, direction, ratio, children}` down to `{type: pane, pane}`; `ratio` is the first child's share), the pane ids in order, `focused_pane`, `zoomed` (the zoomed pane or null) and, for a team's agents tab, its `preset` (`{layout, board}`) |
 | | `split_resize` | `pane` and `ratio` (its share of the split that holds it, 0.1 to 0.9) or `delta` (grow, or shrink when negative): returns the new layout. No confirm |
-| | `pane_list` | panes of the own session, or of `session` / `project`, or `all_sessions: true` ([Panes in other sessions](#panes-in-other-sessions)): id, `session`, `qualified_id`, workspace, tab, title, cwd, kind (`agent`, `board`, `shell`), and `agent`: a team agent's id, name, role, harness, status and project (an agent candi detected outside a team: name, harness, status). `team_status` names each agent's `pane` the other way round |
+| | `pane_list` | panes of the own session, or of `session` / `project`, or `all_sessions: true` ([Panes in other sessions](#panes-in-other-sessions)): id, `session`, `qualified_id`, workspace, tab, title, `name` (the pane's own title, null without one), cwd, kind (`agent`, `board`, `shell`), and `agent`: a team agent's id, name, role, harness, status and project (an agent candi detected outside a team: name, harness, status). `team_status` names each agent's `pane` the other way round |
 | | `pane_read` | `pane`: recent output with scrollback (`lines`, default 200), or `screen: true`. `offset` skips the newest lines to page back (`offset` 0 `lines` 200, then `offset` 200 …; `offset` + `lines` at most 2000; a short page is the top of the history). `ansi: true` keeps colours and attributes as ANSI escapes |
 | | `pane_send`, `pane_keys` | text (Enter unless `enter: false`) or key names; an agent's pane takes them, a shell pane needs a **confirm**. Key names: `enter`, `esc`, `tab`, `backspace`, `space`, arrows `up`/`down`/`left`/`right`, `f1`…`f12`, any single character, and punctuation names (`plus`, `minus`, `slash`, …), after modifiers `ctrl`, `shift`, `alt`, `cmd`, `hyper` joined with `+` (`ctrl+c`, `shift+tab`). The full list with aliases is `key_names` on `pane_keys` in [the API reference](api.md#pane_keys) |
-| | `pane_split`, `pane_focus`, `pane_zoom` | a new shell beside a pane; focus; zoom `toggle`/`on`/`off` |
+| | `pane_split`, `pane_focus`, `pane_zoom` | a new shell beside a pane (`name` titles it); focus; zoom `toggle`/`on`/`off` |
 | | `pane_close` | an agent's pane closes; any other pane needs a **confirm** |
 | | `layout_apply` | `tab` and `preset` (like `jonggrang layout`), or tab `apply` / `reset` |
 | | `notify` | `title`, `body`: a candi toast |
@@ -1142,7 +1158,7 @@ exist.
   | `confirm_denied` | Control mode: the user denied the confirm. Nothing ran. |
   | `confirm_timeout` | Control mode: nobody answered the confirm within `operator.confirm_timeout`. Nothing ran. |
   | `confirm_nobody` | Control mode: no candi client is attached to ask for the confirm. Nothing ran. |
-  | `not_running` | The candi session the call needs is stopped. Nothing was sent. |
+  | `not_running` | The candi session the call needs (the project's) is stopped or cannot be reached, or it runs but has no workspace for the project (its team is down): start it with `session_create`, `team_up` or `jonggrang up`. Nothing was sent. |
   | `unsupported` | The host's candi lacks the candi API method the tool needs, or the method needs an opt-in the connection did not make (`events/subscribe` without the push capability). |
   | `mode` | The connection's mode is too low: a write tool in read-only mode, or `candi_call` while it is off. |
   | `invalid_args` | A missing, malformed or out-of-range argument, an ambiguous `project`, or a malformed JSON-RPC message. |
@@ -1169,8 +1185,23 @@ exist.
   version. It runs nothing and is not logged: time the round trip to
   measure latency. The JSON-RPC `ping` method still answers `{}` as the
   MCP keep-alive (every host has it; the SDKs call it `keepalive()`).
-- `not_running`: an agent-scoped call whose project's candi session is
-  stopped; nothing was sent. Start it (`session_create`, `jonggrang up`).
+- `not_running`: a call whose project's candi session is stopped or
+  cannot be reached (`project <p> is not running in a candi session`,
+  `cannot reach candi session <s>: …`), or runs without the project's
+  workspace (`pane_open_shell`: `not running: project <p> has no
+  workspace in its candi session <s> …`); nothing was sent. Start it
+  (`session_create`, `team_up`, `jonggrang up`). No new code was added
+  for the missing workspace: a client handles it as any stopped session.
+- User-explainable conditions no longer fall back to `internal`: a
+  missing file or directory (`cwd … does not exist`, `… is not a git
+  repository`, an agent without a pane) is `not_found`; a malformed
+  argument (`… is empty`, `… must not …`, `pass … `, `… is not a
+  directory`, bad base64) is `invalid_args`; a state that forbids the
+  call (`nothing staged`, a task without a holder, a tab without a pane
+  to split, `the default session always exists`) is `conflict`; `the
+  default session cannot be renamed/deleted` is `refused`; pane streams
+  on a non-unix host are `unsupported`. `internal` is left for a command
+  that ran and failed.
 - `unsupported`: a tool that forwards a candi API method (e.g.
   mark_seen's `pane.mark_seen`) reached a host whose candi is older and
   does not know the method. The text is `unsupported: this host's candi

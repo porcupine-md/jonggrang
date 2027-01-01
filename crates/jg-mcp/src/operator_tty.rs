@@ -133,6 +133,7 @@ pub(crate) fn defs() -> Vec<crate::operator::ToolSpec> {
             json!({"project": prop("Project name or root path (in scope). Optional when only one project is in scope."),
                    "cwd": prop("Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root."),
                    "command": prop("A command typed into the new shell, then Enter."),
+                   "name": prop(crate::operator_candi::PANE_NAME),
                    "tab": prop("Split this tab's first pane (id or label) instead of opening a new tab.")}),
             &[])),
         spec("pane_write", tool(
@@ -205,17 +206,18 @@ fn open_shell(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         .map(|(w, _)| w.clone())
         .ok_or_else(|| {
             format!(
-                "project {} has no workspace in its candi session",
+                "not running: project {} has no workspace in its candi session {session} (bring its team up with team_up or `jonggrang up`)",
                 root.display()
             )
         })?;
+    let name = crate::operator_candi::pane_name_arg(args)?;
     op.touched.replace(Some(root.clone()));
     let cwd_s = cwd.display().to_string();
     let created = match opt_str(args, "tab")?.filter(|t| !t.trim().is_empty()) {
         None => sp.call(
             op,
             "tab.create",
-            json!({"workspace_id": ws, "cwd": cwd_s, "label": "shell", "focus": false}),
+            json!({"workspace_id": ws, "cwd": cwd_s, "label": name.as_deref().unwrap_or("shell"), "focus": false}),
         )?,
         Some(t) => {
             let tab = sp.tab(op, t.trim())?;
@@ -238,11 +240,12 @@ fn open_shell(op: &Operator, args: &Map<String, Value>) -> ToolOut {
             )?
         }
     };
-    let id = ["/root_pane/pane_id", "/pane/pane_id", "/pane_id"]
-        .iter()
-        .find_map(|k| created.pointer(k).and_then(Value::as_str))
-        .map(str::to_string)
+    let mut created = created;
+    let id = crate::operator_candi::new_pane_id(&created)
         .ok_or_else(|| format!("candi did not name the new pane: {created}"))?;
+    if let Some(n) = &name {
+        crate::operator_candi::name_new_pane(op, &sp, &mut created, n)?;
+    }
     let pane = sp.pane(op, &id).unwrap_or_else(|_| {
         created
             .get("root_pane")
@@ -265,6 +268,7 @@ fn open_shell(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         "workspace": ws,
         "tab": s(&pane, "tab_id"),
         "cwd": cwd_s,
+        "name": name,
         "owned": true,
     })))
 }

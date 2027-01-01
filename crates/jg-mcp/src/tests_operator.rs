@@ -1405,6 +1405,33 @@ fn host_codes_cover_every_code_class() {
         ),
         ("too many pane streams: at most 8 per connection", "busy"),
         ("cannot run git: boom", "internal"),
+        // User-explainable conditions get their own code, not internal.
+        ("project beta is not running in a candi session", "not_running"),
+        (
+            "not running: project /p has no workspace in its candi session s1 (bring its team up with team_up or `jonggrang up`)",
+            "not_running",
+        ),
+        (
+            "cannot reach candi session s1: connection refused",
+            "not_running",
+        ),
+        ("pane streams need a unix host", "unsupported"),
+        ("cwd /p/x does not exist", "not_found"),
+        ("cwd /p/x is not a directory", "invalid_args"),
+        ("agent worker-1 has no pane (gone or not started)", "not_found"),
+        ("/p is not a git repository", "not_found"),
+        ("message is empty", "invalid_args"),
+        ("name must not start with -", "invalid_args"),
+        ("pass ratio or delta (one of them)", "invalid_args"),
+        ("more than one tab is labelled logs: pass its id", "invalid_args"),
+        ("offset pages the scrollback: not with screen", "invalid_args"),
+        ("data is not valid base64 (or pass encoding: utf8)", "invalid_args"),
+        ("not a branch name: -x", "invalid_args"),
+        ("nothing staged: git_stage files first", "conflict"),
+        ("task t1 has no holder", "conflict"),
+        ("tab logs has no pane to split", "conflict"),
+        ("the default session always exists", "conflict"),
+        ("the default session cannot be deleted", "refused"),
     ] {
         assert_eq!(host_code(text), code, "{text}");
     }

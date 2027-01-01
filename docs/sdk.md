@@ -549,7 +549,14 @@ Typed results for the agent tools: `agent_transcript` → `TranscriptPage`
 (`TranscriptEvent`s), `agent_prompt_list` → `PromptQueue`
 (`QueuedPrompt`s), `harness_status` → `HarnessList` (`HarnessInfo`);
 `AgentSummary` carries `state`, `state_since` and `needs_input`
-(`NeedsInput`), and `PromptResult` carries `queued`, `queued_id` and
+(`NeedsInput`: `kind`, `text`, `tool`, `target`, `options`
+(`PromptOption`s), `options_source`, `dialog`, `answer_keys` and
+`pending`, how many tool calls wait on a permission answer when parallel
+calls stack their prompts; `None` before 0.53 or when the hooks name no
+tool call ids). `NeedsInput` and `PromptOption` keep fields this SDK does
+not know yet in `extra`, as every typed result does. The TypeScript and
+Python SDKs return `team_status` as plain JSON, so `pending` (and any newer
+field) is there as is. `PromptResult` carries `queued`, `queued_id` and
 `position` for a queued `agent_prompt`.
 
 ## Examples

@@ -395,6 +395,7 @@ impl Space {
             "workspace": s(p, "workspace_id"),
             "tab": s(p, "tab_id"),
             "title": title,
+            "name": p.get("label").and_then(Value::as_str).filter(|l| !l.is_empty()),
             "focused": p.get("focused").and_then(Value::as_bool).unwrap_or(false),
             "kind": match self.kind(p) { PaneKind::Agent => "agent", PaneKind::Board => "board", PaneKind::Shell => "shell" },
         });
@@ -686,7 +687,8 @@ pub fn defs() -> Vec<ToolSpec> {
             json!({"session": in_session, "project": in_project, "workspace": ws}), &[])),
         spec("tab_create", false, tool(
             "tab_create", "Create a tab (with one shell pane) in a workspace.",
-            json!({"session": in_session, "project": in_project, "workspace": ws, "label": prop("Tab label."), "cwd": prop("Working directory of its shell."),
+            json!({"session": in_session, "project": in_project, "workspace": ws, "label": prop("Tab label. Default: name, when given."), "cwd": prop("Working directory of its shell."),
+                   "name": prop(PANE_NAME),
                    "focus": {"type": "boolean", "description": "Focus the new tab. Default false."}}), &[])),
         spec("tab_close", false, tool(
             "tab_close",
@@ -735,7 +737,7 @@ pub fn defs() -> Vec<ToolSpec> {
         spec("pane_split", false, tool(
             "pane_split", "Split a pane: a new shell beside it.",
             json!({"pane": pane, "session": session, "project": project, "direction": {"type": "string", "enum": ["right", "down"], "description": "Default right."},
-                   "cwd": prop("Working directory of the new shell.")}), &["pane"])),
+                   "cwd": prop("Working directory of the new shell."), "name": prop(PANE_NAME)}), &["pane"])),
         spec("pane_close", false, tool(
             "pane_close",
             "Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.",
@@ -821,12 +823,20 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             let ws = sp.workspace(opt_str(args, "workspace")?.as_deref())?;
             sp.touch(op, &ws);
             let mut p = json!({"workspace_id": ws, "focus": args.get("focus").and_then(Value::as_bool).unwrap_or(false)});
+            let name = pane_name_arg(args)?;
             for k in ["label", "cwd"] {
                 if let Some(v) = opt_str(args, k)?.filter(|v| !v.trim().is_empty()) {
                     p[k] = json!(v);
                 }
             }
-            done(sp.call(op, "tab.create", p)?)
+            if let (Some(n), None) = (&name, p.get("label")) {
+                p["label"] = json!(n);
+            }
+            let mut r = sp.call(op, "tab.create", p)?;
+            if let Some(n) = &name {
+                name_new_pane(op, &sp, &mut r, n)?;
+            }
+            done(r)
         })(),
         "tab_close" | "tab_focus" => (|| {
             let sp = space_arg(op, args)?;
@@ -1097,6 +1107,53 @@ fn done(v: Value) -> ToolOut {
     )
 }
 
+/// The `name` argument's description (tab_create, pane_split,
+/// pane_open_shell).
+pub(crate) const PANE_NAME: &str = "Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.";
+
+/// The optional `name` of a new pane, trimmed; `None` when absent or blank.
+pub(crate) fn pane_name_arg(args: &Map<String, Value>) -> Result<Option<String>, String> {
+    let Some(n) = opt_str(args, "name")?.map(|n| n.trim().to_string()) else {
+        return Ok(None);
+    };
+    if n.is_empty() {
+        return Ok(None);
+    }
+    if n.chars().count() > 64 || n.chars().any(char::is_control) {
+        return Err("name must be at most 64 characters, without control characters".into());
+    }
+    Ok(Some(n))
+}
+
+/// The id of the pane a `tab.create` / `pane.split` result names.
+pub(crate) fn new_pane_id(created: &Value) -> Option<String> {
+    ["/root_pane/pane_id", "/pane/pane_id", "/pane_id"]
+        .iter()
+        .find_map(|k| created.pointer(k).and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+/// Title the pane `created` (a `tab.create` / `pane.split` result) names
+/// `name` with candi's `pane.rename`, and show the label in `created`. An
+/// older candi without pane.rename fails with `unsupported: …` (the pane
+/// is already open).
+pub(crate) fn name_new_pane(
+    op: &Operator,
+    sp: &Space,
+    created: &mut Value,
+    name: &str,
+) -> Result<(), String> {
+    let id = new_pane_id(created)
+        .ok_or_else(|| format!("candi did not name the new pane: {created}"))?;
+    sp.call(op, "pane.rename", json!({"pane_id": id, "label": name}))?;
+    for k in ["root_pane", "pane"] {
+        if let Some(p) = created.get_mut(k).and_then(Value::as_object_mut) {
+            p.insert("label".into(), json!(name));
+        }
+    }
+    Ok(())
+}
+
 fn workspace_list(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     let sp = space_arg(op, args)?;
     let ws: Vec<Value> = sp
@@ -1298,7 +1355,12 @@ pub(crate) fn pane_action_on(
             if let Some(cwd) = opt_str(args, "cwd")?.filter(|c| !c.trim().is_empty()) {
                 p["cwd"] = json!(cwd);
             }
-            ("pane.split", p)
+            let name = pane_name_arg(args)?;
+            let mut r = sp.call(op, "pane.split", p)?;
+            if let Some(n) = &name {
+                name_new_pane(op, &sp, &mut r, n)?;
+            }
+            return done(r);
         }
         "pane_close" => {
             let out = done(sp.call(op, "pane.close", json!({"pane_id": id}))?);

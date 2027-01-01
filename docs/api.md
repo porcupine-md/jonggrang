@@ -151,7 +151,7 @@ Every error carries a stable machine code in `data.code`: an `isError: true` `to
 | `confirm_denied` | Control mode: the user denied the confirm. Nothing ran. |
 | `confirm_timeout` | Control mode: nobody answered the confirm within operator.confirm_timeout. Nothing ran. |
 | `confirm_nobody` | Control mode: no candi client is attached to ask for the confirm. Nothing ran. |
-| `not_running` | The candi session the call needs (the project's) is stopped: start it with session_create or `jonggrang up`. Nothing was sent. |
+| `not_running` | The candi session the call needs (the project's) is stopped or cannot be reached, or it runs but has no workspace for the project (its team is down): start it with session_create, team_up or `jonggrang up`. Nothing was sent. |
 | `unsupported` | The host's candi is older and lacks the candi API method the tool needs, or the method needs an opt-in the connection did not make (events/subscribe without the push capability). |
 | `mode` | The connection's mode is too low: a write tool in read-only mode, or candi_call while it is off. |
 | `invalid_args` | A missing, malformed or out-of-range argument, an ambiguous project, or a malformed JSON-RPC message. |
@@ -260,6 +260,7 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | candi workspaces, tabs, panes, layout | [sessions.md](sessions.md) | workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, tab_focus, tab_rename, tab_move, layout_get, split_resize, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, pane_focus, pane_zoom, layout_apply, candi_call; pane stream |  |
 | Panes of every candi session in scope (one operator connection for every project on the host) | [operator-mcp.md](operator-mcp.md) | pane_list (session, project, every session), pane_read, pane_send, pane_keys and every pane tool (session, project, qualified `<session>/<pane>` ids), events_wait / events/subscribe (session, qualified pane), pane stream (qualified id) |  |
 | Interactive terminal (a real TTY for a remote client): shell panes the connection owns, raw input, resize | [operator-mcp.md](operator-mcp.md) | pane_open_shell, pane_write, pane_resize, pane_close; pane stream (output); on an owned pane input, resize and close need no confirm |  |
+| Pane titles: name a new shell pane instead of showing its program | [operator-mcp.md](operator-mcp.md) | tab_create, pane_split, pane_open_shell (name, via candi's pane.rename); pane_list (name, title) |  |
 | Program status (OSC 7501), activity | [notifications.md](notifications.md) | pane_list (program_status), events_wait (pane.program_status_changed) |  |
 | Notifications, toasts, seen flags | [notifications.md](notifications.md) | notify, notifications, mark_seen, events_wait (host.*, notify.*); webhook |  |
 | Events and history | [operator-mcp.md](operator-mcp.md) | events_wait, events_history, events/subscribe |  |
@@ -2287,12 +2288,13 @@ Create a tab (with one shell pane) in a workspace.
 |---|---|---|---|
 | `cwd` | string |  | Working directory of its shell. |
 | `focus` | boolean |  | Focus the new tab. Default false. |
-| `label` | string |  | Tab label. |
+| `label` | string |  | Tab label. Default: name, when given. |
+| `name` | string |  | Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters. |
 | `project` | string |  | Project name or root path: act in the candi session that runs it. Not with session. |
 | `session` | string |  | candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. |
 | `workspace` | string |  | Workspace id or label (see workspace_list). Optional when only one is in scope. |
 
-**Result** (json): candi's `tab.create` result: the new tab (and its shell pane).
+**Result** (json): candi's `tab.create` result: the new tab (and its shell pane, root_pane; with name its label is the name).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"tab_create"}}
@@ -2302,6 +2304,8 @@ No example: the text is the named command's `--json` document (`jonggrang <comma
 
 Errors besides the [common ones](#common-errors):
 
+- `name must be at most 64 characters, without control characters`
+- `unsupported: this host's candi (<version>) lacks pane.rename; upgrade jonggrang on the host`
 - `not running: candi session <s> is stopped (start it with session_create or jonggrang up)`
 - `not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)`
 - `not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)`
@@ -2579,11 +2583,11 @@ Panes of the workspaces in scope of the operator's own candi session (or of the 
 | `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 | `workspace` | string |  | Workspace id or label (see workspace_list). Optional when only one is in scope. |
 
-**Result** (json): `{panes: [{id, session, qualified_id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`. `session`: the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique on the host; `id`: the bare candi id in the operator's own session, else the qualified id, so it always works passed back to a pane tool. With all_sessions, `unreachable: [{session, error}]` names the sessions in scope that could not be reached (absent when none).
+**Result** (json): `{panes: [{id, session, qualified_id, workspace, tab, title, name, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `name`: the pane's own title (candi's pane label: set with the name argument of tab_create, pane_split or pane_open_shell, or by the user), null without one; `title` is that name, else the program's terminal title; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`. `session`: the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique on the host; `id`: the bare candi id in the operator's own session, else the qualified id, so it always works passed back to a pane tool. With all_sessions, `unreachable: [{session, error}]` names the sessions in scope that could not be reached (absent when none).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"pane_list"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"harness\": \"claude\",\n        \"id\": \"a1\",\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"qualified_id\": \"jg-app/w1:p1\",\n      \"session\": \"jg-app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"qualified_id\": \"jg-app/w1:p2\",\n      \"session\": \"jg-app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"cargo\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"harness\": \"claude\",\n        \"id\": \"a1\",\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"name\": null,\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"qualified_id\": \"jg-app/w1:p1\",\n      \"session\": \"jg-app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"name\": \"tests\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"qualified_id\": \"jg-app/w1:p2\",\n      \"session\": \"jg-app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"tests\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -2604,6 +2608,7 @@ The result text, parsed:
       "focused": true,
       "id": "w1:p1",
       "kind": "agent",
+      "name": null,
       "program_status": {
         "app": "claude",
         "seen": true,
@@ -2623,6 +2628,7 @@ The result text, parsed:
       "focused": false,
       "id": "w1:p2",
       "kind": "shell",
+      "name": "tests",
       "process": {
         "cmdline": "cargo test",
         "name": "cargo",
@@ -2638,7 +2644,7 @@ The result text, parsed:
       "qualified_id": "jg-app/w1:p2",
       "session": "jg-app",
       "tab": "w1:t2",
-      "title": "cargo",
+      "title": "tests",
       "unseen": false,
       "workspace": "w1"
     }
@@ -2764,11 +2770,12 @@ Split a pane: a new shell beside it.
 |---|---|---|---|
 | `cwd` | string |  | Working directory of the new shell. |
 | `direction` | string: `right`, `down` |  | Default right. |
+| `name` | string |  | Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters. |
 | `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
 | `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
 | `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
-**Result** (json): candi's `pane.split` result: the new pane.
+**Result** (json): candi's `pane.split` result: the new pane (with name its label is the name).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app"},"name":"pane_split"}}
@@ -2782,6 +2789,8 @@ Errors besides the [common ones](#common-errors):
 - `session <name> is outside this operator's scope (no project in scope runs there)`
 - `pane <id> is in session <a>, not in session <b>`
 - `project <name> is not running in a candi session`
+- `name must be at most 64 characters, without control characters`
+- `unsupported: this host's candi (<version>) lacks pane.rename; upgrade jonggrang on the host`
 
 ### `pane_close`
 
@@ -3035,14 +3044,15 @@ Open a plain shell pane in a project's candi workspace (a new tab, or split into
 |---|---|---|---|
 | `command` | string |  | A command typed into the new shell, then Enter. |
 | `cwd` | string |  | Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root. |
+| `name` | string |  | Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters. |
 | `project` | string |  | Project name or root path (in scope). Optional when only one project is in scope. |
 | `tab` | string |  | Split this tab's first pane (id or label) instead of opening a new tab. |
 
-**Result** (json): `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the new shell pane (pane: as pane_list's id), owned by this connection (by the tunnel device across reconnects).
+**Result** (json): `{pane, qualified_id, session, workspace, tab, cwd, name, owned: true}`: the new shell pane (pane: as pane_list's id), owned by this connection (by the tunnel device across reconnects); name: its title (the name argument; null without one: the tab is labelled shell and pane_list shows the program).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"pane_open_shell"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"cwd\": \"/home/me/code/app\",\n  \"owned\": true,\n  \"pane\": \"w1:p7\",\n  \"qualified_id\": \"jg-app/w1:p7\",\n  \"session\": \"jg-app\",\n  \"tab\": \"w1:t4\",\n  \"workspace\": \"w1\"\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"cwd\": \"/home/me/code/app\",\n  \"name\": \"dev server\",\n  \"owned\": true,\n  \"pane\": \"w1:p7\",\n  \"qualified_id\": \"jg-app/w1:p7\",\n  \"session\": \"jg-app\",\n  \"tab\": \"w1:t4\",\n  \"workspace\": \"w1\"\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -3050,6 +3060,7 @@ The result text, parsed:
 ```json
 {
   "cwd": "/home/me/code/app",
+  "name": "dev server",
   "owned": true,
   "pane": "w1:p7",
   "qualified_id": "jg-app/w1:p7",
@@ -3064,7 +3075,10 @@ Errors besides the [common ones](#common-errors):
 - `refused: cwd <path> is outside the projects in scope`
 - `cwd <path> does not exist`
 - `project <name> is not running in a candi session`
+- `` not running: project <path> has no workspace in its candi session <s> (bring its team up with team_up or `jonggrang up`) ``
 - `no tab <x> in this operator's scope (see tab_list)`
+- `name must be at most 64 characters, without control characters`
+- `unsupported: this host's candi (<version>) lacks pane.rename; upgrade jonggrang on the host`
 
 ### `pane_write`
 

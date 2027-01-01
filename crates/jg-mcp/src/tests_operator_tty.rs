@@ -87,6 +87,16 @@ impl Fake {
                     json!({"type": "pane_info", "pane": pane})
                 })
             }
+            "pane.rename" => {
+                let id = params["pane_id"].clone();
+                for p in self.panes.borrow_mut().iter_mut() {
+                    if p["pane_id"] == id {
+                        p["label"] = params["label"].clone();
+                    }
+                }
+                self.calls.borrow_mut().push((method.into(), params));
+                Ok(json!({"type": "pane_info"}))
+            }
             "pane.close" => {
                 let id = params["pane_id"].clone();
                 self.panes.borrow_mut().retain(|p| p["pane_id"] != id);
@@ -300,6 +310,82 @@ fn operator_tty_agent_pane_write_needs_no_confirm() {
             )
             .unwrap_err();
         assert_eq!(error_code(&e), "confirm_nobody");
+    });
+}
+
+#[test]
+fn operator_tty_open_shell_with_a_name_titles_the_pane_in_pane_list() {
+    with_op(None, |op, fake, _, _| {
+        let out = op
+            .call(
+                "pane_open_shell",
+                &args(json!({"name": "  dev server  ", "command": "npm run dev"})),
+            )
+            .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["name"], "dev server", "{out}");
+        let pane = v["pane"].as_str().unwrap();
+        // The new tab is labelled with the name, and the pane renamed.
+        assert_eq!(fake.last("tab.create").unwrap()["label"], "dev server");
+        assert_eq!(
+            fake.last("pane.rename").unwrap(),
+            json!({"pane_id": pane, "label": "dev server"})
+        );
+        let list: Value =
+            serde_json::from_str(&op.call("pane_list", &args(json!({}))).unwrap()).unwrap();
+        let row = list["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == pane)
+            .unwrap()
+            .clone();
+        assert_eq!(row["name"], "dev server", "{row}");
+        assert_eq!(row["title"], "dev server", "{row}");
+        // Without a name: no rename, the tab is labelled shell, name null.
+        let out = op.call("pane_open_shell", &args(json!({}))).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["name"], Value::Null, "{out}");
+        assert_eq!(fake.last("tab.create").unwrap()["label"], "shell");
+        let renames = fake
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(m, _)| m == "pane.rename")
+            .count();
+        assert_eq!(renames, 1);
+        // Split into a tab, named.
+        let out = op
+            .call(
+                "pane_open_shell",
+                &args(json!({"tab": "mine", "name": "logs"})),
+            )
+            .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            fake.last("pane.rename").unwrap(),
+            json!({"pane_id": v["pane"], "label": "logs"})
+        );
+        let e = op
+            .call("pane_open_shell", &args(json!({"name": "a\nb"})))
+            .unwrap_err();
+        assert_eq!(error_code(&e), "bad_argument", "{e}");
+    });
+}
+
+#[test]
+fn operator_tty_open_shell_without_a_workspace_is_not_running() {
+    with_op(None, |op, _, _, root| {
+        // The project's session runs, but has no workspace for it.
+        std::fs::write(
+            root.join(".jonggrang/runtime.json"),
+            json!({"session": SESSION}).to_string(),
+        )
+        .unwrap();
+        let e = op.call("pane_open_shell", &args(json!({}))).unwrap_err();
+        assert!(e.contains("has no workspace in its candi session"), "{e}");
+        assert_eq!(error_code(&e), "not_running", "{e}");
+        assert_eq!(host_code(&e), "not_running", "{e}");
     });
 }
 

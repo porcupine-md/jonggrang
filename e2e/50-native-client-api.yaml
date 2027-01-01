@@ -41,7 +41,8 @@
 # without a confirm and shows on its stream, a lone utf8 "\r" written on its
 # own runs the command typed before it, pane_resize sizes it, pane_close
 # closes it; a resize of the user's shell is refused and a write to it is
-# denied with confirm_nobody.
+# denied with confirm_nobody; pane_open_shell with a name titles the pane,
+# and pane_list shows that name (name and title).
 # A stdio operator bound to a stale, never-started session interrupts the
 # lead of `other`: agent calls go to the agent's project's session (S-x);
 # so do its workspace_list, tab_list (by project) and an unfiltered
@@ -379,7 +380,7 @@ steps:
     timeout: 120
   - name: stdio control-mode interactive terminal - an owned shell takes raw bytes and a resize with no confirm; the user's shell still needs one
     run: python3 "$E2E_DIR/tty_operator.py" "$E2E_ROOT" "$S" "$P2" "nc-tty-${E2E_ID}"
-    expect: '(?s)ok open pane=.*ok write no confirm, stream shows TTY-42-nc-tty-.*ok lone CR runs LONE-CR-5-nc-tty-.*ok resize cols=100 rows=30.*ok shared resize refused.*ok shared write needs confirm.*ok close no confirm.*ok closed'
+    expect: '(?s)ok open pane=.*ok write no confirm, stream shows TTY-42-nc-tty-.*ok lone CR runs LONE-CR-5-nc-tty-.*ok resize cols=100 rows=30.*ok shared resize refused.*ok shared write needs confirm.*ok close no confirm.*ok named pane in pane_list: srv nc-tty-.*ok closed'
     timeout: 150
   - name: an operator bound to a stale, stopped session still interrupts the lead of project other (its session S-x)
     run: |

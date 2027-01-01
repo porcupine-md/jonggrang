@@ -142,7 +142,7 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
     ),
     (
         "not_running",
-        "The candi session of the agent's project is stopped: start it with session_create or `jonggrang up`.",
+        "The candi session the call needs (the agent's or the project's) is stopped or cannot be reached, or runs without the project's workspace: start it with session_create, team_up or `jonggrang up`.",
     ),
     (
         "unsupported",
@@ -162,8 +162,14 @@ pub fn error_code(text: &str) -> &'static str {
         "unknown_tool"
     } else if t.starts_with("unsupported:") {
         "unsupported"
-    } else if t.starts_with("not running:") {
+    } else if t.starts_with("not running:")
+        || has("is not running in a candi session")
+        || has("has no workspace in its candi session")
+        || t.starts_with("cannot reach candi session")
+    {
         "not_running"
+    } else if has("need a unix host") {
+        "unsupported"
     } else if has("runs in read-only mode")
         || has("read-only mode allows")
         || has("candi_call refused: it needs")
@@ -198,10 +204,32 @@ pub fn error_code(text: &str) -> &'static str {
         || has("argument `")
         || t.starts_with("invalid")
         || has("needs pane")
+        || has("needs name")
+        || has("must not")
+        || has(" is empty")
+        || t.starts_with("pass ")
+        || has(": pass its id")
+        || has(": not with ")
+        || has(" takes no ")
+        || has("is not a directory")
+        || has("is a directory")
+        || has("is not a file")
+        || has("is not a text file")
+        || has("not valid base64")
+        || t.starts_with("not a branch name")
+        || t.starts_with("nothing to change")
     {
         "bad_argument"
-    } else if t.starts_with("no ") || has("not found") || has("unknown ") {
+    } else if t.starts_with("no ")
+        || has("not found")
+        || has("unknown ")
+        || has("does not exist")
+        || has("has no pane (gone")
+        || has("is not a git repository")
+    {
         "not_found"
+    } else if has("the default session cannot") {
+        "refused"
     } else {
         "failed"
     }
@@ -232,7 +260,7 @@ pub const HOST_ERROR_CODES: &[(&str, &str)] = &[
     ),
     (
         "not_running",
-        "The candi session the call needs (the project's) is stopped: start it with session_create or `jonggrang up`. Nothing was sent.",
+        "The candi session the call needs (the project's) is stopped or cannot be reached, or it runs but has no workspace for the project (its team is down): start it with session_create, team_up or `jonggrang up`. Nothing was sent.",
     ),
     (
         "unsupported",
@@ -269,7 +297,12 @@ pub fn host_code(text: &str) -> &'static str {
         && (has("already exists")
             || has("is running; stop it")
             || has("is leased by")
-            || t.starts_with("not released:"))
+            || t.starts_with("not released:")
+            || t.starts_with("nothing staged")
+            || has("has no holder")
+            || has("is not its holder's current task")
+            || has("has no pane to split")
+            || has("the default session always exists"))
     {
         return "conflict";
     }

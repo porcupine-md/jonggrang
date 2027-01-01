@@ -904,9 +904,13 @@ export interface TabCreateArgs {
    */
   focus?: boolean;
   /**
-   * Tab label.
+   * Tab label. Default: name, when given.
    */
   label?: string;
+  /**
+   * Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+   */
+  name?: string;
   /**
    * Project name or root path: act in the candi session that runs it. Not with session.
    */
@@ -1161,6 +1165,10 @@ export interface PaneSplitArgs {
    * Default right.
    */
   direction?: "right" | "down";
+  /**
+   * Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+   */
+  name?: string;
   /**
    * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
@@ -1477,6 +1485,10 @@ export interface PaneOpenShellArgs {
    * Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
    */
   cwd?: string;
+  /**
+   * Title of the new pane (candi's pane label, set with pane.rename): pane_list shows it as name and title instead of the program running in it. At most 64 characters.
+   */
+  name?: string;
   /**
    * Project name or root path (in scope). Optional when only one project is in scope.
    */
@@ -3004,7 +3016,7 @@ export abstract class ToolMethods {
    * Create a tab (with one shell pane) in a workspace.
    *
    * Tool `tab_create`; modes: control, full.
-   * @returns candi's `tab.create` result: the new tab (and its shell pane).
+   * @returns candi's `tab.create` result: the new tab (and its shell pane, root_pane; with name its label is the name).
    */
   tabCreate(args?: TabCreateArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("tab_create", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -3074,7 +3086,7 @@ export abstract class ToolMethods {
    * Panes of the workspaces in scope of the operator's own candi session (or of the session `session` / `project` names, or of every session in scope with all_sessions; or of one workspace): id (bare in the own session, else qualified `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
    *
    * Tool `pane_list`; modes: read-only, control, full.
-   * @returns `{panes: [{id, session, qualified_id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`. `session`: the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique on the host; `id`: the bare candi id in the operator's own session, else the qualified id, so it always works passed back to a pane tool. With all_sessions, `unreachable: [{session, error}]` names the sessions in scope that could not be reached (absent when none).
+   * @returns `{panes: [{id, session, qualified_id, workspace, tab, title, name, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `name`: the pane's own title (candi's pane label: set with the name argument of tab_create, pane_split or pane_open_shell, or by the user), null without one; `title` is that name, else the program's terminal title; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`. `session`: the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique on the host; `id`: the bare candi id in the operator's own session, else the qualified id, so it always works passed back to a pane tool. With all_sessions, `unreachable: [{session, error}]` names the sessions in scope that could not be reached (absent when none).
    */
   paneList(args?: PaneListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("pane_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -3114,7 +3126,7 @@ export abstract class ToolMethods {
    * Split a pane: a new shell beside it.
    *
    * Tool `pane_split`; modes: control, full.
-   * @returns candi's `pane.split` result: the new pane.
+   * @returns candi's `pane.split` result: the new pane (with name its label is the name).
    */
   paneSplit(args: PaneSplitArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("pane_split", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -3254,7 +3266,7 @@ export abstract class ToolMethods {
    * Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm.
    *
    * Tool `pane_open_shell`; modes: control, full.
-   * @returns `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the new shell pane (pane: as pane_list's id), owned by this connection (by the tunnel device across reconnects).
+   * @returns `{pane, qualified_id, session, workspace, tab, cwd, name, owned: true}`: the new shell pane (pane: as pane_list's id), owned by this connection (by the tunnel device across reconnects); name: its title (the name argument; null without one: the tab is labelled shell and pane_list shows the program).
    */
   paneOpenShell(args?: PaneOpenShellArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("pane_open_shell", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

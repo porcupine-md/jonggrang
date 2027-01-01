@@ -902,6 +902,7 @@ int jg_op_tab_create(jg_client *c, const jg_tab_create_args *a, const char **tex
             jg_jw_bool(&w, a->focus > 0);
         }
         jg_jw_kstr(&w, "label", a->label);
+        jg_jw_kstr(&w, "name", a->name);
         jg_jw_kstr(&w, "project", a->project);
         jg_jw_kstr(&w, "session", a->session);
         jg_jw_kstr(&w, "workspace", a->workspace);
@@ -1112,6 +1113,7 @@ int jg_op_pane_split(jg_client *c, const jg_pane_split_args *a, const char **tex
     jg_jw_kstr(&w, "pane", a->pane);
     jg_jw_kstr(&w, "cwd", a->cwd);
     jg_jw_kstr(&w, "direction", a->direction);
+    jg_jw_kstr(&w, "name", a->name);
     jg_jw_kstr(&w, "project", a->project);
     jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
@@ -1247,6 +1249,7 @@ int jg_op_pane_open_shell(jg_client *c, const jg_pane_open_shell_args *a, const 
     if (a) {
         jg_jw_kstr(&w, "command", a->command);
         jg_jw_kstr(&w, "cwd", a->cwd);
+        jg_jw_kstr(&w, "name", a->name);
         jg_jw_kstr(&w, "project", a->project);
         jg_jw_kstr(&w, "tab", a->tab);
     }

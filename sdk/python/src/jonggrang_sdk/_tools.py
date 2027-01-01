@@ -64,11 +64,11 @@ TOOLS: Dict[str, Any] = {
     'pane_focus': (False, True, {'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_keys': (False, True, {'keys': 'keys', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_list': (True, True, {'all_sessions': 'all_sessions', 'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
-    'pane_open_shell': (True, True, {'command': 'command', 'cwd': 'cwd', 'project': 'project', 'tab': 'tab'}),
+    'pane_open_shell': (True, True, {'command': 'command', 'cwd': 'cwd', 'name': 'name', 'project': 'project', 'tab': 'tab'}),
     'pane_read': (False, True, {'ansi': 'ansi', 'lines': 'lines', 'offset': 'offset', 'pane': 'pane', 'project': 'project', 'screen': 'screen', 'session': 'session'}),
     'pane_resize': (True, True, {'cols': 'cols', 'pane': 'pane', 'project': 'project', 'rows': 'rows', 'session': 'session'}),
     'pane_send': (False, True, {'enter': 'enter', 'pane': 'pane', 'project': 'project', 'session': 'session', 'text': 'text'}),
-    'pane_split': (True, True, {'cwd': 'cwd', 'direction': 'direction', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
+    'pane_split': (True, True, {'cwd': 'cwd', 'direction': 'direction', 'name': 'name', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_write': (False, True, {'data': 'data', 'encoding': 'encoding', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_zoom': (False, True, {'mode': 'mode', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'peer_list': (True, True, {'project': 'project'}),
@@ -91,7 +91,7 @@ TOOLS: Dict[str, Any] = {
     'settings_get': (True, True, {'project': 'project'}),
     'split_resize': (True, True, {'delta': 'delta', 'pane': 'pane', 'project': 'project', 'ratio': 'ratio', 'session': 'session'}),
     'tab_close': (False, True, {'project': 'project', 'session': 'session', 'tab': 'tab'}),
-    'tab_create': (True, True, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
+    'tab_create': (True, True, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'name': 'name', 'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
     'tab_focus': (False, True, {'project': 'project', 'session': 'session', 'tab': 'tab'}),
     'tab_list': (True, True, {'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
     'tab_move': (False, True, {'position': 'position', 'project': 'project', 'session': 'session', 'tab': 'tab'}),
@@ -923,6 +923,7 @@ class PaneOpenShellParams(_PaneOpenShellParamsRequired, total=False):
     """Parameters of ``pane_open_shell``."""
     command: str
     cwd: str
+    name: str
     project: str
     tab: str
 
@@ -973,6 +974,7 @@ class PaneSplitParams(_PaneSplitParamsRequired, total=False):
     """Parameters of ``pane_split``."""
     cwd: str
     direction: Literal["right", "down"]
+    name: str
     project: str
     session: str
 
@@ -1191,6 +1193,7 @@ class TabCreateParams(_TabCreateParamsRequired, total=False):
     cwd: str
     focus: bool
     label: str
+    name: str
     project: str
     session: str
     workspace: str
@@ -2571,24 +2574,27 @@ class AsyncTools:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
-        Returns: `{panes: [{id, session, qualified_id, workspace, tab, title, cwd,
-        focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`:
-        the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody
-        has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`;
-        `agent` (kind agent): a team agent has id, name, role, harness, status and
-        project; an agent candi detected outside a team has only name, harness and
-        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
-        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
-        idle, working, blocked, done or error; kind permission, question or auth when
-        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
-        (the detected agent's status) or `process` (`working` while a program other than
-        the shell runs in the foreground, else `idle`; `unknown` without process info).
-        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
-        `session`: the candi session the pane lives in; `qualified_id`:
-        `<session>/<pane>`, unique on the host; `id`: the bare candi id in the
-        operator's own session, else the qualified id, so it always works passed back to
-        a pane tool. With all_sessions, `unreachable: [{session, error}]` names the
-        sessions in scope that could not be reached (absent when none).
+        Returns: `{panes: [{id, session, qualified_id, workspace, tab, title, name, cwd,
+        focused, kind, project, agent?, program_status, unseen, process?}]}`; `name`:
+        the pane's own title (candi's pane label: set with the name argument of
+        tab_create, pane_split or pane_open_shell, or by the user), null without one;
+        `title` is that name, else the program's terminal title; `unseen`: the pane's
+        agent finished, or it holds an OSC 7501 done/error record, and nobody has looked
+        at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent`
+        (kind agent): a team agent has id, name, role, harness, status and project; an
+        agent candi detected outside a team has only name, harness and status.
+        `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?,
+        app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working,
+        blocked, done or error; kind permission, question or auth when blocked; progress
+        0..100; seen false for a done/error nobody looked at), `agent` (the detected
+        agent's status) or `process` (`working` while a program other than the shell
+        runs in the foreground, else `idle`; `unknown` without process info). `process`:
+        the foreground program other than the shell, `{pid, name, cmdline}`. `session`:
+        the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique
+        on the host; `id`: the bare candi id in the operator's own session, else the
+        qualified id, so it always works passed back to a pane tool. With all_sessions,
+        `unreachable: [{session, error}]` names the sessions in scope that could not be
+        reached (absent when none).
 
         Modes: read-only, control, full.
         Errors: all_sessions lists every session in scope: not with session or project;
@@ -2598,7 +2604,7 @@ class AsyncTools:
         """
         return await self._tool('pane_list', {'all_sessions': all_sessions, 'project': project, 'session': session, 'workspace': workspace}, True, True)
 
-    async def pane_open_shell(self, *, command: Optional[str] = None, cwd: Optional[str] = None, project: Optional[str] = None, tab: Optional[str] = None) -> Any:
+    async def pane_open_shell(self, *, command: Optional[str] = None, cwd: Optional[str] = None, name: Optional[str] = None, project: Optional[str] = None, tab: Optional[str] = None) -> Any:
         """Open a plain shell pane in a project's candi workspace (a new tab, or split into
         `tab`), for an interactive terminal: stream it with pane/subscribe, type with
         pane_write, size it with pane_resize. The pane is owned by this connection (by
@@ -2609,20 +2615,27 @@ class AsyncTools:
             command: A command typed into the new shell, then Enter.
             cwd: Working directory: relative to the project root, or absolute inside a
                 project in scope. Default: the project root.
+            name: Title of the new pane (candi's pane label, set with pane.rename):
+                pane_list shows it as name and title instead of the program running in
+                it. At most 64 characters.
             project: Project name or root path (in scope). Optional when only one
                 project is in scope.
             tab: Split this tab's first pane (id or label) instead of opening a new tab.
 
-        Returns: `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the
-        new shell pane (pane: as pane_list's id), owned by this connection (by the
-        tunnel device across reconnects).
+        Returns: `{pane, qualified_id, session, workspace, tab, cwd, name, owned:
+        true}`: the new shell pane (pane: as pane_list's id), owned by this connection
+        (by the tunnel device across reconnects); name: its title (the name argument;
+        null without one: the tab is labelled shell and pane_list shows the program).
 
         Modes: control, full.
         Errors: refused: cwd <path> is outside the projects in scope; cwd <path> does
-        not exist; project <name> is not running in a candi session; no tab <x> in this
-        operator's scope (see tab_list)
+        not exist; project <name> is not running in a candi session; not running:
+        project <path> has no workspace in its candi session <s> (bring its team up with
+        team_up or `jonggrang up`); no tab <x> in this operator's scope (see tab_list);
+        name must be at most 64 characters, without control characters; unsupported:
+        this host's candi (<version>) lacks pane.rename; upgrade jonggrang on the host
         """
-        return await self._tool('pane_open_shell', {'command': command, 'cwd': cwd, 'project': project, 'tab': tab}, True, True)
+        return await self._tool('pane_open_shell', {'command': command, 'cwd': cwd, 'name': name, 'project': project, 'tab': tab}, True, True)
 
     async def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, project: Optional[str] = None, screen: Optional[bool] = None, session: Optional[str] = None) -> str:
         """Read a pane: its recent output with scrollback (default) or only the screen, as
@@ -2713,12 +2726,15 @@ class AsyncTools:
         """
         return await self._tool('pane_send', {'enter': enter, 'pane': pane, 'project': project, 'session': session, 'text': text}, False, True)
 
-    async def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
+    async def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None, name: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Split a pane: a new shell beside it.
 
         Args:
             cwd: Working directory of the new shell.
             direction: Default right.
+            name: Title of the new pane (candi's pane label, set with pane.rename):
+                pane_list shows it as name and title instead of the program running in
+                it. At most 64 characters.
             pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
                 or in the one `session` / `project` names) or qualified with its session
                 (`jg-api/w1:p1`).
@@ -2729,15 +2745,18 @@ class AsyncTools:
                 session of a project in scope. Sessions in scope: the own one, those
                 running a project in scope and those the operator config allows.
 
-        Returns: candi's `pane.split` result: the new pane.
+        Returns: candi's `pane.split` result: the new pane (with name its label is the
+        name).
 
         Modes: control, full.
         Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
         outside this operator's scope (no project in scope runs there); pane <id> is in
         session <a>, not in session <b>; project <name> is not running in a candi
-        session
+        session; name must be at most 64 characters, without control characters;
+        unsupported: this host's candi (<version>) lacks pane.rename; upgrade jonggrang
+        on the host
         """
-        return await self._tool('pane_split', {'cwd': cwd, 'direction': direction, 'pane': pane, 'project': project, 'session': session}, True, True)
+        return await self._tool('pane_split', {'cwd': cwd, 'direction': direction, 'name': name, 'pane': pane, 'project': project, 'session': session}, True, True)
 
     async def pane_write(self, pane: str, data: str, *, encoding: Optional[Literal["base64", "utf8"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Write raw bytes to a pane's pty, passed through exactly (keys as a terminal
@@ -3169,13 +3188,16 @@ class AsyncTools:
         """
         return await self._tool('tab_close', {'project': project, 'session': session, 'tab': tab}, False, True)
 
-    async def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+    async def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, name: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Create a tab (with one shell pane) in a workspace.
 
         Args:
             cwd: Working directory of its shell.
             focus: Focus the new tab. Default false.
-            label: Tab label.
+            label: Tab label. Default: name, when given.
+            name: Title of the new pane (candi's pane label, set with pane.rename):
+                pane_list shows it as name and title instead of the program running in
+                it. At most 64 characters.
             project: Project name or root path: act in the candi session that runs it.
                 Not with session.
             session: candi session to act in (see session_list, or pane_list's
@@ -3185,18 +3207,21 @@ class AsyncTools:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
-        Returns: candi's `tab.create` result: the new tab (and its shell pane).
+        Returns: candi's `tab.create` result: the new tab (and its shell pane,
+        root_pane; with name its label is the name).
 
         Modes: control, full.
-        Errors: not running: candi session <s> is stopped (start it with session_create
-        or jonggrang up); not running: this operator's candi session <s> is stopped and
-        no project in scope runs in another (start it with session_create or jonggrang
-        up); not running: this operator's candi session <s> is stopped; pass project or
-        session (running in scope: <a>, <b>); session <name> is outside this operator's
-        scope (no project in scope runs there); project <name> is not running in a candi
-        session
+        Errors: name must be at most 64 characters, without control characters;
+        unsupported: this host's candi (<version>) lacks pane.rename; upgrade jonggrang
+        on the host; not running: candi session <s> is stopped (start it with
+        session_create or jonggrang up); not running: this operator's candi session <s>
+        is stopped and no project in scope runs in another (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped;
+        pass project or session (running in scope: <a>, <b>); session <name> is outside
+        this operator's scope (no project in scope runs there); project <name> is not
+        running in a candi session
         """
-        return await self._tool('tab_create', {'cwd': cwd, 'focus': focus, 'label': label, 'project': project, 'session': session, 'workspace': workspace}, True, True)
+        return await self._tool('tab_create', {'cwd': cwd, 'focus': focus, 'label': label, 'name': name, 'project': project, 'session': session, 'workspace': workspace}, True, True)
 
     async def tab_focus(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a tab.
@@ -4852,24 +4877,27 @@ class SyncTools:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
-        Returns: `{panes: [{id, session, qualified_id, workspace, tab, title, cwd,
-        focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`:
-        the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody
-        has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`;
-        `agent` (kind agent): a team agent has id, name, role, harness, status and
-        project; an agent candi detected outside a team has only name, harness and
-        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
-        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
-        idle, working, blocked, done or error; kind permission, question or auth when
-        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
-        (the detected agent's status) or `process` (`working` while a program other than
-        the shell runs in the foreground, else `idle`; `unknown` without process info).
-        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
-        `session`: the candi session the pane lives in; `qualified_id`:
-        `<session>/<pane>`, unique on the host; `id`: the bare candi id in the
-        operator's own session, else the qualified id, so it always works passed back to
-        a pane tool. With all_sessions, `unreachable: [{session, error}]` names the
-        sessions in scope that could not be reached (absent when none).
+        Returns: `{panes: [{id, session, qualified_id, workspace, tab, title, name, cwd,
+        focused, kind, project, agent?, program_status, unseen, process?}]}`; `name`:
+        the pane's own title (candi's pane label: set with the name argument of
+        tab_create, pane_split or pane_open_shell, or by the user), null without one;
+        `title` is that name, else the program's terminal title; `unseen`: the pane's
+        agent finished, or it holds an OSC 7501 done/error record, and nobody has looked
+        at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent`
+        (kind agent): a team agent has id, name, role, harness, status and project; an
+        agent candi detected outside a team has only name, harness and status.
+        `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?,
+        app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working,
+        blocked, done or error; kind permission, question or auth when blocked; progress
+        0..100; seen false for a done/error nobody looked at), `agent` (the detected
+        agent's status) or `process` (`working` while a program other than the shell
+        runs in the foreground, else `idle`; `unknown` without process info). `process`:
+        the foreground program other than the shell, `{pid, name, cmdline}`. `session`:
+        the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique
+        on the host; `id`: the bare candi id in the operator's own session, else the
+        qualified id, so it always works passed back to a pane tool. With all_sessions,
+        `unreachable: [{session, error}]` names the sessions in scope that could not be
+        reached (absent when none).
 
         Modes: read-only, control, full.
         Errors: all_sessions lists every session in scope: not with session or project;
@@ -4879,7 +4907,7 @@ class SyncTools:
         """
         return self._run(self._op.pane_list(all_sessions=all_sessions, project=project, session=session, workspace=workspace))
 
-    def pane_open_shell(self, *, command: Optional[str] = None, cwd: Optional[str] = None, project: Optional[str] = None, tab: Optional[str] = None) -> Any:
+    def pane_open_shell(self, *, command: Optional[str] = None, cwd: Optional[str] = None, name: Optional[str] = None, project: Optional[str] = None, tab: Optional[str] = None) -> Any:
         """Open a plain shell pane in a project's candi workspace (a new tab, or split into
         `tab`), for an interactive terminal: stream it with pane/subscribe, type with
         pane_write, size it with pane_resize. The pane is owned by this connection (by
@@ -4890,20 +4918,27 @@ class SyncTools:
             command: A command typed into the new shell, then Enter.
             cwd: Working directory: relative to the project root, or absolute inside a
                 project in scope. Default: the project root.
+            name: Title of the new pane (candi's pane label, set with pane.rename):
+                pane_list shows it as name and title instead of the program running in
+                it. At most 64 characters.
             project: Project name or root path (in scope). Optional when only one
                 project is in scope.
             tab: Split this tab's first pane (id or label) instead of opening a new tab.
 
-        Returns: `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the
-        new shell pane (pane: as pane_list's id), owned by this connection (by the
-        tunnel device across reconnects).
+        Returns: `{pane, qualified_id, session, workspace, tab, cwd, name, owned:
+        true}`: the new shell pane (pane: as pane_list's id), owned by this connection
+        (by the tunnel device across reconnects); name: its title (the name argument;
+        null without one: the tab is labelled shell and pane_list shows the program).
 
         Modes: control, full.
         Errors: refused: cwd <path> is outside the projects in scope; cwd <path> does
-        not exist; project <name> is not running in a candi session; no tab <x> in this
-        operator's scope (see tab_list)
+        not exist; project <name> is not running in a candi session; not running:
+        project <path> has no workspace in its candi session <s> (bring its team up with
+        team_up or `jonggrang up`); no tab <x> in this operator's scope (see tab_list);
+        name must be at most 64 characters, without control characters; unsupported:
+        this host's candi (<version>) lacks pane.rename; upgrade jonggrang on the host
         """
-        return self._run(self._op.pane_open_shell(command=command, cwd=cwd, project=project, tab=tab))
+        return self._run(self._op.pane_open_shell(command=command, cwd=cwd, name=name, project=project, tab=tab))
 
     def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, project: Optional[str] = None, screen: Optional[bool] = None, session: Optional[str] = None) -> str:
         """Read a pane: its recent output with scrollback (default) or only the screen, as
@@ -4994,12 +5029,15 @@ class SyncTools:
         """
         return self._run(self._op.pane_send(enter=enter, pane=pane, project=project, session=session, text=text))
 
-    def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
+    def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None, name: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Split a pane: a new shell beside it.
 
         Args:
             cwd: Working directory of the new shell.
             direction: Default right.
+            name: Title of the new pane (candi's pane label, set with pane.rename):
+                pane_list shows it as name and title instead of the program running in
+                it. At most 64 characters.
             pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
                 or in the one `session` / `project` names) or qualified with its session
                 (`jg-api/w1:p1`).
@@ -5010,15 +5048,18 @@ class SyncTools:
                 session of a project in scope. Sessions in scope: the own one, those
                 running a project in scope and those the operator config allows.
 
-        Returns: candi's `pane.split` result: the new pane.
+        Returns: candi's `pane.split` result: the new pane (with name its label is the
+        name).
 
         Modes: control, full.
         Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
         outside this operator's scope (no project in scope runs there); pane <id> is in
         session <a>, not in session <b>; project <name> is not running in a candi
-        session
+        session; name must be at most 64 characters, without control characters;
+        unsupported: this host's candi (<version>) lacks pane.rename; upgrade jonggrang
+        on the host
         """
-        return self._run(self._op.pane_split(cwd=cwd, direction=direction, pane=pane, project=project, session=session))
+        return self._run(self._op.pane_split(cwd=cwd, direction=direction, name=name, pane=pane, project=project, session=session))
 
     def pane_write(self, pane: str, data: str, *, encoding: Optional[Literal["base64", "utf8"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Write raw bytes to a pane's pty, passed through exactly (keys as a terminal
@@ -5450,13 +5491,16 @@ class SyncTools:
         """
         return self._run(self._op.tab_close(project=project, session=session, tab=tab))
 
-    def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+    def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, name: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Create a tab (with one shell pane) in a workspace.
 
         Args:
             cwd: Working directory of its shell.
             focus: Focus the new tab. Default false.
-            label: Tab label.
+            label: Tab label. Default: name, when given.
+            name: Title of the new pane (candi's pane label, set with pane.rename):
+                pane_list shows it as name and title instead of the program running in
+                it. At most 64 characters.
             project: Project name or root path: act in the candi session that runs it.
                 Not with session.
             session: candi session to act in (see session_list, or pane_list's
@@ -5466,18 +5510,21 @@ class SyncTools:
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
-        Returns: candi's `tab.create` result: the new tab (and its shell pane).
+        Returns: candi's `tab.create` result: the new tab (and its shell pane,
+        root_pane; with name its label is the name).
 
         Modes: control, full.
-        Errors: not running: candi session <s> is stopped (start it with session_create
-        or jonggrang up); not running: this operator's candi session <s> is stopped and
-        no project in scope runs in another (start it with session_create or jonggrang
-        up); not running: this operator's candi session <s> is stopped; pass project or
-        session (running in scope: <a>, <b>); session <name> is outside this operator's
-        scope (no project in scope runs there); project <name> is not running in a candi
-        session
+        Errors: name must be at most 64 characters, without control characters;
+        unsupported: this host's candi (<version>) lacks pane.rename; upgrade jonggrang
+        on the host; not running: candi session <s> is stopped (start it with
+        session_create or jonggrang up); not running: this operator's candi session <s>
+        is stopped and no project in scope runs in another (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped;
+        pass project or session (running in scope: <a>, <b>); session <name> is outside
+        this operator's scope (no project in scope runs there); project <name> is not
+        running in a candi session
         """
-        return self._run(self._op.tab_create(cwd=cwd, focus=focus, label=label, project=project, session=session, workspace=workspace))
+        return self._run(self._op.tab_create(cwd=cwd, focus=focus, label=label, name=name, project=project, session=session, workspace=workspace))
 
     def tab_focus(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a tab.
