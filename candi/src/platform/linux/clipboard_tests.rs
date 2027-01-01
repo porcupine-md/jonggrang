@@ -108,17 +108,37 @@ impl ForkingHelper {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(self.directory.join("wl-copy"));
+        // Run the script through sh rather than exec'ing it: exec of a file written
+        // moments ago fails with ETXTBSY when another test thread forked while the
+        // write fd was open, and the helper then never writes its owner file.
+        let mut command = Command::new("/bin/sh");
+        command.arg(self.directory.join("wl-copy"));
         command.env("OWNER_PID", self.directory.join("owner"));
         command
     }
 
+    /// Waits for the helper's owner pid file: the forked owner's pid is written by
+    /// the wrapper, so poll instead of assuming it is on disk the instant run returns.
     fn owner_pid(&self) -> u32 {
-        std::fs::read_to_string(self.directory.join("owner"))
-            .expect("owner pid")
-            .trim()
-            .parse()
-            .expect("numeric owner pid")
+        let path = self.directory.join("owner");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match std::fs::read_to_string(&path) {
+                Ok(pid) if !pid.trim().is_empty() => {
+                    return pid.trim().parse().expect("numeric owner pid");
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => panic!("owner pid file {}: {err}", path.display()),
+            }
+            if Instant::now() >= deadline {
+                panic!(
+                    "helper did not write its owner pid file {} within 5s",
+                    path.display()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -158,8 +178,8 @@ fn clipboard_forking_wl_copy_preserves_successful_owner() {
         started + clipboard::TIMEOUT,
     );
     let elapsed = started.elapsed();
-    let owner = helper.owner_pid();
     assert!(result.is_ok(), "forking helper must succeed: {result:?}");
+    let owner = helper.owner_pid();
     assert!(
         elapsed < clipboard::TIMEOUT,
         "must not wait on the owner: {elapsed:?}"
@@ -203,8 +223,11 @@ fn clipboard_failed_wrapper_kills_descendants() {
     let helper = ForkingHelper::new("sleep 30 &\nprintf '%s' \"$!\" > \"$OWNER_PID\"\nexit 7");
     let started = Instant::now();
     let result = clipboard::run(helper.command(), None, 16, started + clipboard::TIMEOUT);
+    assert!(
+        matches!(&result, Err(err) if err.to_string() == "clipboard helper failed"),
+        "failed wrapper must fail by its exit status: {result:?}"
+    );
     let owner = helper.owner_pid();
-    assert!(result.is_err(), "failed wrapper must fail");
     assert!(
         started.elapsed() < clipboard::TIMEOUT,
         "failure must not wait for inherited stdout"
