@@ -433,6 +433,16 @@ fn undelivered_rows_expire_on_the_outbox_pass_and_the_sender_is_told() {
     later.store(m.at + 30 * 86_400, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(io.unacked("host-a").len(), 1);
     std::fs::remove_file(b.root.join("jonggrang.yaml")).unwrap();
+    // The sweep on `unacked` is throttled: none within a minute of the last.
+    later.store(
+        m.at + 30 * 86_400 + 59,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    assert_eq!(io.unacked("host-a").len(), 1, "throttled");
+    later.store(
+        m.at + 30 * 86_400 + 60,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     assert!(io.unacked("host-a").is_empty(), "past 7d: dropped");
     assert_eq!(
         b.status(&m.id),

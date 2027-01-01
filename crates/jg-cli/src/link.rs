@@ -398,7 +398,7 @@ pub fn peer_rows(l: &jg_core::SqliteLedger, peers_file: Option<&std::path::Path>
                 "queued": c.map_or(0, |c| c.queued),
                 "delivered": c.map_or(0, |c| c.delivered),
                 "refused": c.map_or(0, |c| c.refused),
-                    "expired": c.map_or(0, |c| c.expired),
+                "expired": c.map_or(0, |c| c.expired),
                 "agents": "not shared",
             })
         })
@@ -414,7 +414,7 @@ pub fn peer_rows(l: &jg_core::SqliteLedger, peers_file: Option<&std::path::Path>
             "queued": c.queued,
             "delivered": c.delivered,
             "refused": c.refused,
-                "expired": c.expired,
+            "expired": c.expired,
         }));
     }
     rows

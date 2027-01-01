@@ -511,7 +511,9 @@ impl Outbox for LedgerPeerIo {
     }
 
     fn unacked(&self, peer: &str) -> Vec<Envelope> {
-        self.expire();
+        // Throttled: this runs on every link loop turn, every dial tick and
+        // every `peer list`; a full sweep takes a write lock per project.
+        self.expire_due();
         let mut rows = self.pending(peer);
         if rows.iter().any(|(_, r)| r.seq == 0) {
             let mut seqs = self.seqs.lock().unwrap_or_else(|p| p.into_inner());
