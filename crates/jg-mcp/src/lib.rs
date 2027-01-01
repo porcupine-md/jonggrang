@@ -34,6 +34,7 @@ mod operator_plan;
 mod operator_seen;
 pub mod operator_spec;
 mod operator_tools;
+mod operator_tty;
 mod tools_agent;
 mod tools_cancel;
 mod tools_handoff;
@@ -1630,6 +1631,8 @@ mod tests_operator_pool;
 mod tests_operator_seen;
 #[cfg(test)]
 mod tests_operator_sessions;
+#[cfg(test)]
+mod tests_operator_tty;
 #[cfg(test)]
 mod tests_pane;
 #[cfg(test)]

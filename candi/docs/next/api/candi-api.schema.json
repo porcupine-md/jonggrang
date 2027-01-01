@@ -3416,6 +3416,36 @@
           ],
           "type": "object"
         },
+        "PaneSetSizeParams": {
+          "description": "`pane.set_size`: pin a pane's terminal to `cols` x `rows`, so the layout\nno longer resizes it (a remote client's own terminal size). Without\n`cols` and `rows` the pin is removed and the layout sizes it again.",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
         "PaneSplitParams": {
           "properties": {
             "cwd": {
@@ -3602,6 +3632,22 @@
             "pane_id",
             "source",
             "match"
+          ],
+          "type": "object"
+        },
+        "PaneWriteParams": {
+          "description": "`pane.write`: raw bytes (base64) to a pane's pty, passed through exactly\n(no key encoding, no bracketed paste). At most [`PANE_WRITE_MAX`] bytes.",
+          "properties": {
+            "data_b64": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "data_b64"
           ],
           "type": "object"
         },
@@ -6184,6 +6230,38 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneSubscribeParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.write",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneWriteParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.set_size",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneSetSizeParams"
             }
           },
           "required": [

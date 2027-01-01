@@ -112,7 +112,7 @@ pub fn candi_confirm(tool: &str, target: Target) -> Option<&'static str> {
         ("tab_close", Target::Tab { holds_other: true }) => {
             Some("the tab holds a shell pane or the board")
         }
-        ("pane_send" | "pane_keys", Target::Pane(k)) if k != PaneKind::Agent => {
+        ("pane_send" | "pane_keys" | "pane_write", Target::Pane(k)) if k != PaneKind::Agent => {
             Some("input to a pane that is not an agent's")
         }
         ("pane_close", Target::Pane(k)) if k != PaneKind::Agent => {
@@ -715,6 +715,9 @@ pub fn defs() -> Vec<ToolSpec> {
             json!({"method": prop("candi API method, e.g. \"pane.scroll\"."),
                    "params": {"type": "object", "description": "Its params object."}}), &["method"])),
     ]
+    .into_iter()
+    .chain(crate::operator_tty::defs())
+    .collect()
 }
 
 /// Run candi tool `name` if this module owns it (already gated).
@@ -866,6 +869,9 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
         "diff" => crate::operator_files::diff(op, args),
         "files_read" => crate::operator_files::read(op, args),
         "candi_call" => candi_call(op, args),
+        "pane_open_shell" | "pane_write" | "pane_resize" => {
+            return crate::operator_tty::call(op, name, args)
+        }
         _ => return None,
     })
 }
@@ -1005,6 +1011,10 @@ fn split_resize(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         json!({"tab_id": tab, "path": path, "ratio": round3(first)}),
     )?;
     Ok(pretty(&layout_view(&out)))
+}
+
+pub(crate) fn done_out(v: Value) -> ToolOut {
+    done(v)
 }
 
 fn done(v: Value) -> ToolOut {
@@ -1186,7 +1196,11 @@ pub(crate) fn pane_action_on(
     (sp, id, p): (Space, String, Value),
 ) -> ToolOut {
     sp.touch(op, s(&p, "workspace_id"));
-    op.confirm(name, candi_confirm(name, Target::Pane(sp.kind(&p))))?;
+    if matches!(name, "pane_send" | "pane_keys" | "pane_close") {
+        crate::operator_tty::confirm_input(op, name, &sp, &p)?;
+    } else {
+        op.confirm(name, candi_confirm(name, Target::Pane(sp.kind(&p))))?;
+    }
     let (method, params) = match name {
         "pane_send" => {
             let text = opt_str(args, "text")?.ok_or("missing required argument `text`")?;
@@ -1218,7 +1232,11 @@ pub(crate) fn pane_action_on(
             }
             ("pane.split", p)
         }
-        "pane_close" => ("pane.close", json!({"pane_id": id})),
+        "pane_close" => {
+            let out = done(sp.call(op, "pane.close", json!({"pane_id": id}))?);
+            crate::operator_tty::forget(&sp.session, &id);
+            return out;
+        }
         "pane_focus" => ("pane.focus", json!({"pane_id": id})),
         _ => {
             let mode = opt_str(args, "mode")?.unwrap_or_else(|| "toggle".into());

@@ -810,6 +810,29 @@ pub struct PaneSubscribeParams {
     pub scrollback_lines: Option<u32>,
 }
 
+/// `pane.write`: raw bytes (base64) to a pane's pty, passed through exactly
+/// (no key encoding, no bracketed paste). At most [`PANE_WRITE_MAX`] bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneWriteParams {
+    pub pane_id: String,
+    pub data_b64: String,
+}
+
+/// Most bytes one `pane.write` takes (decoded).
+pub const PANE_WRITE_MAX: usize = 64 * 1024;
+
+/// `pane.set_size`: pin a pane's terminal to `cols` x `rows`, so the layout
+/// no longer resizes it (a remote client's own terminal size). Without
+/// `cols` and `rows` the pin is removed and the layout sizes it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneSetSizeParams {
+    pub pane_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
+}
+
 /// A pane's cursor in a [`PaneSubscribeResult`] (0-based, on the screen).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PaneStreamCursor {

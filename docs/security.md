@@ -59,6 +59,19 @@ With `jonggrang attach --remote`:
 - A remote pane cannot set your local clipboard without asking. You get a
   y/n prompt. Only `y` or a click approves.
 
+### Through the operator API
+
+An outside client on the [operator API](operator-mcp.md) in control mode
+types into your own shell panes (`pane_send`, `pane_keys`, `pane_write`)
+or closes them only after you confirm in candi; with nobody attached the
+call is refused (`confirm_nobody`). The one exception is a shell pane the
+client opened itself with `pane_open_shell`: that pane is owned by the
+connection (by the paired device over the tunnel) and takes its writes,
+resizes and close without a confirm. Its cwd must lie inside a project in
+scope. A client can never resize a pane it does not own (`refused: pane
+shared with the local UI`), so it cannot change the size of the panes you
+look at. See [Interactive terminal](operator-mcp.md#interactive-terminal).
+
 ### `--ask` mode
 
 By default agents run in full automation (Claude Code with

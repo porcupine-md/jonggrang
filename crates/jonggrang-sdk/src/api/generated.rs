@@ -206,6 +206,28 @@ impl DiffAgainst {
     }
 }
 
+/// How `pane_write` data is encoded.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum WriteEncoding {
+    /// `base64`
+    #[default]
+    #[serde(rename = "base64")]
+    Base64,
+    /// `utf8`
+    #[serde(rename = "utf8")]
+    Utf8,
+}
+
+impl WriteEncoding {
+    /// The value on the wire.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WriteEncoding::Base64 => "base64",
+            WriteEncoding::Utf8 => "utf8",
+        }
+    }
+}
+
 /// The arguments of `projects_list` (projects): Projects in scope, newest first: name, path, running/stopped, session and workspace (like `jonggrang projects --json`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -3746,6 +3768,216 @@ impl Call<'_, CandiCallArgs> {
     }
 }
 
+/// The arguments of `pane_open_shell` (candi): Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PaneOpenShellArgs {
+    /// A command typed into the new shell, then Enter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Project name or root path (in scope). Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Split this tab's first pane (id or label) instead of opening a new tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+}
+
+impl PaneOpenShellArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        PaneOpenShellArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `command`: A command typed into the new shell, then Enter.
+    pub fn command(mut self, command: impl Into<String>) -> Self {
+        self.command = Some(command.into());
+        self
+    }
+    /// Sets `cwd`: Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
+    pub fn cwd(mut self, cwd: impl Into<String>) -> Self {
+        self.cwd = Some(cwd.into());
+        self
+    }
+    /// Sets `project`: Project name or root path (in scope). Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `tab`: Split this tab's first pane (id or label) instead of opening a new tab.
+    pub fn tab(mut self, tab: impl Into<String>) -> Self {
+        self.tab = Some(tab.into());
+        self
+    }
+}
+
+impl Tool for PaneOpenShellArgs {
+    const NAME: &'static str = "pane_open_shell";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, PaneOpenShellArgs> {
+    /// Sets `command`: A command typed into the new shell, then Enter.
+    pub fn command(self, command: impl Into<String>) -> Self {
+        self.map(|p| p.command(command))
+    }
+    /// Sets `cwd`: Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
+    pub fn cwd(self, cwd: impl Into<String>) -> Self {
+        self.map(|p| p.cwd(cwd))
+    }
+    /// Sets `project`: Project name or root path (in scope). Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `tab`: Split this tab's first pane (id or label) instead of opening a new tab.
+    pub fn tab(self, tab: impl Into<String>) -> Self {
+        self.map(|p| p.tab(tab))
+    }
+}
+
+/// The arguments of `pane_write` (candi): Write raw bytes to a pane's pty, passed through exactly (keys as a terminal sends them: `\r` is Enter, `\u0003` is ctrl+c, escape sequences as is). At most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or a pane this connection owns (pane_open_shell); a shell pane of the local user needs the user's confirm.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PaneWriteArgs {
+    /// The bytes: base64 (default) or UTF-8 text.
+    pub data: String,
+    /// Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+    pub pane: String,
+    /// How data is encoded. Default base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<WriteEncoding>,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane. Default: the operator's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl PaneWriteArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(data: impl Into<String>, pane: impl Into<String>) -> Self {
+        PaneWriteArgs {
+            data: data.into(),
+            pane: pane.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `encoding`: How data is encoded. Default base64.
+    pub fn encoding(mut self, encoding: WriteEncoding) -> Self {
+        self.encoding = Some(encoding);
+        self
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane. Default: the operator's own.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
+}
+
+impl Tool for PaneWriteArgs {
+    const NAME: &'static str = "pane_write";
+    type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_text(text)
+    }
+}
+
+impl Call<'_, PaneWriteArgs> {
+    /// Sets `encoding`: How data is encoded. Default base64.
+    pub fn encoding(self, encoding: WriteEncoding) -> Self {
+        self.map(|p| p.encoding(encoding))
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane. Default: the operator's own.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
+}
+
+/// The arguments of `pane_resize` (candi): Set the terminal size of a pane this connection owns (pane_open_shell): the pty and the screen become cols x rows, and candi's layout no longer sizes it. Refused on any other pane (it is shared with the local UI).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PaneResizeArgs {
+    /// Columns, 2 to 1000.
+    pub cols: u64,
+    /// Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+    pub pane: String,
+    /// Rows, 2 to 1000.
+    pub rows: u64,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane. Default: the operator's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl PaneResizeArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(cols: u64, pane: impl Into<String>, rows: u64) -> Self {
+        PaneResizeArgs {
+            cols,
+            pane: pane.into(),
+            rows,
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane. Default: the operator's own.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
+}
+
+impl Tool for PaneResizeArgs {
+    const NAME: &'static str = "pane_resize";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, PaneResizeArgs> {
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane. Default: the operator's own.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
+}
+
 /// The arguments of `files_list` (files): List a folder of a project: entries (folders first) with type, size, mtime and git status, walked to `depth`, paged. .git, hidden entries (unless include_hidden) and secret files are left out.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -5675,7 +5907,7 @@ impl<'a> Tools<'a> {
 
     /// `pane_send`: Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). Optional: `enter`, `project`, `session`.
+    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell. Optional: `enter`, `project`, `session`.
     pub fn pane_send(
         &self,
         pane: impl Into<String>,
@@ -5686,7 +5918,7 @@ impl<'a> Tools<'a> {
 
     /// `pane_keys`: Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). Optional: `project`, `session`.
+    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell. Optional: `project`, `session`.
     pub fn pane_keys(
         &self,
         keys: impl IntoIterator<Item = impl Into<String>>,
@@ -5704,7 +5936,7 @@ impl<'a> Tools<'a> {
 
     /// `pane_close`: Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (closes a shell pane or the board). Optional: `project`, `session`.
+    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (closes a shell pane or the board) and not one this connection opened with pane_open_shell. Optional: `project`, `session`.
     pub fn pane_close(&self, pane: impl Into<String>) -> Call<'a, PaneCloseArgs> {
         Call::new(self.op, PaneCloseArgs::new(pane))
     }
@@ -5749,6 +5981,36 @@ impl<'a> Tools<'a> {
     /// Modes: control, full. Optional: `all`, `notifications`, `pane`, `workspace`.
     pub fn mark_seen(&self) -> Call<'a, MarkSeenArgs> {
         Call::new(self.op, MarkSeenArgs::new())
+    }
+
+    /// `pane_open_shell`: Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm.
+    ///
+    /// Modes: control, full. Optional: `command`, `cwd`, `project`, `tab`.
+    pub fn pane_open_shell(&self) -> Call<'a, PaneOpenShellArgs> {
+        Call::new(self.op, PaneOpenShellArgs::new())
+    }
+
+    /// `pane_write`: Write raw bytes to a pane's pty, passed through exactly (keys as a terminal sends them: `\r` is Enter, `\u0003` is ctrl+c, escape sequences as is). At most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or a pane this connection owns (pane_open_shell); a shell pane of the local user needs the user's confirm.
+    ///
+    /// Modes: control, full. Control mode: the host user confirms it when the pane is a shell of the local user or the board (not an agent's, not opened by this connection with pane_open_shell). Optional: `encoding`, `project`, `session`.
+    pub fn pane_write(
+        &self,
+        data: impl Into<String>,
+        pane: impl Into<String>,
+    ) -> Call<'a, PaneWriteArgs> {
+        Call::new(self.op, PaneWriteArgs::new(data, pane))
+    }
+
+    /// `pane_resize`: Set the terminal size of a pane this connection owns (pane_open_shell): the pty and the screen become cols x rows, and candi's layout no longer sizes it. Refused on any other pane (it is shared with the local UI).
+    ///
+    /// Modes: control, full. Optional: `project`, `session`.
+    pub fn pane_resize(
+        &self,
+        cols: u64,
+        pane: impl Into<String>,
+        rows: u64,
+    ) -> Call<'a, PaneResizeArgs> {
+        Call::new(self.op, PaneResizeArgs::new(cols, pane, rows))
     }
 
     // --- watching: Long-poll for what changed. ---
@@ -6568,6 +6830,33 @@ pub static TOOLS: &[ToolInfo] = &[
         output: "Value",
     },
     ToolInfo {
+        name: "pane_open_shell",
+        group: "candi",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["command", "cwd", "project", "tab"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "pane_write",
+        group: "candi",
+        modes: &["control", "full"],
+        confirm: "conditional",
+        args: &["data", "encoding", "pane", "project", "session"],
+        required: &["data", "pane"],
+        output: "String",
+    },
+    ToolInfo {
+        name: "pane_resize",
+        group: "candi",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["cols", "pane", "project", "rows", "session"],
+        required: &["cols", "pane", "rows"],
+        output: "Value",
+    },
+    ToolInfo {
         name: "files_list",
         group: "files",
         modes: &["read-only", "control", "full"],
@@ -6914,6 +7203,9 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "diff" => DiffArgs::decode(text).map(|_| ()),
         "files_read" => FilesReadArgs::decode(text).map(|_| ()),
         "candi_call" => CandiCallArgs::decode(text).map(|_| ()),
+        "pane_open_shell" => PaneOpenShellArgs::decode(text).map(|_| ()),
+        "pane_write" => PaneWriteArgs::decode(text).map(|_| ()),
+        "pane_resize" => PaneResizeArgs::decode(text).map(|_| ()),
         "files_list" => FilesListArgs::decode(text).map(|_| ()),
         "grep" => GrepArgs::decode(text).map(|_| ()),
         "git_status" => GitStatusArgs::decode(text).map(|_| ()),

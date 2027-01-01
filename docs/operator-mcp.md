@@ -572,7 +572,7 @@ to `name@peer`, and delegated tasks (`task_add {board: "@peer"}`) that
 | Mode | Tools listed | Risky actions |
 |---|---|---|
 | `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `review_list`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `lease_requests`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
-| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `session_kill`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`, `lease_release` with `commit: true`. See [Confirm](#confirm) |
+| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `session_kill`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` / `pane_write` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's (none of these on a pane the connection owns: see [Interactive terminal](#interactive-terminal)), `git_commit`, `git_branch_switch`, `lease_release` with `commit: true`. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
 The secret guards are on in every mode. The operator never returns env,
@@ -594,6 +594,43 @@ Which mode to pick:
 - **full**: unattended automation you trust as much as yourself, such as
   a script on a machine nobody watches. Nothing asks first. Keep it to an
   allowlist (`--project`) and a dedicated session.
+
+## Interactive terminal
+
+A client such as a desktop app can run a real interactive shell through
+the operator (control mode and up):
+
+1. `pane_open_shell {project, cwd?, command?, tab?}` opens a plain shell
+   pane in the project's workspace: a new `shell` tab, or a split of `tab`
+   when given. `cwd` defaults to the project root and must lie inside a
+   project in scope (`refused: cwd … is outside the projects in scope`).
+   `command` is typed into it with Enter. The result has `pane`,
+   `qualified_id` (`<session>/<pane>`), `session`, `tab`, `cwd` and
+   `owned: true`.
+2. `pane/subscribe` streams its output (see [Pane streams](#pane-streams-panesubscribe)).
+3. `pane_write {pane, data, encoding}` sends raw bytes to the pty, exactly
+   as given: `encoding` is `base64` (default) or `utf8`, at most 64 KiB
+   (decoded) per call. `\r` is Enter, `\u0003` is ctrl+c, escape
+   sequences pass as is.
+4. `pane_resize {pane, cols, rows}` sizes the pane's pty. Candi stops
+   sizing that pane from its own layout until the pane closes.
+5. `pane_close {pane}` closes it.
+
+**Ownership.** The pane `pane_open_shell` opens is owned by the
+connection that opened it: by the paired device over the tunnel (a
+reconnect of the same device keeps it), else by that one operator
+process. Ownership is kept next to the session's confirms
+(`operator-confirm/owned-panes.json` in the candi session dir) and tied to
+the pane's terminal, so a reused pane id is not owned.
+
+| Pane | `pane_write` / `pane_send` / `pane_keys` / `pane_close` | `pane_resize` |
+|---|---|---|
+| owned by this connection | no confirm | yes |
+| an agent's pane | no confirm (agent panes follow `allow_agent`) | `refused: pane shared with the local UI` |
+| any other shell (yours) | your confirm in candi (control mode); `confirm_nobody` when nobody is attached | `refused: pane shared with the local UI` |
+
+A host whose candi is older than these calls answers `pane_write` and
+`pane_resize` with an `unsupported:` error.
 
 ## Security
 

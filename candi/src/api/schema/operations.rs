@@ -184,6 +184,7 @@ mod tests {
             "pane.zoom",
             "pane.focus_direction",
             "pane.resize",
+            "pane.set_size",
             "pane.scroll",
             "pane.clear",
             "pane.edit_scrollback",

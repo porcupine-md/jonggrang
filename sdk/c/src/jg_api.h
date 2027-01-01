@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 95
+#define JG_OP_TOOL_COUNT 98
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -489,7 +489,7 @@ typedef struct {
 } jg_pane_read_args;
 int jg_op_pane_read(jg_client *c, const jg_pane_read_args *a, const char **text, size_t *len);
 
-/* pane_send: Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). */
+/* pane_send: Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell. */
 typedef struct {
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *text; /* Text to type. Required. */
@@ -499,7 +499,7 @@ typedef struct {
 } jg_pane_send_args;
 int jg_op_pane_send(jg_client *c, const jg_pane_send_args *a, const char **text, size_t *len);
 
-/* pane_keys: Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). */
+/* pane_keys: Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell. */
 typedef struct {
     const char *const *keys; /* Keys in order, e.g. ["ctrl+c"]. Required. NULL-terminated. */
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
@@ -518,7 +518,7 @@ typedef struct {
 } jg_pane_split_args;
 int jg_op_pane_split(jg_client *c, const jg_pane_split_args *a, const char **text, size_t *len);
 
-/* pane_close: Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (closes a shell pane or the board). */
+/* pane_close: Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (closes a shell pane or the board) and not one this connection opened with pane_open_shell. */
 typedef struct {
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
@@ -575,6 +575,37 @@ typedef struct {
     const char *workspace; /* Every unseen pane of this workspace (id or label). */
 } jg_mark_seen_args;
 int jg_op_mark_seen(jg_client *c, const jg_mark_seen_args *a, const char **text, size_t *len);
+
+/* pane_open_shell: Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm. Modes: control, full. */
+typedef struct {
+    const char *command; /* A command typed into the new shell, then Enter. */
+    const char *cwd; /* Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root. */
+    const char *project; /* Project name or root path (in scope). Optional when only one project is in scope. */
+    const char *tab; /* Split this tab's first pane (id or label) instead of opening a new tab. */
+} jg_pane_open_shell_args;
+int jg_op_pane_open_shell(jg_client *c, const jg_pane_open_shell_args *a, const char **text, size_t *len);
+
+/* pane_write: Write raw bytes to a pane's pty, passed through exactly (keys as a terminal sends them: `\r` is Enter, `\u0003` is ctrl+c, escape sequences as is). At most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or a pane this connection owns (pane_open_shell); a shell pane of the local user needs the user's confirm. Modes: control, full. Control mode: the host user confirms it when the pane is a shell of the local user or the board (not an agent's, not opened by this connection with pane_open_shell). */
+typedef struct {
+    const char *data; /* The bytes: base64 (default) or UTF-8 text. Required. */
+    const char *pane; /* Pane id (see pane_list): bare or qualified `<session>/<pane>`. Required. */
+    const char *encoding; /* How data is encoded. Default base64. One of: base64, utf8. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane. Default: the operator's own. */
+} jg_pane_write_args;
+int jg_op_pane_write(jg_client *c, const jg_pane_write_args *a, const char **text, size_t *len);
+
+/* pane_resize: Set the terminal size of a pane this connection owns (pane_open_shell): the pty and the screen become cols x rows, and candi's layout no longer sizes it. Refused on any other pane (it is shared with the local UI). Modes: control, full. */
+typedef struct {
+    long long cols; /* Columns, 2 to 1000. Required. Sent when nonzero or has_cols is set. */
+    int has_cols;
+    const char *pane; /* Pane id (see pane_list): bare or qualified `<session>/<pane>`. Required. */
+    long long rows; /* Rows, 2 to 1000. Required. Sent when nonzero or has_rows is set. */
+    int has_rows;
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane. Default: the operator's own. */
+} jg_pane_resize_args;
+int jg_op_pane_resize(jg_client *c, const jg_pane_resize_args *a, const char **text, size_t *len);
 
 /* --- watching: Long-poll for what changed. --- */
 

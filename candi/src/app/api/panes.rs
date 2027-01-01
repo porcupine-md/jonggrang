@@ -2116,6 +2116,78 @@ impl App {
         encode_success(id, ResponseResult::Ok {})
     }
 
+    /// `pane.write`: exact bytes to the pty.
+    pub(super) fn handle_pane_write(
+        &mut self,
+        id: String,
+        params: crate::api::schema::PaneWriteParams,
+    ) -> String {
+        use base64::Engine as _;
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(params.data_b64.trim())
+        else {
+            return encode_error(id, "invalid_params", "data_b64 is not valid base64");
+        };
+        if bytes.len() > crate::api::schema::PANE_WRITE_MAX {
+            return encode_error(
+                id,
+                "invalid_params",
+                format!(
+                    "pane.write takes at most {} bytes, not {}",
+                    crate::api::schema::PANE_WRITE_MAX,
+                    bytes.len()
+                ),
+            );
+        }
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        if !bytes.is_empty() {
+            if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
+                return encode_error(id, "pane_send_failed", err.to_string());
+            }
+        }
+        encode_success(id, ResponseResult::Ok {})
+    }
+
+    /// `pane.set_size`: pin (or unpin) a pane's terminal size.
+    pub(super) fn handle_pane_set_size(
+        &mut self,
+        id: String,
+        params: crate::api::schema::PaneSetSizeParams,
+    ) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let Some(terminal_id) = self.state.terminal_id_for_pane(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        match (params.cols, params.rows) {
+            (None, None) => {
+                self.state.direct_attach_resize_locks.remove(&terminal_id);
+            }
+            (Some(cols), Some(rows))
+                if (2..=1000).contains(&cols) && (2..=1000).contains(&rows) =>
+            {
+                let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
+                    return pane_not_found(id, &params.pane_id);
+                };
+                runtime.resize(rows, cols, 0, 0);
+                self.state.direct_attach_resize_locks.insert(terminal_id);
+            }
+            _ => {
+                return encode_error(
+                    id,
+                    "invalid_params",
+                    "pass cols and rows (2 to 1000 each), or neither to unpin",
+                )
+            }
+        }
+        encode_success(id, ResponseResult::Ok {})
+    }
+
     pub(super) fn handle_pane_send_input(
         &mut self,
         id: String,
@@ -2177,6 +2249,9 @@ impl App {
         }
         let workspace_snapshot = self.workspace_info(ws_idx);
         let terminal_id = self.state.terminal_id_for_pane(ws_idx, pane_id);
+        if let Some(t) = &terminal_id {
+            self.state.direct_attach_resize_locks.remove(t);
+        }
         let should_close_workspace = {
             let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
                 return Err(pane_not_found(id, &target.pane_id));

@@ -237,6 +237,7 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | Session report | [commands.md](commands.md) | report |  |
 | candi workspaces, tabs, panes, layout | [sessions.md](sessions.md) | workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, tab_focus, tab_rename, tab_move, layout_get, split_resize, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, pane_focus, pane_zoom, layout_apply, candi_call; pane stream |  |
 | Panes of every candi session in scope (one operator connection for every project on the host) | [operator-mcp.md](operator-mcp.md) | pane_list (session, project, every session), pane_read, pane_send, pane_keys and every pane tool (session, project, qualified `<session>/<pane>` ids), events_wait / events/subscribe (session, qualified pane), pane stream (qualified id) |  |
+| Interactive terminal (a real TTY for a remote client): shell panes the connection owns, raw input, resize | [operator-mcp.md](operator-mcp.md) | pane_open_shell, pane_write, pane_resize, pane_close; pane stream (output); on an owned pane input, resize and close need no confirm |  |
 | Program status (OSC 7501), activity | [notifications.md](notifications.md) | pane_list (program_status), events_wait (pane.program_status_changed) |  |
 | Notifications, toasts, seen flags | [notifications.md](notifications.md) | notify, notifications, mark_seen, events_wait (host.*, notify.*); webhook |  |
 | Events and history | [operator-mcp.md](operator-mcp.md) | events_wait, events_history, events/subscribe |  |
@@ -308,10 +309,10 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | [`split_resize`](#split_resize) | candi | `control`, `full` | never |
 | [`pane_list`](#pane_list) | candi | `read-only`, `control`, `full` | never |
 | [`pane_read`](#pane_read) | candi | `read-only`, `control`, `full` | never |
-| [`pane_send`](#pane_send) | candi | `control`, `full` | conditional: the pane is not an agent's (input to a shell pane or the board) |
-| [`pane_keys`](#pane_keys) | candi | `control`, `full` | conditional: the pane is not an agent's (input to a shell pane or the board) |
+| [`pane_send`](#pane_send) | candi | `control`, `full` | conditional: the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell |
+| [`pane_keys`](#pane_keys) | candi | `control`, `full` | conditional: the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell |
 | [`pane_split`](#pane_split) | candi | `control`, `full` | never |
-| [`pane_close`](#pane_close) | candi | `control`, `full` | conditional: the pane is not an agent's (closes a shell pane or the board) |
+| [`pane_close`](#pane_close) | candi | `control`, `full` | conditional: the pane is not an agent's (closes a shell pane or the board) and not one this connection opened with pane_open_shell |
 | [`pane_focus`](#pane_focus) | candi | `control`, `full` | never |
 | [`pane_zoom`](#pane_zoom) | candi | `control`, `full` | never |
 | [`layout_apply`](#layout_apply) | candi | `control`, `full` | never |
@@ -324,6 +325,9 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | [`diff`](#diff) | files | `read-only`, `control`, `full` | never |
 | [`files_read`](#files_read) | files | `read-only`, `control`, `full` | never |
 | [`candi_call`](#candi_call) | raw | `full` (listed only with operator.candi_call: true and mode full) | never |
+| [`pane_open_shell`](#pane_open_shell) | candi | `control`, `full` | never |
+| [`pane_write`](#pane_write) | candi | `control`, `full` | conditional: the pane is a shell of the local user or the board (not an agent's, not opened by this connection with pane_open_shell) |
+| [`pane_resize`](#pane_resize) | candi | `control`, `full` | never |
 | [`files_list`](#files_list) | files | `read-only`, `control`, `full` | never |
 | [`grep`](#grep) | files | `read-only`, `control`, `full` | never |
 | [`git_status`](#git_status) | git | `read-only`, `control`, `full` | never |
@@ -2562,7 +2566,7 @@ Errors besides the [common ones](#common-errors):
 Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.
 
 - **Modes**: `control`, `full`
-- **Confirm in control mode**: conditional: the pane is not an agent's (input to a shell pane or the board)
+- **Confirm in control mode**: conditional: the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -2591,7 +2595,7 @@ Errors besides the [common ones](#common-errors):
 Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
 
 - **Modes**: `control`, `full`
-- **Confirm in control mode**: conditional: the pane is not an agent's (input to a shell pane or the board)
+- **Confirm in control mode**: conditional: the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -2661,7 +2665,7 @@ Errors besides the [common ones](#common-errors):
 Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.
 
 - **Modes**: `control`, `full`
-- **Confirm in control mode**: conditional: the pane is not an agent's (closes a shell pane or the board)
+- **Confirm in control mode**: conditional: the pane is not an agent's (closes a shell pane or the board) and not one this connection opened with pane_open_shell
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -2871,6 +2875,122 @@ Errors besides the [common ones](#common-errors):
 - `pass pane, workspace, notifications: true or all: true`
 - `no pane <id> in this operator's scope (see pane_list)`
 - `no workspace <x> in this operator's scope (see workspace_list)`
+
+### `pane_open_shell`
+
+Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `command` | string |  | A command typed into the new shell, then Enter. |
+| `cwd` | string |  | Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root. |
+| `project` | string |  | Project name or root path (in scope). Optional when only one project is in scope. |
+| `tab` | string |  | Split this tab's first pane (id or label) instead of opening a new tab. |
+
+**Result** (json): `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the new shell pane (pane: as pane_list's id), owned by this connection (by the tunnel device across reconnects).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"pane_open_shell"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"cwd\": \"/home/me/code/app\",\n  \"owned\": true,\n  \"pane\": \"w1:p7\",\n  \"qualified_id\": \"jg-app/w1:p7\",\n  \"session\": \"jg-app\",\n  \"tab\": \"w1:t4\",\n  \"workspace\": \"w1\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "cwd": "/home/me/code/app",
+  "owned": true,
+  "pane": "w1:p7",
+  "qualified_id": "jg-app/w1:p7",
+  "session": "jg-app",
+  "tab": "w1:t4",
+  "workspace": "w1"
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `refused: cwd <path> is outside the projects in scope`
+- `cwd <path> does not exist`
+- `project <name> is not running in a candi session`
+- `no tab <x> in this operator's scope (see tab_list)`
+
+### `pane_write`
+
+Write raw bytes to a pane's pty, passed through exactly (keys as a terminal sends them: `\r` is Enter, `\u0003` is ctrl+c, escape sequences as is). At most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or a pane this connection owns (pane_open_shell); a shell pane of the local user needs the user's confirm.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: conditional: the pane is a shell of the local user or the board (not an agent's, not opened by this connection with pane_open_shell)
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `data` | string | yes | The bytes: base64 (default) or UTF-8 text. |
+| `encoding` | string: `base64`, `utf8` |  | How data is encoded. Default base64. |
+| `pane` | string | yes | Pane id (see pane_list): bare or qualified `<session>/<pane>`. |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane. Default: the operator's own. |
+
+**Result** (text): `(ok)`.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"data":"…","pane":"w1:p3","project":"app"},"name":"pane_write"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
+- `data is not valid base64 (or pass encoding: utf8)`
+- `data is <n> bytes: pane_write takes at most 65536 per call`
+- `unsupported: this host's candi (<version>) lacks pane.write; upgrade jonggrang on the host`
+
+### `pane_resize`
+
+Set the terminal size of a pane this connection owns (pane_open_shell): the pty and the screen become cols x rows, and candi's layout no longer sizes it. Refused on any other pane (it is shared with the local UI).
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `cols` | integer | yes | Columns, 2 to 1000. |
+| `pane` | string | yes | Pane id (see pane_list): bare or qualified `<session>/<pane>`. |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `rows` | integer | yes | Rows, 2 to 1000. |
+| `session` | string |  | candi session of the pane. Default: the operator's own. |
+
+**Result** (json): `{pane, cols, rows}`: the size now set.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"cols":10,"pane":"w1:p3","project":"app","rows":10},"name":"pane_resize"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"cols\": 120,\n  \"pane\": \"w1:p7\",\n  \"rows\": 40\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "cols": 120,
+  "pane": "w1:p7",
+  "rows": 40
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
+- `refused: pane shared with the local UI (…)`
+- `cols must be a whole number, 2 to 1000`
+- `unsupported: this host's candi (<version>) lacks pane.set_size; upgrade jonggrang on the host`
 
 ## watching
 

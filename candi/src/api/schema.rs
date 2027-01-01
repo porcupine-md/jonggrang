@@ -124,6 +124,8 @@ operations::define_operations! {
     PaneSendInput(PaneSendInputParams) => "pane.send_input", false, false;
     PaneRead(PaneReadParams) => "pane.read", false, false;
     PaneSubscribe(PaneSubscribeParams) => "pane.subscribe", false, false;
+    PaneWrite(PaneWriteParams) => "pane.write", false, false;
+    PaneSetSize(PaneSetSizeParams) => "pane.set_size", true, false;
     PaneReportAgent(PaneReportAgentParams) => "pane.report_agent", true, false;
     PaneReportAgentSession(PaneReportAgentSessionParams) => "pane.report_agent_session", true, false;
     PaneReportMetadata(PaneReportMetadataParams) => "pane.report_metadata", true, false;

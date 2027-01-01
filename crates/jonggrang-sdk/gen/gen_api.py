@@ -35,6 +35,7 @@ ENUMS = {
     ("on", "off", "status"): ("CompactAction", "Turn compact view on, off, or ask its status."),
     ("list", "show", "create", "close"): ("BranchAction", "What `branch` does."),
     ("head", "staged", "unstaged"): ("DiffAgainst", "What `git_diff` compares."),
+    ("base64", "utf8"): ("WriteEncoding", "How `pane_write` data is encoded."),
 }
 
 # Typed Rust results (structs in src/api/mod.rs) where the spec gives a shape.

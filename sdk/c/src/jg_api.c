@@ -70,6 +70,9 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "diff",
     "files_read",
     "candi_call",
+    "pane_open_shell",
+    "pane_write",
+    "pane_resize",
     "files_list",
     "grep",
     "git_status",
@@ -1203,6 +1206,59 @@ int jg_op_mark_seen(jg_client *c, const jg_mark_seen_args *a, const char **text,
         jg_jw_kstr(&w, "pane", a->pane);
         jg_jw_kstr(&w, "workspace", a->workspace);
     }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_pane_open_shell(jg_client *c, const jg_pane_open_shell_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "pane_open_shell");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "command", a->command);
+        jg_jw_kstr(&w, "cwd", a->cwd);
+        jg_jw_kstr(&w, "project", a->project);
+        jg_jw_kstr(&w, "tab", a->tab);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_pane_write(jg_client *c, const jg_pane_write_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->data || !a->pane) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "pane_write");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "data", a->data);
+    jg_jw_kstr(&w, "pane", a->pane);
+    jg_jw_kstr(&w, "encoding", a->encoding);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 150000u, text, len);
+}
+
+int jg_op_pane_resize(jg_client *c, const jg_pane_resize_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->cols || !a->pane || !a->rows) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "pane_resize");
+    jg_jw_open(&w, '{');
+    if (a->cols || a->has_cols) {
+        jg_jw_kint(&w, "cols", a->cols);
+    }
+    jg_jw_kstr(&w, "pane", a->pane);
+    if (a->rows || a->has_rows) {
+        jg_jw_kint(&w, "rows", a->rows);
+    }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }

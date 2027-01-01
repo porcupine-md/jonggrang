@@ -71,6 +71,9 @@ export const TOOL_NAMES = [
   "diff",
   "files_read",
   "candi_call",
+  "pane_open_shell",
+  "pane_write",
+  "pane_resize",
   "files_list",
   "grep",
   "git_status",
@@ -172,6 +175,9 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   diff: { json: false, modes: ["read-only","control","full"], project: true },
   files_read: { json: false, modes: ["read-only","control","full"], project: true },
   candi_call: { json: true, modes: ["full"], project: false },
+  pane_open_shell: { json: true, modes: ["control","full"], project: true },
+  pane_write: { json: false, modes: ["control","full"], project: true },
+  pane_resize: { json: true, modes: ["control","full"], project: true },
   files_list: { json: true, modes: ["read-only","control","full"], project: true },
   grep: { json: true, modes: ["read-only","control","full"], project: true },
   git_status: { json: true, modes: ["read-only","control","full"], project: true },
@@ -1340,6 +1346,80 @@ export interface CandiCallArgs {
 }
 
 /**
+ * Arguments of `pane_open_shell`.
+ */
+export interface PaneOpenShellArgs {
+  /**
+   * A command typed into the new shell, then Enter.
+   */
+  command?: string;
+  /**
+   * Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.
+   */
+  cwd?: string;
+  /**
+   * Project name or root path (in scope). Optional when only one project is in scope.
+   */
+  project?: string;
+  /**
+   * Split this tab's first pane (id or label) instead of opening a new tab.
+   */
+  tab?: string;
+}
+
+/**
+ * Arguments of `pane_write`.
+ */
+export interface PaneWriteArgs {
+  /**
+   * The bytes: base64 (default) or UTF-8 text.
+   */
+  data: string;
+  /**
+   * How data is encoded. Default base64.
+   */
+  encoding?: "base64" | "utf8";
+  /**
+   * Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+   */
+  pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane. Default: the operator's own.
+   */
+  session?: string;
+}
+
+/**
+ * Arguments of `pane_resize`.
+ */
+export interface PaneResizeArgs {
+  /**
+   * Columns, 2 to 1000.
+   */
+  cols: number;
+  /**
+   * Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+   */
+  pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * Rows, 2 to 1000.
+   */
+  rows: number;
+  /**
+   * candi session of the pane. Default: the operator's own.
+   */
+  session?: string;
+}
+
+/**
  * Arguments of `files_list`.
  */
 export interface FilesListArgs {
@@ -2289,7 +2369,7 @@ export abstract class ToolMethods {
   /**
    * Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.
    *
-   * Tool `pane_send`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is not an agent's (input to a shell pane or the board)).
+   * Tool `pane_send`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell).
    * @returns `(ok)`.
    */
   paneSend(args: PaneSendArgs, opts?: CallOptions): Promise<string> {
@@ -2299,7 +2379,7 @@ export abstract class ToolMethods {
   /**
    * Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
    *
-   * Tool `pane_keys`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is not an agent's (input to a shell pane or the board)).
+   * Tool `pane_keys`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell).
    * @returns `(ok)`.
    */
   paneKeys(args: PaneKeysArgs, opts?: CallOptions): Promise<string> {
@@ -2319,7 +2399,7 @@ export abstract class ToolMethods {
   /**
    * Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.
    *
-   * Tool `pane_close`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is not an agent's (closes a shell pane or the board)).
+   * Tool `pane_close`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is not an agent's (closes a shell pane or the board) and not one this connection opened with pane_open_shell).
    * @returns `(ok)`.
    */
   paneClose(args: PaneCloseArgs, opts?: CallOptions): Promise<string> {
@@ -2444,6 +2524,36 @@ export abstract class ToolMethods {
    */
   candiCall(args: CandiCallArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("candi_call", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm.
+   *
+   * Tool `pane_open_shell`; modes: control, full.
+   * @returns `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the new shell pane (pane: as pane_list's id), owned by this connection (by the tunnel device across reconnects).
+   */
+  paneOpenShell(args?: PaneOpenShellArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("pane_open_shell", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Write raw bytes to a pane's pty, passed through exactly (keys as a terminal sends them: `\r` is Enter, `\u0003` is ctrl+c, escape sequences as is). At most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or a pane this connection owns (pane_open_shell); a shell pane of the local user needs the user's confirm.
+   *
+   * Tool `pane_write`; modes: control, full; in control mode it waits for a confirm in candi (conditional: the pane is a shell of the local user or the board (not an agent's, not opened by this connection with pane_open_shell)).
+   * @returns `(ok)`.
+   */
+  paneWrite(args: PaneWriteArgs, opts?: CallOptions): Promise<string> {
+    return this.callTool("pane_write", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<string>;
+  }
+
+  /**
+   * Set the terminal size of a pane this connection owns (pane_open_shell): the pty and the screen become cols x rows, and candi's layout no longer sizes it. Refused on any other pane (it is shared with the local UI).
+   *
+   * Tool `pane_resize`; modes: control, full.
+   * @returns `{pane, cols, rows}`: the size now set.
+   */
+  paneResize(args: PaneResizeArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("pane_resize", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
   /**

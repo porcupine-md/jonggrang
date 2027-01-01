@@ -267,6 +267,8 @@ the git branch of its repo, absent outside a repo or on a detached HEAD.
 | `pane.subscribe` | — | — | — | a stream, not a call: a viewer of one pane (below) |
 | `pane.send_text` | `pane send` | `pane_send` | `pane_send` | |
 | `pane.send_keys` | `pane keys` | `pane_keys` | `pane_keys` | |
+| `pane.write` | — | — | `pane_write` | |
+| `pane.set_size` | — | — | `pane_resize` | |
 | `pane.send_input` | `pane send`, the board (message delivery), `files` | — | `pane_send` | |
 | `pane.split` | `pane split`, `pane run`, `up` | `pane_split`, `pane_run` | `pane_split` | |
 | `pane.close` | `pane close`, `agent stop` | `pane_close` | `pane_close` | |

@@ -364,6 +364,12 @@
         "local_only": ""
       },
       {
+        "api": "pane_open_shell, pane_write, pane_resize, pane_close; pane stream (output); on an owned pane input, resize and close need no confirm",
+        "docs": "operator-mcp.md",
+        "feature": "Interactive terminal (a real TTY for a remote client): shell panes the connection owns, raw input, resize",
+        "local_only": ""
+      },
+      {
         "api": "pane_list (program_status), events_wait (pane.program_status_changed)",
         "docs": "notifications.md",
         "feature": "Program status (OSC 7501), activity",
@@ -3062,7 +3068,7 @@
       {
         "confirm": {
           "control": "conditional",
-          "when": "the pane is not an agent's (input to a shell pane or the board)"
+          "when": "the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell"
         },
         "description": "Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.",
         "errors": [
@@ -3116,7 +3122,7 @@
       {
         "confirm": {
           "control": "conditional",
-          "when": "the pane is not an agent's (input to a shell pane or the board)"
+          "when": "the pane is not an agent's (input to a shell pane or the board) and not one this connection opened with pane_open_shell"
         },
         "description": "Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.",
         "errors": [
@@ -3365,7 +3371,7 @@
       {
         "confirm": {
           "control": "conditional",
-          "when": "the pane is not an agent's (closes a shell pane or the board)"
+          "when": "the pane is not an agent's (closes a shell pane or the board) and not one this connection opened with pane_open_shell"
         },
         "description": "Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.",
         "errors": [
@@ -4037,6 +4043,182 @@
           "content": "json",
           "description": "candi's own result for `method` (docs/agent-control.md), or `(ok)`.",
           "example": null
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Open a plain shell pane in a project's candi workspace (a new tab, or split into `tab`), for an interactive terminal: stream it with pane/subscribe, type with pane_write, size it with pane_resize. The pane is owned by this connection (by the tunnel device across reconnects): writes, keys, resize and close on it need no confirm.",
+        "errors": [
+          "refused: cwd <path> is outside the projects in scope",
+          "cwd <path> does not exist",
+          "project <name> is not running in a candi session",
+          "no tab <x> in this operator's scope (see tab_list)"
+        ],
+        "group": "candi",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "description": "A command typed into the new shell, then Enter.",
+              "type": "string"
+            },
+            "cwd": {
+              "description": "Working directory: relative to the project root, or absolute inside a project in scope. Default: the project root.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path (in scope). Optional when only one project is in scope.",
+              "type": "string"
+            },
+            "tab": {
+              "description": "Split this tab's first pane (id or label) instead of opening a new tab.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "pane_open_shell",
+        "result": {
+          "content": "json",
+          "description": "`{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the new shell pane (pane: as pane_list's id), owned by this connection (by the tunnel device across reconnects).",
+          "example": {
+            "cwd": "/home/me/code/app",
+            "owned": true,
+            "pane": "w1:p7",
+            "qualified_id": "jg-app/w1:p7",
+            "session": "jg-app",
+            "tab": "w1:t4",
+            "workspace": "w1"
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "conditional",
+          "when": "the pane is a shell of the local user or the board (not an agent's, not opened by this connection with pane_open_shell)"
+        },
+        "description": "Write raw bytes to a pane's pty, passed through exactly (keys as a terminal sends them: `\\r` is Enter, `\\u0003` is ctrl+c, escape sequences as is). At most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or a pane this connection owns (pane_open_shell); a shell pane of the local user needs the user's confirm.",
+        "errors": [
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session",
+          "data is not valid base64 (or pass encoding: utf8)",
+          "data is <n> bytes: pane_write takes at most 65536 per call",
+          "unsupported: this host's candi (<version>) lacks pane.write; upgrade jonggrang on the host"
+        ],
+        "group": "candi",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "description": "The bytes: base64 (default) or UTF-8 text.",
+              "type": "string"
+            },
+            "encoding": {
+              "description": "How data is encoded. Default base64.",
+              "enum": [
+                "base64",
+                "utf8"
+              ],
+              "type": "string"
+            },
+            "pane": {
+              "description": "Pane id (see pane_list): bare or qualified `<session>/<pane>`.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane. Default: the operator's own.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane",
+            "data"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "pane_write",
+        "result": {
+          "content": "text",
+          "description": "`(ok)`.",
+          "example": "(ok)"
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Set the terminal size of a pane this connection owns (pane_open_shell): the pty and the screen become cols x rows, and candi's layout no longer sizes it. Refused on any other pane (it is shared with the local UI).",
+        "errors": [
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session",
+          "refused: pane shared with the local UI (…)",
+          "cols must be a whole number, 2 to 1000",
+          "unsupported: this host's candi (<version>) lacks pane.set_size; upgrade jonggrang on the host"
+        ],
+        "group": "candi",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "description": "Columns, 2 to 1000.",
+              "type": "integer"
+            },
+            "pane": {
+              "description": "Pane id (see pane_list): bare or qualified `<session>/<pane>`.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "rows": {
+              "description": "Rows, 2 to 1000.",
+              "type": "integer"
+            },
+            "session": {
+              "description": "candi session of the pane. Default: the operator's own.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        "modes": [
+          "control",
+          "full"
+        ],
+        "name": "pane_resize",
+        "result": {
+          "content": "json",
+          "description": "`{pane, cols, rows}`: the size now set.",
+          "example": {
+            "cols": 120,
+            "pane": "w1:p7",
+            "rows": 40
+          }
         }
       },
       {

@@ -1002,6 +1002,12 @@ impl<'a> Operator<'a> {
         }
     }
 
+    /// This connection's tag (confirm ids, pane ownership of a local
+    /// connection).
+    pub(crate) fn conn_tag(&self) -> &str {
+        &self.conn_tag
+    }
+
     /// The confirm hook: `why` is `Some` when the action needs the user's
     /// confirm ([`needs_confirm`], [`candi_confirm`]). full allows it;
     /// control asks the user in candi (unless they allowed this kind for
@@ -1203,7 +1209,8 @@ impl<'a> Operator<'a> {
              the user's confirm in control mode), the candi session \
              (workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, \
              tab_focus, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, \
-             pane_focus, pane_zoom, layout_apply, notify), watching (events_wait: pass the \
+             pane_focus, pane_zoom, layout_apply, notify; an interactive terminal: pane_open_shell, \
+             pane_write, pane_resize, on panes this connection owns with no confirm), watching (events_wait: pass the \
              cursor each call returns to the next), files (diff, files_read, files_list, grep) and \
              git (git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, \
              git_branch_switch: git_commit and git_branch_switch need the user's confirm in control \

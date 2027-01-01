@@ -64,9 +64,12 @@ TOOLS: Dict[str, Any] = {
     'pane_focus': (False, True, {'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_keys': (False, True, {'keys': 'keys', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_list': (True, True, {'all_sessions': 'all_sessions', 'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
+    'pane_open_shell': (True, True, {'command': 'command', 'cwd': 'cwd', 'project': 'project', 'tab': 'tab'}),
     'pane_read': (False, True, {'ansi': 'ansi', 'lines': 'lines', 'offset': 'offset', 'pane': 'pane', 'project': 'project', 'screen': 'screen', 'session': 'session'}),
+    'pane_resize': (True, True, {'cols': 'cols', 'pane': 'pane', 'project': 'project', 'rows': 'rows', 'session': 'session'}),
     'pane_send': (False, True, {'enter': 'enter', 'pane': 'pane', 'project': 'project', 'session': 'session', 'text': 'text'}),
     'pane_split': (True, True, {'cwd': 'cwd', 'direction': 'direction', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
+    'pane_write': (False, True, {'data': 'data', 'encoding': 'encoding', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_zoom': (False, True, {'mode': 'mode', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'peer_list': (True, True, {'project': 'project'}),
     'peer_log': (True, False, {'limit': 'limit', 'offset': 'offset'}),
@@ -633,6 +636,18 @@ class PaneListParams(_PaneListParamsRequired, total=False):
     workspace: str
 
 
+class _PaneOpenShellParamsRequired(TypedDict):
+    pass
+
+
+class PaneOpenShellParams(_PaneOpenShellParamsRequired, total=False):
+    """Parameters of ``pane_open_shell``."""
+    command: str
+    cwd: str
+    project: str
+    tab: str
+
+
 class _PaneReadParamsRequired(TypedDict):
     pane: str
 
@@ -644,6 +659,18 @@ class PaneReadParams(_PaneReadParamsRequired, total=False):
     offset: int
     project: str
     screen: bool
+    session: str
+
+
+class _PaneResizeParamsRequired(TypedDict):
+    cols: int
+    pane: str
+    rows: int
+
+
+class PaneResizeParams(_PaneResizeParamsRequired, total=False):
+    """Parameters of ``pane_resize``."""
+    project: str
     session: str
 
 
@@ -667,6 +694,18 @@ class PaneSplitParams(_PaneSplitParamsRequired, total=False):
     """Parameters of ``pane_split``."""
     cwd: str
     direction: Literal["right", "down"]
+    project: str
+    session: str
+
+
+class _PaneWriteParamsRequired(TypedDict):
+    data: str
+    pane: str
+
+
+class PaneWriteParams(_PaneWriteParamsRequired, total=False):
+    """Parameters of ``pane_write``."""
+    encoding: Literal["base64", "utf8"]
     project: str
     session: str
 
@@ -2166,6 +2205,32 @@ class AsyncTools:
         """
         return await self._tool('pane_list', {'all_sessions': all_sessions, 'project': project, 'session': session, 'workspace': workspace}, True, True)
 
+    async def pane_open_shell(self, *, command: Optional[str] = None, cwd: Optional[str] = None, project: Optional[str] = None, tab: Optional[str] = None) -> Any:
+        """Open a plain shell pane in a project's candi workspace (a new tab, or split into
+        `tab`), for an interactive terminal: stream it with pane/subscribe, type with
+        pane_write, size it with pane_resize. The pane is owned by this connection (by
+        the tunnel device across reconnects): writes, keys, resize and close on it need
+        no confirm.
+
+        Args:
+            command: A command typed into the new shell, then Enter.
+            cwd: Working directory: relative to the project root, or absolute inside a
+                project in scope. Default: the project root.
+            project: Project name or root path (in scope). Optional when only one
+                project is in scope.
+            tab: Split this tab's first pane (id or label) instead of opening a new tab.
+
+        Returns: `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the
+        new shell pane (pane: as pane_list's id), owned by this connection (by the
+        tunnel device across reconnects).
+
+        Modes: control, full.
+        Errors: refused: cwd <path> is outside the projects in scope; cwd <path> does
+        not exist; project <name> is not running in a candi session; no tab <x> in this
+        operator's scope (see tab_list)
+        """
+        return await self._tool('pane_open_shell', {'command': command, 'cwd': cwd, 'project': project, 'tab': tab}, True, True)
+
     async def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, project: Optional[str] = None, screen: Optional[bool] = None, session: Optional[str] = None) -> str:
         """Read a pane: its recent output with scrollback (default) or only the screen, as
         plain text or with ANSI escapes. Page back through the history with offset.
@@ -2200,6 +2265,31 @@ class AsyncTools:
         session
         """
         return await self._tool('pane_read', {'ansi': ansi, 'lines': lines, 'offset': offset, 'pane': pane, 'project': project, 'screen': screen, 'session': session}, False, True)
+
+    async def pane_resize(self, pane: str, cols: int, rows: int, *, project: Optional[str] = None, session: Optional[str] = None) -> Any:
+        """Set the terminal size of a pane this connection owns (pane_open_shell): the pty
+        and the screen become cols x rows, and candi's layout no longer sizes it.
+        Refused on any other pane (it is shared with the local UI).
+
+        Args:
+            cols: Columns, 2 to 1000.
+            pane: Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            rows: Rows, 2 to 1000.
+            session: candi session of the pane. Default: the operator's own.
+
+        Returns: `{pane, cols, rows}`: the size now set.
+
+        Modes: control, full.
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; refused: pane shared with the local UI (…); cols must be a whole
+        number, 2 to 1000; unsupported: this host's candi (<version>) lacks
+        pane.set_size; upgrade jonggrang on the host
+        """
+        return await self._tool('pane_resize', {'cols': cols, 'pane': pane, 'project': project, 'rows': rows, 'session': session}, True, True)
 
     async def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Type text into a pane, then Enter (unless enter: false). An agent's pane takes
@@ -2252,6 +2342,34 @@ class AsyncTools:
         session
         """
         return await self._tool('pane_split', {'cwd': cwd, 'direction': direction, 'pane': pane, 'project': project, 'session': session}, True, True)
+
+    async def pane_write(self, pane: str, data: str, *, encoding: Optional[Literal["base64", "utf8"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
+        """Write raw bytes to a pane's pty, passed through exactly (keys as a terminal
+        sends them: `\\r` is Enter, `\\u0003` is ctrl+c, escape sequences as is). At
+        most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or
+        a pane this connection owns (pane_open_shell); a shell pane of the local user
+        needs the user's confirm.
+
+        Args:
+            data: The bytes: base64 (default) or UTF-8 text.
+            encoding: How data is encoded. Default base64.
+            pane: Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane. Default: the operator's own.
+
+        Returns: `(ok)`.
+
+        Modes: control, full.
+        Confirm in control mode: conditional.
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; data is not valid base64 (or pass encoding: utf8); data is <n> bytes:
+        pane_write takes at most 65536 per call; unsupported: this host's candi
+        (<version>) lacks pane.write; upgrade jonggrang on the host
+        """
+        return await self._tool('pane_write', {'data': data, 'encoding': encoding, 'pane': pane, 'project': project, 'session': session}, False, True)
 
     async def pane_zoom(self, pane: str, *, mode: Optional[Literal["toggle", "on", "off"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Zoom a pane to fill its tab, or unzoom it.
@@ -4141,6 +4259,32 @@ class SyncTools:
         """
         return self._run(self._op.pane_list(all_sessions=all_sessions, project=project, session=session, workspace=workspace))
 
+    def pane_open_shell(self, *, command: Optional[str] = None, cwd: Optional[str] = None, project: Optional[str] = None, tab: Optional[str] = None) -> Any:
+        """Open a plain shell pane in a project's candi workspace (a new tab, or split into
+        `tab`), for an interactive terminal: stream it with pane/subscribe, type with
+        pane_write, size it with pane_resize. The pane is owned by this connection (by
+        the tunnel device across reconnects): writes, keys, resize and close on it need
+        no confirm.
+
+        Args:
+            command: A command typed into the new shell, then Enter.
+            cwd: Working directory: relative to the project root, or absolute inside a
+                project in scope. Default: the project root.
+            project: Project name or root path (in scope). Optional when only one
+                project is in scope.
+            tab: Split this tab's first pane (id or label) instead of opening a new tab.
+
+        Returns: `{pane, qualified_id, session, workspace, tab, cwd, owned: true}`: the
+        new shell pane (pane: as pane_list's id), owned by this connection (by the
+        tunnel device across reconnects).
+
+        Modes: control, full.
+        Errors: refused: cwd <path> is outside the projects in scope; cwd <path> does
+        not exist; project <name> is not running in a candi session; no tab <x> in this
+        operator's scope (see tab_list)
+        """
+        return self._run(self._op.pane_open_shell(command=command, cwd=cwd, project=project, tab=tab))
+
     def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, project: Optional[str] = None, screen: Optional[bool] = None, session: Optional[str] = None) -> str:
         """Read a pane: its recent output with scrollback (default) or only the screen, as
         plain text or with ANSI escapes. Page back through the history with offset.
@@ -4175,6 +4319,31 @@ class SyncTools:
         session
         """
         return self._run(self._op.pane_read(ansi=ansi, lines=lines, offset=offset, pane=pane, project=project, screen=screen, session=session))
+
+    def pane_resize(self, pane: str, cols: int, rows: int, *, project: Optional[str] = None, session: Optional[str] = None) -> Any:
+        """Set the terminal size of a pane this connection owns (pane_open_shell): the pty
+        and the screen become cols x rows, and candi's layout no longer sizes it.
+        Refused on any other pane (it is shared with the local UI).
+
+        Args:
+            cols: Columns, 2 to 1000.
+            pane: Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            rows: Rows, 2 to 1000.
+            session: candi session of the pane. Default: the operator's own.
+
+        Returns: `{pane, cols, rows}`: the size now set.
+
+        Modes: control, full.
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; refused: pane shared with the local UI (…); cols must be a whole
+        number, 2 to 1000; unsupported: this host's candi (<version>) lacks
+        pane.set_size; upgrade jonggrang on the host
+        """
+        return self._run(self._op.pane_resize(cols=cols, pane=pane, project=project, rows=rows, session=session))
 
     def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Type text into a pane, then Enter (unless enter: false). An agent's pane takes
@@ -4227,6 +4396,34 @@ class SyncTools:
         session
         """
         return self._run(self._op.pane_split(cwd=cwd, direction=direction, pane=pane, project=project, session=session))
+
+    def pane_write(self, pane: str, data: str, *, encoding: Optional[Literal["base64", "utf8"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
+        """Write raw bytes to a pane's pty, passed through exactly (keys as a terminal
+        sends them: `\\r` is Enter, `\\u0003` is ctrl+c, escape sequences as is). At
+        most 64 KiB per call. Same confirm rule as pane_send: none on an agent's pane or
+        a pane this connection owns (pane_open_shell); a shell pane of the local user
+        needs the user's confirm.
+
+        Args:
+            data: The bytes: base64 (default) or UTF-8 text.
+            encoding: How data is encoded. Default base64.
+            pane: Pane id (see pane_list): bare or qualified `<session>/<pane>`.
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane. Default: the operator's own.
+
+        Returns: `(ok)`.
+
+        Modes: control, full.
+        Confirm in control mode: conditional.
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; data is not valid base64 (or pass encoding: utf8); data is <n> bytes:
+        pane_write takes at most 65536 per call; unsupported: this host's candi
+        (<version>) lacks pane.write; upgrade jonggrang on the host
+        """
+        return self._run(self._op.pane_write(data=data, encoding=encoding, pane=pane, project=project, session=session))
 
     def pane_zoom(self, pane: str, *, mode: Optional[Literal["toggle", "on", "off"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Zoom a pane to fill its tab, or unzoom it.
