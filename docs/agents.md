@@ -186,6 +186,31 @@ down` forgets the team's mode, so the next `up` decides it again; `up
 `default` under `--ask`, `bypassPermissions` otherwise; unknown for other
 harnesses until their first hook), never the previous session's.
 
+## Tool calls in flight
+
+A tool call that runs for a long time (a build, a test run, a
+`sleep 40`) fires no hook between its `PreToolUse` and its `PostToolUse`
+(or `PostToolUseFailure`), and its pane can look quiet. The agent stays
+`working` all that time, and `last_tool` names the running tool with the
+`at` of its `PreToolUse`.
+
+- The ledger tracks the calls in flight. A `PreToolUse` adds one, matched
+  to its `PostToolUse` by the call id (`tool_use_id`, `tool_call_id`).
+  Harnesses that send no id are matched by count: a `PostToolUse` ends
+  the oldest call that has no id.
+- While a call is in flight, only these end `working`: `Stop`, the
+  interrupt marker (below), or a question the harness really shows (a
+  permission prompt, Claude's "waiting for your input" notification,
+  `needs_input`). No screen guess does: the board reports no startup
+  dialog over a running call, and no quiet time moves it to `idle`.
+- A new prompt (`UserPromptSubmit`), `Stop` and a session (re)start end
+  every call in flight.
+- The safety cap: with no hook activity for 30 minutes, a call no longer
+  counts as running. The board then checks the pane: if candi does
+  not report the pane busy and no prompt is on screen, the agent goes
+  `idle` with `detail.text: "no hook activity"` and its calls are forgotten.
+  A harness that crashed or hung mid-call never stays `working` forever.
+
 ## An interrupted turn (`agent_interrupt`, esc)
 
 Claude Code fires no `Stop` hook when a turn is interrupted (esc, which is

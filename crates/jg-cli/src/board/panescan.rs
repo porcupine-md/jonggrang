@@ -19,8 +19,13 @@
 //!   `pane`.
 //! - A permission prompt whose tool calls the hooks track (`pending`) and
 //!   that is no longer on screen was answered: back to `working`.
+//! - A tool call in flight keeps an agent `working` however quiet its pane
+//!   is (docs/agents.md "Tool calls in flight"). The safety cap: `working`
+//!   with no hook activity for [`IN_FLIGHT_MAX_SECS`], a pane that does
+//!   not look busy and no prompt on screen is `idle` with the text
+//!   `no hook activity` (a crashed or hung harness).
 use crate::project::Project;
-use jg_core::agentstate::{AgentState, AgentStateRow, StateDetail};
+use jg_core::agentstate::{AgentState, AgentStateRow, StateDetail, IN_FLIGHT_MAX_SECS};
 use jg_hook::harness::state::{
     screen_dialog, screen_menu_at_bottom, screen_options, screen_prompt, PromptOption, OPTIONS_PANE,
 };
@@ -182,7 +187,27 @@ pub fn tick_with(
             continue;
         };
         let r = match decide(state.as_ref(), &screen) {
-            None => continue,
+            None => {
+                // The safety cap: working, quiet past the in-flight limit,
+                // a pane that does not look busy and no prompt on it.
+                let quiet_working = scan
+                    && state
+                        .as_ref()
+                        .is_some_and(|s| s.state == AgentState::Working)
+                    && live.get(&a.id).map(String::as_str) != Some("working");
+                if !quiet_working {
+                    continue;
+                }
+                let r = p.ledger.set_quiet_idle(&a.id, now - IN_FLIGHT_MAX_SECS);
+                if matches!(r, Ok(Some(_))) {
+                    log.push(format!(
+                        "{}: no hook activity for {} min and an idle pane: idle",
+                        a.name,
+                        IN_FLIGHT_MAX_SECS / 60
+                    ));
+                }
+                r
+            }
             Some(Action::Options(o)) => p.ledger.set_pane_options(&a.id, o),
             Some(Action::Dialog(d)) => {
                 let what = d.dialog.clone().unwrap_or_default();

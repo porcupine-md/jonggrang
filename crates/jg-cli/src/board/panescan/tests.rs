@@ -349,3 +349,44 @@ fn panescan_tracked_prompt_gone_from_the_pane_resumes_working() {
     stall_round(&p, &screen, &mut scans, crate::style::now());
     assert_eq!(state(&p).state, AgentState::Working);
 }
+
+#[test]
+fn panescan_quiet_tool_call_stays_working_until_the_in_flight_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = setup(dir.path());
+    let sig = jg_hook::harness::state::from_event(
+        HookEvent::PreTool,
+        &json!({"tool_name": "Bash", "tool_use_id": "toolu_a",
+                "tool_input": {"command": "python3 -c 'import time; time.sleep(40)'"}}),
+    );
+    p.ledger.record_agent_signal("a2", &sig).unwrap();
+    let agents = p.ledger.list_agents().unwrap();
+    // candi sees a quiet pane (no spinner change): not "working".
+    let live: HashMap<String, String> = [("a2".to_string(), "idle".to_string())].into();
+    let read = |_: &str| Some(IDLE_SCREEN.to_string());
+    let now = crate::style::now();
+    let mut scans = HashMap::new();
+    // 40 s, then 29 min into the call: still working.
+    for later in [40, 29 * 60] {
+        let log = tick_with(&p, &read, &agents, &live, &mut scans, now + later, 20);
+        assert!(log.is_empty(), "{log:?}");
+        assert_eq!(state(&p).state, AgentState::Working);
+    }
+    // Past the cap with no hook activity: the pane check decides, idle.
+    let log = tick_with(
+        &p,
+        &read,
+        &agents,
+        &live,
+        &mut scans,
+        now + IN_FLIGHT_MAX_SECS + 1,
+        20,
+    );
+    assert!(
+        log.iter().any(|l| l.contains("no hook activity")),
+        "{log:?}"
+    );
+    let s = state(&p);
+    assert_eq!(s.state, AgentState::Idle);
+    assert_eq!(s.detail.text.as_deref(), Some(jg_core::agentstate::QUIET));
+}

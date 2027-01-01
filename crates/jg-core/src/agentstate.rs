@@ -22,7 +22,7 @@
 //! (with `from == state`), at most one per agent per [`TOOL_PUSH_MS`].
 use crate::{now, tx_emit, tx_find_agent, Ctx, SqliteLedger};
 use jg_hook::harness::state::{
-    keys_of, PromptKind, PromptOption, Signal, ToolActivity, OPTIONS_FALLBACK,
+    keys_of, PromptKind, PromptOption, Signal, ToolActivity, ANON_CALL, OPTIONS_FALLBACK,
 };
 use jg_proto::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -285,10 +285,25 @@ impl StateDetail {
 /// forgotten.
 pub const PENDING_TOOL_SECS: i64 = 600;
 
+/// A tool call in flight keeps its agent `working` while its harness
+/// reported any hook activity in the last this many seconds (30 min):
+/// a long build or test run is still running. Quieter than that, the call
+/// is forgotten and the board's pane check decides (a crashed or hung
+/// harness must not stay `working` forever).
+pub const IN_FLIGHT_MAX_SECS: i64 = 1800;
+
+/// The `detail.text` of an agent the board moved to `idle` after
+/// [`IN_FLIGHT_MAX_SECS`] with no hook activity and no busy pane
+/// ([`SqliteLedger::set_quiet_idle`]).
+pub const QUIET: &str = "no hook activity";
+
 /// A permission prompt covers the calls in flight that started at most
 /// this long before it (seconds): the harness asks right after the
 /// PreToolUse. Older calls in flight are running, not asking.
 pub const PROMPT_CALL_SECS: i64 = 10;
+
+/// The `call` of an anonymous call in flight is this prefix and a number.
+const ANON_PREFIX: &str = "#anon-";
 
 /// A tool call in flight (PreToolUse without its PostToolUse yet).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -597,9 +612,12 @@ impl SqliteLedger {
             if permission {
                 // The prompt waits on the calls that just started (parallel
                 // calls stack their prompts), and on those it already did.
+                // Anonymous calls are not tracked per prompt: any tool hook
+                // answers it, as before call ids.
                 tx.execute(
-                    "UPDATE agent_call SET prompt = 1 WHERE agent = ?1 AND at >= ?2",
-                    params![id, now() - PROMPT_CALL_SECS],
+                    "UPDATE agent_call SET prompt = 1 WHERE agent = ?1 AND at >= ?2 \
+                     AND call NOT LIKE ?3",
+                    params![id, now() - PROMPT_CALL_SECS, format!("{ANON_PREFIX}%")],
                 )
                 .ctx("prompted calls")?;
                 detail = about_calls(detail, &tx_prompted(tx, &id)?, named);
@@ -620,7 +638,11 @@ impl SqliteLedger {
         })
     }
 
-    /// A tool hook that names its call (`Signal::Tool`). Without a pending
+    /// A tool hook (`Signal::Tool`). An anonymous call ([`ANON_CALL`]: the
+    /// harness sends no call id) is matched by count: its PreToolUse adds
+    /// one call in flight, its PostToolUse ends the oldest anonymous one,
+    /// and either answers any pending question, as before call ids. A
+    /// named call, without a pending
     /// permission prompt it means `working`, as any tool hook. While one
     /// waits on tracked calls, it does not answer it unless it is one of
     /// them: another call's PreToolUse (a parallel call) adds one more
@@ -644,9 +666,42 @@ impl SqliteLedger {
             let t = now();
             tx.execute(
                 "DELETE FROM agent_call WHERE agent = ?1 AND at < ?2",
-                params![id, t - PENDING_TOOL_SECS],
+                params![id, t - IN_FLIGHT_MAX_SECS],
             )
             .ctx("expire calls")?;
+            if call == ANON_CALL {
+                if start {
+                    let n: i64 = tx
+                        .query_row(
+                            "SELECT COALESCE(MAX(rowid), 0) + 1 FROM agent_call",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .ctx("anonymous call")?;
+                    tx.execute(
+                        "INSERT INTO agent_call (agent, call, tool, target, at, prompt) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                        params![id, format!("{ANON_PREFIX}{n}"), tool, target, t],
+                    )
+                    .ctx("record call")?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM agent_call WHERE rowid = (SELECT rowid FROM agent_call \
+                         WHERE agent = ?1 AND call LIKE ?2 ORDER BY at, rowid LIMIT 1)",
+                        params![id, format!("{ANON_PREFIX}%")],
+                    )
+                    .ctx("end call")?;
+                }
+                tx.execute("UPDATE agent_call SET prompt = 0 WHERE agent = ?1", [&id])
+                    .ctx("answered calls")?;
+                return tx_put(
+                    tx,
+                    &id,
+                    cur.as_ref(),
+                    AgentState::Working,
+                    StateDetail::default(),
+                );
+            }
             let prompted = if asks_permission(cur.as_ref()) {
                 tx_prompted(tx, &id)?
             } else {
@@ -1072,7 +1127,11 @@ impl SqliteLedger {
                     let recent = cur.as_ref().is_some_and(|c| {
                         !shown && c.state != AgentState::Idle && now() - c.since < fresh_secs
                     });
-                    if recent {
+                    // A tool call in flight: the harness is past its
+                    // startup dialogs (the text is the tool's output).
+                    let running = cur.as_ref().is_some_and(|c| c.state == AgentState::Working)
+                        && tx_in_flight(tx, &a.id, now())?;
+                    if recent || running {
                         return Ok(None);
                     }
                     tx_put(tx, &a.id, cur.as_ref(), AgentState::NeedsInput, d)
@@ -1190,6 +1249,47 @@ impl SqliteLedger {
         })
     }
 
+    /// Whether `who` has a tool call in flight that keeps it `working`: a
+    /// PreToolUse without its PostToolUse, while the harness reported
+    /// hook activity in the last [`IN_FLIGHT_MAX_SECS`].
+    pub fn calls_in_flight(&self, who: &str) -> Result<bool> {
+        self.read(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(false);
+            };
+            tx_in_flight(tx, &a.id, now())
+        })
+    }
+
+    /// The board's safety cap: `who` is `working` but its harness reported
+    /// no hook activity since unix second `before` (the board passes
+    /// [`IN_FLIGHT_MAX_SECS`] ago) and its pane neither looks busy nor
+    /// shows a prompt. It goes `idle` with the text [`QUIET`] and its calls
+    /// in flight are forgotten. Anything else: nothing.
+    pub fn set_quiet_idle(&self, who: &str, before: i64) -> Result<Option<AgentStateRow>> {
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let Some(cur) = tx_row(tx, &a.id)? else {
+                return Ok(None);
+            };
+            if cur.state != AgentState::Working
+                || tx_hook_at(tx, &a.id)?.is_none_or(|h| h >= before)
+            {
+                return Ok(None);
+            }
+            tx_forget_calls(tx, &a.id)?;
+            tx_put(
+                tx,
+                &a.id,
+                Some(&cur),
+                AgentState::Idle,
+                StateDetail::text(QUIET),
+            )
+        })
+    }
+
     /// Set `who`'s state directly (e.g. `blocked` from `task_block`).
     pub fn set_agent_state(
         &self,
@@ -1258,6 +1358,19 @@ fn tx_hook_at(tx: &Transaction, agent: &str) -> Result<Option<i64>> {
         .ctx("agent hook time")?;
     let tool = tx_last_tool(tx, agent)?.map(|t| t.at);
     Ok([Some(row.since), calls, tool].into_iter().flatten().max())
+}
+
+/// Whether `agent` has a call in flight and hook activity in the last
+/// [`IN_FLIGHT_MAX_SECS`] before `t`.
+fn tx_in_flight(tx: &Transaction, agent: &str, t: i64) -> Result<bool> {
+    let calls: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM agent_call WHERE agent = ?1",
+            [agent],
+            |r| r.get(0),
+        )
+        .ctx("agent calls")?;
+    Ok(calls > 0 && tx_hook_at(tx, agent)?.is_some_and(|h| t - h < IN_FLIGHT_MAX_SECS))
 }
 
 fn tx_effective(tx: &Transaction, a: &AgentInfo) -> Result<Option<AgentStateRow>> {
@@ -1551,6 +1664,120 @@ mod tests {
         d.dialog = Some("trust".into());
         l.set_agent_state("w1", AgentState::NeedsInput, d).unwrap();
         assert!(l.set_interrupted("w1", now()).unwrap().is_none());
+    }
+
+    /// Every hook time of `agent` moved `secs` into the past.
+    fn age(l: &SqliteLedger, agent: &str, secs: i64) {
+        l.write(|tx| {
+            for sql in [
+                "UPDATE agent_state SET since = since - ?2, last_tool = NULL WHERE agent = ?1",
+                "UPDATE agent_call SET at = at - ?2 WHERE agent = ?1",
+                "UPDATE agent_tool SET at = at - ?2 WHERE agent = ?1",
+            ] {
+                tx.execute(sql, params![agent, secs]).ctx("age")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn trust_dialog() -> StateDetail {
+        let mut d = StateDetail::question("trust_folder", "Trust?", vec![], None);
+        d.dialog = Some("trust".into());
+        d
+    }
+
+    #[test]
+    fn agent_long_tool_call_in_flight_stays_working() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        l.record_agent_signal("w1", &pre("toolu_a", "python3 -c 'sleep 40'"))
+            .unwrap();
+        // 40 s … 25 min later, no hook since the PreToolUse.
+        age(&l, "w1", 25 * 60);
+        assert!(l.calls_in_flight("w1").unwrap());
+        // No screen guess moves it: not a dialog, not the quiet cap.
+        assert!(l
+            .set_screen_dialog("w1", Some(trust_dialog()), 20)
+            .unwrap()
+            .is_none());
+        assert!(l
+            .set_quiet_idle("w1", now() - IN_FLIGHT_MAX_SECS)
+            .unwrap()
+            .is_none());
+        assert_eq!(cur(&l).state, AgentState::Working);
+        // Its PostToolUse ends the call; still working until Stop.
+        l.record_agent_signal("w1", &post("toolu_a")).unwrap();
+        assert!(!l.calls_in_flight("w1").unwrap());
+        assert_eq!(cur(&l).state, AgentState::Working);
+        l.record_agent_signal("w1", &Signal::Stopped { message: None })
+            .unwrap();
+        assert_eq!(cur(&l).state, AgentState::Idle);
+    }
+
+    #[test]
+    fn agent_interrupt_during_a_tool_call_goes_idle() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &pre("toolu_a", "sleep 40"))
+            .unwrap();
+        assert!(l.calls_in_flight("w1").unwrap());
+        // esc: no PostToolUse, no Stop; the transcript marker ends it.
+        let r = l.set_interrupted("w1", now()).unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Idle);
+        assert!(!l.calls_in_flight("w1").unwrap());
+    }
+
+    #[test]
+    fn agent_unmatched_pre_after_a_crash_times_out() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &pre("toolu_a", "cargo test"))
+            .unwrap();
+        // Hook activity within the cap: nothing.
+        assert!(l
+            .set_quiet_idle("w1", now() - IN_FLIGHT_MAX_SECS)
+            .unwrap()
+            .is_none());
+        // The harness died mid-call: quiet past the cap.
+        age(&l, "w1", IN_FLIGHT_MAX_SECS + 60);
+        assert!(!l.calls_in_flight("w1").unwrap());
+        let r = l
+            .set_quiet_idle("w1", now() - IN_FLIGHT_MAX_SECS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.state, AgentState::Idle);
+        assert_eq!(r.detail.text.as_deref(), Some(QUIET));
+        // Not working any more: nothing again.
+        assert!(l.set_quiet_idle("w1", now()).unwrap().is_none());
+    }
+
+    #[test]
+    fn agent_anonymous_tool_calls_are_matched_by_count() {
+        let (_d, l) = ledger("w1");
+        let anon = |ev| jg_hook::harness::state::from_event(ev, &json!({"tool_name": "Bash"}));
+        l.record_agent_signal("w1", &anon(HookEvent::PreTool))
+            .unwrap();
+        l.record_agent_signal("w1", &anon(HookEvent::PreTool))
+            .unwrap();
+        l.record_agent_signal("w1", &anon(HookEvent::PostTool))
+            .unwrap();
+        assert!(l.calls_in_flight("w1").unwrap());
+        assert_eq!(cur(&l).state, AgentState::Working);
+        l.record_agent_signal("w1", &anon(HookEvent::PostTool))
+            .unwrap();
+        assert!(!l.calls_in_flight("w1").unwrap());
+        // An id-less tool hook still answers a question, as before.
+        l.record_agent_signal("w1", &anon(HookEvent::PreTool))
+            .unwrap();
+        l.record_agent_signal("w1", &notification()).unwrap();
+        assert_eq!(cur(&l).state, AgentState::NeedsInput);
+        l.record_agent_signal("w1", &anon(HookEvent::PostTool))
+            .unwrap();
+        assert_eq!(cur(&l).state, AgentState::Working);
+        // A new prompt ends the calls of the turn before.
+        l.record_agent_signal("w1", &anon(HookEvent::PreTool))
+            .unwrap();
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        assert!(!l.calls_in_flight("w1").unwrap());
     }
 
     #[test]

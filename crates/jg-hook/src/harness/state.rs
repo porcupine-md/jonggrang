@@ -59,16 +59,23 @@ impl PromptOption {
 pub const OPTIONS_PANE: &str = "pane";
 pub const OPTIONS_FALLBACK: &str = "fallback";
 
+/// The `call` of a [`Signal::Tool`] whose hook names no call id: the ledger
+/// matches it by count (a PostToolUse ends the oldest anonymous call).
+pub const ANON_CALL: &str = "";
+
 /// One hook, reduced to what the agent's state needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
-    /// A prompt or tool call is in flight (answers any pending question).
+    /// A prompt was submitted (answers any pending question, ends the
+    /// calls in flight of the turn before).
     Working,
-    /// A tool call whose hook names it (`tool_use_id`): PreToolUse
-    /// (`start`) or PostToolUse. The ledger tracks the calls in flight, so
-    /// a parallel call's PreToolUse does not answer a permission prompt
-    /// for another call (docs/agents.md "Stacked prompts"). A tool hook
-    /// without an id is [`Signal::Working`].
+    /// A tool call: PreToolUse (`start`) or PostToolUse. `call` is its id
+    /// (`tool_use_id`), or [`ANON_CALL`] when the harness sends none (the
+    /// ledger then matches a PostToolUse to a PreToolUse by count). The
+    /// ledger tracks the calls in flight: while one runs the agent stays
+    /// `working` (docs/agents.md "Tool calls in flight"), and a parallel
+    /// call's PreToolUse does not answer a permission prompt for another
+    /// call (docs/agents.md "Stacked prompts").
     Tool {
         start: bool,
         call: String,
@@ -130,22 +137,19 @@ pub const TARGET_MAX_CHARS: usize = 200;
 /// The signal of a universal hook event (`pre_tool`, `stop` …).
 pub fn from_event(event: HookEvent, raw: &Value) -> Signal {
     match event {
-        HookEvent::PreTool | HookEvent::PostTool => match call_id(raw) {
-            Some(call) => {
-                let start = event == HookEvent::PreTool;
-                let (tool, target) = match pending_tool(raw).filter(|_| start) {
-                    Some((t, tg)) => (Some(t), tg),
-                    None => (None, None),
-                };
-                Signal::Tool {
-                    start,
-                    call,
-                    tool,
-                    target,
-                }
+        HookEvent::PreTool | HookEvent::PostTool => {
+            let start = event == HookEvent::PreTool;
+            let (tool, target) = match pending_tool(raw).filter(|_| start) {
+                Some((t, tg)) => (Some(t), tg),
+                None => (None, None),
+            };
+            Signal::Tool {
+                start,
+                call: call_id(raw).unwrap_or_else(|| ANON_CALL.to_string()),
+                tool,
+                target,
             }
-            None => Signal::Working,
-        },
+        }
         HookEvent::PromptSubmit => Signal::Working,
         HookEvent::SessionStart => Signal::Started,
         HookEvent::Stop => Signal::Stopped {
@@ -804,8 +808,14 @@ mod tests {
     fn state_events_map_for_every_harness() {
         // The universal events mean the same for every harness.
         let v = json!({});
-        assert_eq!(from_event(HookEvent::PreTool, &v), Signal::Working);
-        assert_eq!(from_event(HookEvent::PostTool, &v), Signal::Working);
+        let anon = |start| Signal::Tool {
+            start,
+            call: ANON_CALL.into(),
+            tool: None,
+            target: None,
+        };
+        assert_eq!(from_event(HookEvent::PreTool, &v), anon(true));
+        assert_eq!(from_event(HookEvent::PostTool, &v), anon(false));
         assert_eq!(from_event(HookEvent::PromptSubmit, &v), Signal::Working);
         assert_eq!(from_event(HookEvent::SessionStart, &v), Signal::Started);
         assert_eq!(
@@ -837,9 +847,12 @@ mod tests {
                 target: None,
             }
         );
-        // No id (or an absurd one): the plain working signal.
+        // No id (or an absurd one): an anonymous call, matched by count.
         let long = json!({"tool_use_id": "x".repeat(200)});
-        assert_eq!(from_event(HookEvent::PreTool, &long), Signal::Working);
+        assert!(matches!(
+            from_event(HookEvent::PreTool, &long),
+            Signal::Tool { start: true, call, .. } if call == ANON_CALL
+        ));
     }
 
     /// Claude Code's Bash permission prompt, the last thing on its pane.
