@@ -22,6 +22,26 @@ pub(crate) fn migrate(_conn: &Connection) -> rusqlite::Result<()> {
 /// `meta` key prefix of an agent's model selection (`agent.model.<id>`).
 pub const MODEL_META_PREFIX: &str = "agent.model.";
 
+/// `meta` key: the team's permission mode, `ask` (`up --ask`) or `auto`
+/// (full automation). Written by `up`, removed by `down`; every relaunch
+/// (`agent restart`, `agent add`, fresh_after_task, the watchdog,
+/// auto_restart_stale, `up` restarting a dead team) reads it, so a restart
+/// never drops `--ask`.
+pub const TEAM_PERMISSION_META: &str = "team.permission";
+
+/// `meta` key prefix of the permission mode an agent was last launched
+/// with (`agent.permission.<id>`: `ask` or `auto`).
+pub const PERMISSION_META_PREFIX: &str = "agent.permission.";
+
+/// A permission-mode value as stored in `meta`.
+fn ask_value(ask: bool) -> &'static str {
+    if ask {
+        "ask"
+    } else {
+        "auto"
+    }
+}
+
 /// The model, thinking effort and profile an agent was started with
 /// (`up`, `agent add`). Restart reuses it; status and the board show it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +136,77 @@ impl SqliteLedger {
             .unwrap_or_default())
     }
 
+    /// Record the team's permission mode (`up`): `ask` true for `up --ask`.
+    pub fn set_team_ask(&self, ask: bool) -> Result<()> {
+        self.set_meta(TEAM_PERMISSION_META, ask_value(ask))
+    }
+
+    /// Forget the team's permission mode (`down`: the next `up` decides).
+    pub fn clear_team_ask(&self) -> Result<()> {
+        self.take_meta(TEAM_PERMISSION_META).map(|_| ())
+    }
+
+    /// The team runs with `--ask` (recorded by `up`; nothing recorded:
+    /// full automation, the default).
+    pub fn team_ask(&self) -> Result<bool> {
+        Ok(self.get_meta(TEAM_PERMISSION_META)?.as_deref() == Some("ask"))
+    }
+
+    /// Record the permission mode agent `id` was launched with.
+    pub fn set_agent_ask(&self, id: &str, ask: bool) -> Result<()> {
+        self.set_meta(&format!("{PERMISSION_META_PREFIX}{id}"), ask_value(ask))
+    }
+
+    /// Agent `id` was last launched with `--ask`.
+    pub fn agent_ask(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .get_meta(&format!("{PERMISSION_META_PREFIX}{id}"))?
+            .as_deref()
+            == Some("ask"))
+    }
+
+    /// Must a (re)launch of agent `id` (`None`: a new agent) ask? Yes when
+    /// the team runs with `--ask` or the agent was last launched with it:
+    /// a restart keeps the stricter mode and never escalates to automation.
+    ///
+    /// A team an older jonggrang started recorded neither: then a live
+    /// permission mode its hooks reported that is not `bypassPermissions`
+    /// (this agent's, or for a new agent any live unrecorded agent's)
+    /// means ask.
+    pub fn launch_ask(&self, id: Option<&str>) -> Result<bool> {
+        let team = self.get_meta(TEAM_PERMISSION_META)?;
+        if team.as_deref() == Some("ask") {
+            return Ok(true);
+        }
+        let asks = |m: &Option<String>| m.as_deref().is_some_and(|m| m != "bypassPermissions");
+        if let Some(id) = id {
+            match self
+                .get_meta(&format!("{PERMISSION_META_PREFIX}{id}"))?
+                .as_deref()
+            {
+                Some(v) => return Ok(v == "ask"),
+                None if asks(&self.agent_runtime(id)?.permission_mode) => return Ok(true),
+                None => {}
+            }
+        }
+        if team.is_some() {
+            return Ok(false);
+        }
+        // Only agents with no recorded mode (an older jonggrang's).
+        let recorded = self.meta_keys(PERMISSION_META_PREFIX)?;
+        let live: Vec<String> = self
+            .list_agents()?
+            .into_iter()
+            .filter(|a| a.status != "gone")
+            .map(|a| a.id)
+            .filter(|a| !recorded.contains(&format!("{PERMISSION_META_PREFIX}{a}")))
+            .collect();
+        Ok(self
+            .agent_runtimes()?
+            .iter()
+            .any(|(a, rt)| live.contains(a) && asks(&rt.permission_mode)))
+    }
+
     /// Remove a gone agent with no current task: its row (so its name and
     /// aliases are free again) and its home-tab and hidden marks. Its id is
     /// never reused. Emits `agent.forgotten`.
@@ -153,6 +244,7 @@ impl SqliteLedger {
                 Self::HOME_TAB_META_PREFIX,
                 Self::HIDDEN_META_PREFIX,
                 MODEL_META_PREFIX,
+                PERMISSION_META_PREFIX,
             ] {
                 tx.execute(
                     "DELETE FROM meta WHERE key = ?1",
@@ -252,6 +344,68 @@ mod tests {
             .get_meta(&format!("{MODEL_META_PREFIX}a9"))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn agent_ask_mode_is_kept_for_relaunch_and_forgotten_with_the_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let l = SqliteLedger::open(d.path()).unwrap();
+        l.register_agent(agent("worker-1", "gone")).unwrap();
+        // Nothing recorded: full automation.
+        assert!(!l.team_ask().unwrap());
+        assert!(!l.launch_ask(Some("a1")).unwrap());
+        assert!(!l.launch_ask(None).unwrap());
+        // `up --ask`: every launch asks, new agents too.
+        l.set_team_ask(true).unwrap();
+        assert!(l.launch_ask(None).unwrap());
+        assert!(l.launch_ask(Some("a1")).unwrap());
+        // An agent launched with --ask keeps asking even if the team's
+        // record is gone (never escalate on restart).
+        l.set_agent_ask("a1", true).unwrap();
+        l.clear_team_ask().unwrap();
+        assert!(!l.team_ask().unwrap());
+        assert!(l.launch_ask(Some("a1")).unwrap());
+        assert!(!l.launch_ask(None).unwrap());
+        l.set_agent_ask("a1", false).unwrap();
+        assert!(!l.launch_ask(Some("a1")).unwrap());
+        // An automated team: explicit `auto`.
+        l.set_team_ask(false).unwrap();
+        assert!(!l.launch_ask(None).unwrap());
+        l.set_agent_ask("a1", true).unwrap();
+        l.forget_agent("a1").unwrap();
+        assert!(!l.agent_ask("a1").unwrap());
+    }
+
+    /// A team an older jonggrang started with --ask recorded no mode: the
+    /// mode its agents' hooks reported decides, so a restart onto the new
+    /// binary (auto_restart_stale) does not come up in bypass.
+    #[test]
+    fn agent_ask_mode_falls_back_to_the_reported_permission_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let l = SqliteLedger::open(d.path()).unwrap();
+        l.register_agent(agent("worker-1", "idle")).unwrap();
+        l.register_agent(agent("worker-2", "idle")).unwrap();
+        assert!(!l.launch_ask(Some("a1")).unwrap());
+        l.record_agent_runtime("a1", None, Some("default")).unwrap();
+        l.record_agent_runtime("a2", None, Some("bypassPermissions"))
+            .unwrap();
+        assert!(l.launch_ask(Some("a1")).unwrap());
+        // A teammate in bypass beside an asking one is the escalated
+        // session this guards against: it asks too, as does a new agent.
+        assert!(l.launch_ask(Some("a2")).unwrap());
+        assert!(l.launch_ask(None).unwrap());
+        // A recorded mode wins over the reported one.
+        l.set_agent_ask("a1", false).unwrap();
+        assert!(!l.launch_ask(Some("a1")).unwrap());
+        l.set_team_ask(false).unwrap();
+        assert!(!l.launch_ask(None).unwrap());
+        // An automated team (all bypass, nothing recorded) stays automated.
+        l.clear_team_ask().unwrap();
+        l.set_agent_ask("a1", false).unwrap();
+        l.record_agent_runtime("a1", None, Some("bypassPermissions"))
+            .unwrap();
+        assert!(!l.launch_ask(Some("a2")).unwrap());
+        assert!(!l.launch_ask(None).unwrap());
     }
 
     /// A ledger from before task profiles gets the column on open.

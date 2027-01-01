@@ -44,8 +44,10 @@ pub struct UpArgs {
     /// jonggrang's hooks (leases, secrets) stay the guardrail.
     #[arg(long)]
     pub ask: bool,
-    /// Kept for compatibility: automation is now the default.
-    #[arg(long, hide = true)]
+    /// Drop the --ask mode kept from this team's last `up` (--ask is kept
+    /// until `jonggrang down`, so `up` restarting a dead or restored team
+    /// keeps asking) and run fully automated.
+    #[arg(long, conflicts_with = "ask")]
     pub yolo: bool,
     /// Do not send the kickoff prompts.
     #[arg(long)]
@@ -251,6 +253,7 @@ pub fn agent_launch(
     kind: &str,
     model: &jg_core::AgentModel,
     yolo: bool,
+    allow_jonggrang: bool,
     root: &std::path::Path,
     passthrough: &[String],
 ) -> anyhow::Result<AgentLaunch> {
@@ -259,11 +262,54 @@ pub fn agent_launch(
         kind,
         model,
         yolo,
-        true,
+        allow_jonggrang,
         root,
         passthrough,
         session.as_deref(),
     )
+}
+
+/// Is a (re)launch of agent `id` (`None`: a new agent) fully automated?
+/// No when the team runs with `--ask` (recorded by `up`) or the agent was
+/// last launched with it ([`jg_core::SqliteLedger::launch_ask`]). Every
+/// relaunch path goes through here: `agent restart` (fresh_after_task,
+/// restart_fresh_above, auto_restart_stale, the watchdog, the lead's and
+/// the operator's `agent_restart`), `agent add` (new or reusing a gone
+/// agent) and `up` restarting a dead team. A ledger error is an error,
+/// never a silent fall back to automation.
+pub fn relaunch_yolo(p: &crate::project::Project, id: Option<&str>) -> anyhow::Result<bool> {
+    Ok(!p
+        .ledger
+        .launch_ask(id)
+        .context("read the team's permission mode (--ask)")?)
+}
+
+/// The permission mode the harness `kind` starts in with these launch args,
+/// when they fix it (Claude: `bypassPermissions` with
+/// `--dangerously-skip-permissions`, `default` with `--ask`); `None`:
+/// unknown until its first hook reports it.
+pub fn launch_permission_mode(kind: &str, yolo: bool) -> Option<&'static str> {
+    match kind {
+        "claude" if yolo => Some("bypassPermissions"),
+        "claude" => Some("default"),
+        _ => None,
+    }
+}
+
+/// Record that agent `id` of harness `kind` was just (re)launched with
+/// `yolo`: its ask mode, for the next relaunch, and its live
+/// `permission_mode` reset to this launch's (team_status must not show
+/// the previous session's).
+pub fn record_launch_mode(
+    p: &crate::project::Project,
+    id: &str,
+    kind: &str,
+    yolo: bool,
+) -> anyhow::Result<()> {
+    p.ledger.set_agent_ask(id, !yolo)?;
+    p.ledger
+        .reset_agent_permission_mode(id, launch_permission_mode(kind, yolo))?;
+    Ok(())
 }
 
 /// [`agent_launch`] for an agent of candi session `session` (`None`: the
@@ -1436,6 +1482,17 @@ fn retire_dead_team(h: &Candi, root: &std::path::Path, workspace: &str) -> anyho
 pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     use std::io::IsTerminal;
     let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    // --ask is kept: a team whose `up --ask` was never taken down (`up`
+    // restarting a dead or restored team) keeps asking; only `down` or an
+    // explicit `--yolo` drops it.
+    let kept = !a.ask && !a.yolo && p.ledger.team_ask()?;
+    let ask = a.ask || kept;
+    if kept && !json && !a.dry_run {
+        eprintln!(
+            "{} keeping --ask from this team's last `up` (run `jonggrang down` first, or pass --yolo, to drop it)",
+            dim("·")
+        );
+    }
     let source = crate::team::choose(
         &p.root,
         a.config.as_deref(),
@@ -1463,6 +1520,8 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     }
     // The review flow reads the `review:` block from the ledger.
     p.ledger.set_review_config(&spec.review)?;
+    // Every later relaunch (agent restart / add, the board) reads it.
+    p.ledger.set_team_ask(ask)?;
     // Harness files an older jonggrang wrote into the project would load beside
     // the launch flags and run every hook twice: take ours out first.
     crate::setup::migrate_project_files(&p.root, json)?;
@@ -1523,7 +1582,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             agent_launch_in(
                 &m.kind,
                 &m.model,
-                !a.ask,
+                !ask,
                 spec.ask.allow_jonggrang_tools,
                 &p.root,
                 &spec.env_passthrough,
@@ -1587,6 +1646,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
         p.ledger.register_agent(info)?;
         p.ledger.set_agent_workspace(&m.id, &ws)?;
         p.ledger.set_agent_model(&m.id, &m.model)?;
+        record_launch_mode(p, &m.id, &m.kind, !ask)?;
         if a.no_kickoff {
             p.ledger.take_meta(&crate::engine::kickoff_key(&m.id))?;
         } else if resumes.contains_key(&m.id) {
@@ -1652,7 +1712,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
     for (((m, pane), hname), l) in team.iter().zip(&panes).zip(&started).zip(&launches) {
         let wait = Duration::from_secs(a.settle_secs);
         let resuming = resumes.contains_key(&m.id);
-        let mut st = settle(&h, pane, &m.name, wait, !a.ask, 0, resuming);
+        let mut st = settle(&h, pane, &m.name, wait, !ask, 0, resuming);
         // A resume the harness could not do (session not found, quit at
         // once): fall back to a fresh start with the kickoff, and log it.
         if resuming && st == "exited" {
@@ -1674,14 +1734,14 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
             let seen = agent_exits(&text);
             let alt = candi_name(&h, &ws, &p.name(), &m.name);
             match restart_in_pane(&h, pane, hname, &alt, &m.kind, &l.args, &l.scrub) {
-                Ok(()) => st = settle(&h, pane, &m.name, wait, !a.ask, seen, false),
+                Ok(()) => st = settle(&h, pane, &m.name, wait, !ask, seen, false),
                 Err(e) => eprintln!("  {} {}: fresh start failed: {e}", yellow("!"), m.name),
             }
         }
         // Quit at a dialog (e.g. a declined trust question) in full
         // automation: start it once more rather than leave a bare shell.
         // With --ask the human answered it: leave it.
-        if st == "exited" && !a.ask {
+        if st == "exited" && !ask {
             eprintln!(
                 "  {} {}: the agent quit at a startup dialog; starting it once more",
                 yellow("!"),
@@ -2166,6 +2226,8 @@ pub fn down(p: &Project, a: DownArgs, json: bool) -> anyhow::Result<i32> {
             ..ag
         })?;
     }
+    // The next `up` decides the permission mode again.
+    p.ledger.clear_team_ask()?;
     let _ = p.ledger.emit(
         "team.down",
         None,
@@ -2227,6 +2289,10 @@ fn forget_workspace(root: &std::path::Path) -> anyhow::Result<()> {
     std::fs::write(&f, serde_json::to_string_pretty(&v)?)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "orchestrate/ask_tests.rs"]
+mod ask_tests;
 
 #[cfg(test)]
 mod tests {

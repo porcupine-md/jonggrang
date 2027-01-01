@@ -71,8 +71,10 @@ harness settings):
 | Pi, opencode | Nothing needed: they do not ask before MCP or extension tools |
 | Codex and the others | Nothing yet: they still ask for jonggrang's tools in `--ask` mode |
 
-Without `--ask` (the default, and `agent add`, `agent restart`, autoscale)
-agents ask for nothing, so the key changes nothing there. Why this is safe:
+Without `--ask` (the default) agents ask for nothing, so the key changes
+nothing there. `agent add`, `agent restart` and autoscale follow the team:
+under `up --ask` they start agents that ask too
+([`--ask` is kept across restarts](security.md#--ask-is-kept-across-restarts)). Why this is safe:
 [Security: `--ask` mode](security.md#--ask-mode).
 
 ## Peers

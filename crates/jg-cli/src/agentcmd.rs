@@ -785,8 +785,16 @@ pub(crate) fn launch(
     m: &Member,
     kickoff: &str,
 ) -> anyhow::Result<(String, String)> {
-    let launch =
-        orchestrate::agent_launch(&m.kind, &m.model, true, &p.root, &team.env_passthrough)?;
+    // `up --ask` is kept for new agents and restarts alike: never escalate.
+    let yolo = orchestrate::relaunch_yolo(p, Some(&m.id))?;
+    let launch = orchestrate::agent_launch(
+        &m.kind,
+        &m.model,
+        yolo,
+        team.ask.allow_jonggrang_tools,
+        &p.root,
+        &team.env_passthrough,
+    )?;
     let pane = match tab_id(r, p, tab) {
         Ok(tid) => {
             let panes = pane_tabs(r)?;
@@ -829,6 +837,7 @@ pub(crate) fn launch(
     })?;
     p.ledger.set_agent_workspace(&m.id, &r.ws)?;
     p.ledger.set_agent_model(&m.id, &m.model)?;
+    orchestrate::record_launch_mode(p, &m.id, &m.kind, yolo)?;
     let info = p.ledger.get_agent(&m.id)?;
     let task = p.ledger.current_task(&m.id)?;
     let _ =

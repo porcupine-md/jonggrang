@@ -170,6 +170,22 @@ why it is safe and what each harness asks:
 [Security](security.md#--ask-mode)). Agents in full automation (the
 default) show no permission prompts at all.
 
+`--ask` is kept across restarts. `up` records the team's permission mode in
+the ledger, and each agent's launch mode is recorded too. Every relaunch
+reads those records: `agent restart` (and through it fresh_after_task,
+restart_fresh_above, auto_restart_stale, the watchdog reclaim and
+`agent_restart` from the lead or the operator API), `agent add` (new agents
+and reused gone ones, autoscale included) and `up` restarting a team whose
+session died or came back stopped. So a restarted `--ask` agent asks again,
+and never comes back with bypass permissions on. A team started by an older
+jonggrang has no record: an agent whose hooks last reported a permission
+mode other than `bypassPermissions` is treated as `--ask` too. `jonggrang
+down` forgets the team's mode, so the next `up` decides it again; `up
+--yolo` drops a kept `--ask` without a `down`. After a relaunch,
+`permission_mode` in `team_status` shows that launch's mode (Claude:
+`default` under `--ask`, `bypassPermissions` otherwise; unknown for other
+harnesses until their first hook), never the previous session's.
+
 ## An interrupted turn (`agent_interrupt`, esc)
 
 Claude Code fires no `Stop` hook when a turn is interrupted (esc, which is

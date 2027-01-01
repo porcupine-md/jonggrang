@@ -426,8 +426,16 @@ fn relaunch_here(
 ) -> anyhow::Result<Back> {
     let team = crate::placement::live_team(p)?;
     let model = p.ledger.agent_model(&info.id)?;
-    let launch =
-        orchestrate::agent_launch(&info.kind, &model, true, &p.root, &team.env_passthrough)?;
+    // The mode it was launched with (`up --ask` is kept): never escalate.
+    let yolo = orchestrate::relaunch_yolo(p, Some(&info.id))?;
+    let launch = orchestrate::agent_launch(
+        &info.kind,
+        &model,
+        yolo,
+        team.ask.allow_jonggrang_tools,
+        &p.root,
+        &team.env_passthrough,
+    )?;
     let args = if resume {
         let src = p.ledger.agent_session(&info.id)?;
         resume_args(&info.name, &info.kind, &launch.args, src.as_ref())?
@@ -466,6 +474,7 @@ fn relaunch_here(
         orchestrate::kickoff_text(&m)
     };
     crate::engine::set_kickoff(p, &m.id, &kickoff, &hname)?;
+    orchestrate::record_launch_mode(p, &m.id, &m.kind, yolo)?;
     // The pane still shows the old exit message: count it so readiness
     // does not take it for this launch's.
     let seen = orchestrate::launch_exits(&r.h.read(pane, 30).unwrap_or_default(), resume);
@@ -476,7 +485,7 @@ fn relaunch_here(
         pane,
         &m.name,
         std::time::Duration::from_secs(if json { 45 } else { 60 }),
-        true,
+        yolo,
         seen,
         resume,
     );

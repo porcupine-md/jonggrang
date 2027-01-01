@@ -178,7 +178,9 @@ error, with a hint to attach or to stop the running session first.
 
 `--no-kickoff` does not send the opening prompts. `--no-files` skips the files,
 changes and issues tabs. `--ask` leaves Claude permission prompts on; the default is full
-automation, with jonggrang's hooks still the guardrail. `up --dry-run` prints
+automation, with jonggrang's hooks still the guardrail. `--ask` is kept for every
+restart, `agent add` and `up` of that team until `jonggrang down`; `--yolo` drops
+it ([Security](security.md#--ask-is-kept-across-restarts)). `up --dry-run` prints
 the team it would start.
 
 ### The first-run wizard

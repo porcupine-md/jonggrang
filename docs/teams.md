@@ -796,16 +796,16 @@ the real CLI yet.
 Codex loads a project's own `.codex/` config only in a
 trusted directory, and it would normally ask about that once per directory.
 An unattended agent can't answer that question. Agents started by `up`
-without `--ask`, by `agent add` or by autoscale therefore get a per-run
+without `--ask`, or by `agent add` or autoscale in such a team, therefore get a per-run
 override (`-c projects={"<root>"={trust_level="trusted"}}`, for the project
 root and its git root). Nothing is written to `~/.codex/config.toml`. With
-`up --ask` the override is left out and Codex asks as usual. Codex also runs
+`up --ask` (and every restart or `agent add` in that team) the override is left out and Codex asks as usual. Codex also runs
 with `--dangerously-bypass-hook-trust`, so our hooks need no `/hooks` review.
 
 Claude Code asks "Trust this folder?" the first time it runs in a folder,
 with "No, exit" preselected, and quits when that is the answer. Claude takes
 no per-run override, so before it starts a Claude agent in full automation
-(`up` without `--ask`, `agent add`, `agent restart`, autoscale) jonggrang
+(`up` without `--ask`, and `agent add`, `agent restart`, autoscale in such a team) jonggrang
 pre-trusts the project root, as its real path (symlinks resolved, macOS
 `/var` read as `/private/var`), in Claude's own config: it sets
 `projects["<root>"].hasTrustDialogAccepted` to `true` in `~/.claude.json`, or

@@ -880,6 +880,48 @@ impl SqliteLedger {
         })
     }
 
+    /// A (re)launch of `who`: its permission mode is what this launch
+    /// asked for (`Some`, when the harness's launch args fix it) or unknown
+    /// (`None`) until its first hook reports it, never the previous
+    /// session's. A change writes the row and emits `agent.state`, like
+    /// [`Self::record_agent_runtime`]. Returns whether it changed.
+    pub fn reset_agent_permission_mode(&self, who: &str, mode: Option<&str>) -> Result<bool> {
+        if mode.is_some() {
+            return self.record_agent_runtime(who, None, mode);
+        }
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(false);
+            };
+            if tx_runtime(tx, &a.id)?.permission_mode.is_none() {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE agent_state SET permission_mode = NULL WHERE agent = ?1",
+                params![a.id],
+            )
+            .ctx("reset permission mode")?;
+            let Some(cur) = tx_row(tx, &a.id)? else {
+                return Ok(true);
+            };
+            let data = json!({
+                "state": cur.state.as_str(),
+                "from": cur.state.as_str(),
+                "since": cur.since,
+                "detail": cur.detail,
+                "last_tool": tx_last_tool(tx, &a.id)?,
+            });
+            tx_emit(
+                tx,
+                EVENT,
+                None,
+                Some(&a.id),
+                &with_model_fields(tx, &a.id, data)?,
+            )?;
+            Ok(true)
+        })
+    }
+
     /// `who`'s [`AgentRuntime`] (default when nothing was reported).
     pub fn agent_runtime(&self, who: &str) -> Result<AgentRuntime> {
         self.read(|tx| {
@@ -1634,6 +1676,31 @@ mod tests {
         assert_eq!(last["permission_mode"], "plan");
         // Unknown agent: nothing.
         assert!(!l.record_agent_runtime("ghost", Some("x"), None).unwrap());
+    }
+
+    #[test]
+    fn agent_permission_mode_is_reset_on_relaunch() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        l.record_agent_runtime("w1", None, Some("bypassPermissions"))
+            .unwrap();
+        let n = tool_events(&l).len();
+        // A relaunch with --ask: the launch's mode, pushed.
+        assert!(l
+            .reset_agent_permission_mode("w1", Some("default"))
+            .unwrap());
+        assert_eq!(
+            l.agent_runtime("w1").unwrap().permission_mode.as_deref(),
+            Some("default")
+        );
+        // Unknown for this harness: cleared, pushed, once.
+        assert!(l.reset_agent_permission_mode("w1", None).unwrap());
+        assert!(!l.reset_agent_permission_mode("w1", None).unwrap());
+        assert_eq!(l.agent_runtime("w1").unwrap().permission_mode, None);
+        let evs = tool_events(&l);
+        assert_eq!(evs.len(), n + 2);
+        assert!(evs[n + 1]["permission_mode"].is_null());
+        assert!(!l.reset_agent_permission_mode("ghost", None).unwrap());
     }
 
     #[test]

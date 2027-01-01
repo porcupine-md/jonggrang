@@ -124,6 +124,28 @@ Other harnesses under `--ask`:
 | Gemini, Qwen, Copilot, Kimi, Crush, Kilo, Antigravity, Qoder | the harness's own default (no skip flag) | whatever that default asks about, usually shell commands and edits |
 | Pi, opencode | no permission prompts of their own | nothing: `--ask` adds no prompt, and jonggrang's hooks are the only check |
 
+#### `--ask` is kept across restarts
+
+A restart never turns an `--ask` agent into a fully automated one. `up
+--ask` records the team's mode in the ledger, and every launch records the
+agent's own. Each relaunch reads those records and keeps the stricter mode:
+
+- `agent restart` of a gone agent, or in the agent's own pane, and so the
+  board's fresh_after_task, restart_fresh_above, auto_restart_stale and
+  watchdog reclaim, which all run it;
+- `agent add`, whether it adds a new agent or reuses a gone one (the
+  lead's `agent_add`, autoscale, the operator API);
+- `agent_restart` from the lead's MCP tools and from the operator API;
+- `up` starting a team again whose session died or came back stopped.
+
+A ledger that can't be read fails the relaunch: it never falls back to
+automation. A team started by an older jonggrang recorded nothing, so an
+agent whose hooks reported a mode other than `bypassPermissions` counts as
+`--ask` (a bypass teammate beside it too). Only `jonggrang down`, which
+forgets the team's mode, or an explicit `up --yolo` runs the next team
+fully automated. `team_status` shows each agent's `permission_mode` as of
+its latest launch, not the previous session's.
+
 ## How it is enforced
 
 | Layer | Role |
