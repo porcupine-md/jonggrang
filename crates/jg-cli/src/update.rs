@@ -300,19 +300,29 @@ impl Ctx {
     }
 }
 
-pub fn run(args: UpdateArgs, json: bool) -> Result<i32> {
-    let env_base = std::env::var("JONGGRANG_DOWNLOAD_BASE")
+/// `JONGGRANG_DOWNLOAD_BASE` when set (a mirror), else `None`.
+fn mirror_base() -> Option<String> {
+    std::env::var("JONGGRANG_DOWNLOAD_BASE")
         .ok()
-        .filter(|s| !s.trim().is_empty());
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Where releases are downloaded from: `JONGGRANG_DOWNLOAD_BASE`, else
+/// GitHub (no trailing `/`). `<base>/download/vX.Y.Z/<asset>` is a release.
+pub(crate) fn download_base() -> String {
+    mirror_base()
+        .unwrap_or_else(|| DEFAULT_BASE.into())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+pub fn run(args: UpdateArgs, json: bool) -> Result<i32> {
     let exe = std::env::current_exe().context("finding the running executable")?;
     let exe = exe.canonicalize().unwrap_or(exe);
     let ctx = Ctx {
         current: Version::parse(env!("CARGO_PKG_VERSION"))?,
-        mirror: env_base.is_some(),
-        base: env_base
-            .unwrap_or_else(|| DEFAULT_BASE.into())
-            .trim_end_matches('/')
-            .to_string(),
+        mirror: mirror_base().is_some(),
+        base: download_base(),
         asset: asset_name(std::env::consts::OS, std::env::consts::ARCH)?,
         exe,
         releases_url: std::env::var("JONGGRANG_RELEASES_URL")
@@ -503,7 +513,7 @@ fn curl(args: &[&str]) -> Result<Vec<u8>> {
 
 /// Download `<dir>/<asset>` and `<dir>/SHA256SUMS` into `into`, verify,
 /// extract; returns the extracted `jonggrang`.
-fn fetch_verified(dir: &str, asset: &str, into: &Path) -> Result<PathBuf> {
+pub(crate) fn fetch_verified(dir: &str, asset: &str, into: &Path) -> Result<PathBuf> {
     let tarball = into.join(asset);
     let sums = into.join("SHA256SUMS");
     for (name, dest) in [(asset, &tarball), ("SHA256SUMS", &sums)] {
@@ -626,10 +636,10 @@ fn confirm(question: &str) -> Result<bool> {
 }
 
 /// A temp dir removed on drop.
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(PathBuf);
 
 impl WorkDir {
-    fn new() -> Result<WorkDir> {
+    pub(crate) fn new() -> Result<WorkDir> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
@@ -640,7 +650,7 @@ impl WorkDir {
         Ok(WorkDir(p))
     }
 
-    fn sub(&self, name: &str) -> Result<PathBuf> {
+    pub(crate) fn sub(&self, name: &str) -> Result<PathBuf> {
         let p = self.0.join(name);
         std::fs::create_dir_all(&p)?;
         Ok(p)

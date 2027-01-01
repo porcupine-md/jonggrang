@@ -477,7 +477,9 @@ enum Cmd {
         open: Option<String>,
     },
     /// Saved SSH machines for remote teams: add <ssh-target>, list, rm <id>
-    /// (also status, reconnect, rename, enable, disable). `machine mcp …`:
+    /// (also status, reconnect, rename, enable, disable). `machine install
+    /// <ssh-target>`: install or update jonggrang on that host (docs/remote.md).
+    /// `machine mcp …`:
     /// MCP servers kept on this machine for your remote teams
     /// (docs/local-mcp.md).
     Machine(remote::MachineArgs),

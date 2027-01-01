@@ -7,6 +7,7 @@
 //! program's name plus its launch prefix), installed as
 //! `~/.local/bin/jonggrang` from this very binary when missing; nothing is
 //! downloaded and nothing named `candi` or `herdr` is needed there.
+pub mod install;
 pub mod localmcp;
 pub mod picker;
 
@@ -21,7 +22,9 @@ use std::path::Path;
 pub struct MachineArgs {
     /// add <ssh-target> [--label L] [--remote-session S] | list | rm <profile-id> |
     /// status [<label-or-id>] | reconnect | rename | enable | disable (each takes
-    /// --json) | mcp … (local MCP servers: `machine mcp --help`)
+    /// --json) | install <ssh-target> [--version X] (install or update
+    /// jonggrang there: `machine install --help`) | mcp … (local MCP
+    /// servers: `machine mcp --help`)
     #[arg(
         trailing_var_arg = true,
         allow_hyphen_values = true,
@@ -326,10 +329,13 @@ pub fn machine_args(argv0: OsString, args: &[String], json: bool) -> Vec<OsStrin
 
 /// `jonggrang machine …`.
 /// `machine mcp …` is jonggrang's own local MCP registry
-/// ([`crate::localmcp`]); the rest goes to candi.
+/// ([`crate::localmcp`]), `machine install …` installs jonggrang on a host
+/// ([`install`]); the rest goes to candi.
 pub fn machine(a: MachineArgs, json: bool) -> anyhow::Result<i32> {
-    if a.args.first().map(String::as_str) == Some("mcp") {
-        return crate::localmcp::run_args(&a.args[1..], json);
+    match a.args.first().map(String::as_str) {
+        Some("mcp") => return crate::localmcp::run_args(&a.args[1..], json),
+        Some("install") => return install::run_args(&a.args[1..], json),
+        _ => {}
     }
     Ok(run_candi(machine_args(argv0(), &a.args, json)))
 }

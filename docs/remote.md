@@ -17,6 +17,7 @@ jonggrang attach --remote me@buildbox --session my-proj # no picker
 jonggrang machine add me@buildbox --label buildbox      # save it
 jonggrang machine list
 jonggrang machine rm <profile-id>                       # also: status, reconnect, rename, enable, disable
+jonggrang machine install me@buildbox                   # install or update jonggrang there
 jonggrang machine mcp list                              # MCP servers kept here for remote teams
 ```
 
@@ -138,6 +139,49 @@ The remote side runs the same `jonggrang` binary, as `jonggrang runtime …`.
   Otherwise set `CANDI_REMOTE_BINARY` to a matching `jonggrang` build.
 - SSH uses your own keys, `~/.ssh/config` and ssh-agent to log in. The
   agent is not forwarded to the host. See [Security](#security).
+
+### Installing jonggrang on the host
+
+`jonggrang machine install <ssh-target>` installs or updates jonggrang on a
+host without attaching, so `ssh host jonggrang mcp --operator` (the
+[operator server](operator-mcp.md)), `ssh host jonggrang up` and scripts work
+there on a fresh machine:
+
+```bash
+jonggrang machine install me@buildbox                  # this binary's version
+jonggrang machine install me@buildbox --version v0.52.0
+jonggrang machine install me@buildbox --json
+```
+
+It runs three plain `ssh <target>` commands with your own keys and config:
+
+1. It reads the host's OS and CPU (`uname`) and its jonggrang:
+   `~/.local/bin/jonggrang`, else the one on its PATH, with its `--version`.
+2. When the host already has the wanted version it stops: `already up to
+   date`. Without `--version` the wanted version is this binary's, and a
+   newer one on the host is kept. `--version` installs exactly that release,
+   older or newer.
+3. Otherwise it picks the binary. This very binary is used when the host has
+   the same OS and CPU and the wanted version is this one's. Otherwise it
+   downloads the release for the host (`jonggrang-<os>-<arch>.tar.gz` from
+   the same place as [`jonggrang update`](update.md), `JONGGRANG_DOWNLOAD_BASE`
+   included) and checks it against the release's `SHA256SUMS`.
+4. It streams the binary over ssh into a temporary file next to
+   `~/.local/bin/jonggrang` and checks its SHA256 there too (with
+   `sha256sum` or `shasum`, when the host has one). Then it renames the file
+   into place and runs its `--version`. A failed check leaves the old binary.
+
+`--json` prints `{target, installed, version, path, was, source, platform}`:
+`installed` is false when the host was already up to date, `was` is the
+version found before (or null), `source` is `local` or `release` (null when
+nothing was copied). Hosts are Linux or macOS on x86_64 or arm64.
+`~/.local/bin` must be on the host's PATH for a plain `ssh host jonggrang …`.
+
+It is a command on this machine only. It is not in the operator API: it
+copies a binary to another machine and runs it there over your own ssh. The
+Rust SDK has no ssh transport of its own (`OperatorCommand` wraps `ssh host
+jonggrang mcp --operator`), so a client runs `jonggrang machine install
+<host> --json` before it starts that command.
 
 ### Dropping files and pasting images
 
