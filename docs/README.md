@@ -100,4 +100,14 @@ For contributors to jonggrang itself.
 | [Validation](validation.md) | an independent validation report of the 2026-12-22 build, kept as a record |
 | [Threat model](threat-model.md) | the threat model the security review lane checks against: assets, trust boundaries, invariants and where each is enforced |
 
-[Design notes](design/README.md) record why features work the way they do: the goals, wire formats and decisions behind [Peers](design/peers.md) and the [Tunnel](design/tunnel.md). Agents working on this repository: read [AGENTS.md](../AGENTS.md) first.
+## Design notes
+
+Why features work the way they do: goals, wire formats and decisions. Background for contributors; for how to use a feature, read its page above.
+
+| Page | What it covers |
+|---|---|
+| [Design notes](design/README.md) | what the design notes are and the index of them |
+| [Peers design](design/peers.md) | goals, reused tunnel pieces, the `jonggrang/peer/1` wire protocol, pairing, decisions behind [Peers](peers.md) |
+| [Tunnel design](design/tunnel.md) | iroh stream kinds and ALPNs, the ssh-compatible shim, pairing and auth, decisions behind [Tunnel](tunnel.md) |
+
+Agents working on this repository: read [AGENTS.md](../AGENTS.md) first.
