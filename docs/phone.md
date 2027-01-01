@@ -42,12 +42,18 @@ in and run `jonggrang attach` on the machine itself.
 No open SSH port on the machine? The [tunnel](tunnel.md) carries ssh
 without one, but its client is jonggrang (`tunnel connect --ssh` as an ssh
 `ProxyCommand`), which a phone app cannot run. From a phone, reach the
-machine through a mesh VPN or a jump host that runs `tunnel join`; a phone
-client for the tunnel is planned ([Plan](tunnel.md#plan)). For it,
-`jonggrang tunnel pair` already shows a QR code that a phone app scans to
-pair, instead of typing the ticket and code
-([Pairing in practice](tunnel.md#pairing-in-practice)); apps built on the
-SDKs read it today ([Pairing from a QR code](sdk.md#pairing-from-a-qr-code)).
+machine through a mesh VPN or a jump host that runs `tunnel join`.
+
+A phone app can also talk to jonggrang directly. The Rust SDK builds for
+Android and iOS with its `mobile` feature, which carries the iroh transport
+([Mobile: Android and iOS](sdk.md#mobile-android-and-ios)); the TypeScript,
+Python and C SDKs use the lite transport. `jonggrang tunnel pair` shows a
+QR code that such an app scans to pair, instead of typing the ticket and
+code ([Pairing in practice](tunnel.md#pairing-in-practice),
+[Pairing from a QR code](sdk.md#pairing-from-a-qr-code)). The app then
+drives the teams through the [operator API](operator-mcp.md) in the mode
+the host gave it: the board, tasks, messages, reviews. It is not a
+terminal: for the candi workspace itself, use SSH as above.
 
 ## What to expect
 

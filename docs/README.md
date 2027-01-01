@@ -59,9 +59,9 @@ Reach a team on another machine, from a laptop or a phone.
 | Page | What it covers |
 |---|---|
 | [Remote teams](remote.md) | attach to a team on another machine over SSH or the tunnel, saved machines |
-| [Tunnel](tunnel.md) | `jonggrang tunnel`: remote access over iroh without sshd; quick start, `up`/`pair`/`join`/`revoke`/`mode`, the security model, ssh through the tunnel, relays (self-hosted), user service, troubleshooting; then the design (stream kinds, the ssh-shim, browser and embedded clients, binary size) |
-| [Using jonggrang from a phone](phone.md) | SSH from a phone, `jonggrang attach`, `jonggrang compact on`, the keys that matter, what fits at phone sizes |
-| [Peers](peers.md) | `jonggrang peer`, two-way links between jonggrang servers over iroh (mDNS, direct, relay) or lite (LAN/VPN); agent messages `name@peer` with store and forward, then delegated tasks and a combined board; security and threat model |
+| [Tunnel](tunnel.md) | `jonggrang tunnel`: remote access over iroh without sshd; quick start, `up`/`pair`/`join`/`revoke`/`mode`, the security model, ssh through the tunnel, relays (self-hosted), user service, port forwarding, file copy, lite devices, browser and embedded clients, troubleshooting |
+| [Using jonggrang from a phone](phone.md) | SSH from a phone, `jonggrang attach`, `jonggrang compact on`, the keys that matter, what fits at phone sizes; phone apps on the SDKs (QR pairing) |
+| [Peers](peers.md) | `jonggrang peer`, two-way links between jonggrang servers over iroh (mDNS, direct, relay) or lite (LAN/VPN); agent messages `name@peer` with store and forward, delegated tasks with `task_wait` and results, the combined board; security and threat model |
 | [Local MCP servers](local-mcp.md) | `jonggrang machine mcp`: MCP servers kept on your machine for your remote teams' agents; add, list, import from Claude Code, test |
 
 ## Build on jonggrang
@@ -71,7 +71,7 @@ Drive jonggrang from your own agents, clients and devices.
 | Page | What it covers |
 |---|---|
 | [Operator MCP](operator-mcp.md) | `jonggrang mcp --operator`: an outside agent (any MCP client) drives projects, sessions and team boards as the user; quick start, Hermes Agent and OpenClaw setup (local and over ssh), modes, confirm, log, security |
-| [Agent control](agent-control.md) | every command and candi API method an agent can read and drive: `--json` coverage, team MCP and planned operator MCP tools, the JSON error shape, the gaps |
+| [Agent control](agent-control.md) | every command and candi API method an agent can read and drive: `--json` coverage, team MCP and operator MCP tools, the JSON error shape, known limits |
 | [Client protocol](protocol.md) | client protocol 1 for your own jonggrang clients (SDK): connect with a ticket, pairing, the operator stream (operator MCP JSON-RPC over the tunnel) and the term stream (candi UI in a pty), errors, versioning |
 | [Agent transcripts](transcript.md) | an agent's harness session log (Claude Code, Codex, Pi) as structured, redacted events: which file is read, event kinds, caps, the cursor, watching for growth |
 | [API reference](api.md) | every operator tool (parameters, result, modes, confirm, a JSON-RPC example) and the protocol constants, generated from the server; the spec JSON `docs/api/jonggrang-api.json` for SDK code generators |
@@ -97,7 +97,7 @@ For contributors to jonggrang itself.
 | [End-to-end tests](e2e.md) | `jonggrang e2e run`, the sandbox, the fake harness, scenario files |
 | [README demo](guide.md#regenerating-the-readme-demo) | `scripts/demo/record.sh` records the Quickstart GIF. `scripts/demo/publish-blobs.sh` uploads images to porcupine-md/blobs |
 | [Releasing](release.md) | cutting a release, the asset contract, runners and toolchain |
-| [Validation](validation.md) | an independent validation report of an earlier build |
-| [Threat model](threat-model.md) | draft threat model used by the security review lane |
+| [Validation](validation.md) | an independent validation report of the 2026-12-22 build, kept as a record |
+| [Threat model](threat-model.md) | the threat model the security review lane checks against: assets, trust boundaries, invariants and where each is enforced |
 
-Agents working on this repository: read [AGENTS.md](../AGENTS.md) first.
+[Design notes](design/README.md) record why features work the way they do: the goals, wire formats and decisions behind [Peers](design/peers.md) and the [Tunnel](design/tunnel.md). Agents working on this repository: read [AGENTS.md](../AGENTS.md) first.

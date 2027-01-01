@@ -1,6 +1,6 @@
 # Installing jonggrang
 
-Linux and macOS, x86_64 and arm64. No sudo. Windows is not supported yet.
+Linux and macOS, x86_64 and arm64. No sudo. Windows is not supported.
 
 ```bash
 curl -fsSL https://jonggrang.dev/install.sh | sh

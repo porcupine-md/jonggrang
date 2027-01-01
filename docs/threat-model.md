@@ -339,7 +339,7 @@ Deployment facts:
 - invariants:
   - I20 The commit contains only the task's touched paths plus changes under the task's own leases,
     passed after `--`. Commits of one project are serialized by `.jonggrang/commit.lock`. Enforced:
-    `crates/jg-core/src/lib.rs` (done, phase 3), `crates/jg-core/src/gate.rs` `commit_paths_wait`,
+    `crates/jg-core/src/lib.rs`, `crates/jg-core/src/gate.rs` `commit_paths_wait`,
     `commit_lock`.
   - I21 The gate runs `sh -c` in the project root in its own process group, with a 600 s timeout and a
     4 KiB output tail. Enforced: `crates/jg-core/src/gate.rs` `run_gate`, `GATE_TIMEOUT`, `TAIL_BYTES`.

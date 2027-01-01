@@ -509,19 +509,21 @@ shows up as a device with an id unlike B's host id. Checked: A as
 `control` on B and B as `read-only` on A, at the same time, each calling
 the other's `projects_list`.
 
-What two pairings still do not give you:
+What two pairings do not give you:
 
 - one identity for "the other server": they are two unrelated
   pairings, approved, changed and revoked one at a time;
-- agent-to-agent messages across servers: `link_send` reaches only agents
-  on the same machine;
-- tasks across servers: A's lead can `task_add` on B's board, but A's
-  `task_wait` cannot wait on it and B's result (commit, learnings) does not
-  come back to A's board.
+- agent-to-agent messages across servers: over the tunnel, `link_send`
+  reaches only agents on the same machine;
+- tasks across servers: A's lead can `task_add` on B's board as an
+  operator, but A's `task_wait` cannot wait on it and B's result (commit,
+  learnings) does not come back to A's board.
 
-[Peers](peers.md) is the design for that: one two-way pairing between two
-jonggrangs, with messages and then tasks across servers. It is planned,
-not built.
+[Peers](peers.md) give you all three: `jonggrang peer` makes one two-way
+pairing between two jonggrangs, with a mode per direction, agent messages
+to `name@peer`, and delegated tasks (`task_add {board: "@peer"}`) that
+`task_wait` can wait on and whose result comes back
+([Peers and the tunnel](peers.md#peers-and-the-tunnel)).
 
 ### Transports: iroh, LAN, VPN, lite
 
@@ -943,7 +945,7 @@ exist.
   projects (either way), in all four tools, and `link_send` refuses any
   other peer. Operator clients stay operator clients: they never pair,
   revoke, or change a peer's mode or scope
-  ([Peers: Open questions](peers.md#open-questions)).
+  ([Peers: Security](peers.md#security)).
 
 ## The log
 

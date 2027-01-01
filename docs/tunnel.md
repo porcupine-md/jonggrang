@@ -20,7 +20,7 @@ delegated tasks), which ride this daemon, see [Peers](peers.md). To drive
 another server's teams from an MCP client, see
 [Operator MCP: over the tunnel](operator-mcp.md#over-the-tunnel-another-server).
 
-### Not supported yet
+### Limits
 
 <a id="plan"></a>
 
@@ -29,11 +29,13 @@ another server's teams from an MCP client, see
   `tunnel connect`, `forward` and `cp`.
 - There is no read-only attach: a `read-only` device gets only the
   operator stream's read tools.
-- Browsers and phones cannot dial iroh directly; they pair from the QR
-  code and connect over the lite transport
-  ([Browser and embedded clients](#browser-and-embedded-clients)).
+- Browsers cannot dial iroh; they pair from the QR code and connect over
+  the lite transport ([Browser and embedded clients](#browser-and-embedded-clients)).
+  Native phone apps built on the Rust SDK use iroh
+  ([SDK: Mobile](sdk.md#mobile-android-and-ios)).
 
-The roadmap is in the [design note](design/tunnel.md#roadmap).
+Design background and possible future work are in the
+[design note](design/tunnel.md#roadmap).
 
 ## Quick start
 

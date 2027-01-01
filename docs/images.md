@@ -24,8 +24,8 @@ attach to one session from different terminals, over SSH or the
 | Result | Images |
 |---|---|
 | `kitty` (kitty, Ghostty, WezTerm with kitty graphics on, a candi pane) | shown |
-| `iterm2` | not supported yet: images stay off |
-| `sixel` | not supported yet: images stay off |
+| `iterm2` | not supported: images stay off |
+| `sixel` | not supported: images stay off |
 | `none` | off |
 
 candi never writes graphics escapes to a client whose terminal is not

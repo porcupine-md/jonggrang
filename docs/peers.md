@@ -606,5 +606,5 @@ to W12, with their status there. In short:
 [Tunnel](tunnel.md) · [Client protocol](protocol.md) ·
 [Operator MCP](operator-mcp.md) · [Security](security.md) ·
 [Threat model](threat-model.md) · [Architecture](architecture.md) ·
-[Design note: peers](design/peers.md) (goals, reused pieces, wire
+[Design note: peers](../docs/design/peers.md) (goals, reused pieces, wire
 protocol, design questions)

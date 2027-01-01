@@ -1,5 +1,11 @@
 # Jonggrang — Independent validation
 
+> A record of the build of 2026-12-22, kept as it was written. Many findings
+> and gaps below were fixed since: Bash writes into another task's lease are
+> caught (LEASE VIOLATION), Bash reads of `.env` files are
+> blocked, and dead agents' tasks are reclaimed. For current behaviour see
+> [Guards](guards.md) and the [threat model](threat-model.md).
+
 **Verdict: READY FOR DEMO** (with one high-severity caveat: two `task done` calls finishing at the same moment collide on `.git/index.lock`; see D1).
 
 I validated release binary `target/release/jonggrang` (built 2026-12-22 13:42:59; copied to the scratchpad as `jg`, sha256 prefix `6a5722fc6c46f9bc`). `crates/jg-cli/src/orchestrate.rs` changed at 13:43:48, after that build, so the binary does not include that edit. I black-box tested every item in temp git repos under `/tmp/claude-1001/s/507766962108/scratchpad/validator/p-*`. I did not start herdr or any real agent.

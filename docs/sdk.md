@@ -13,15 +13,15 @@ device, drive projects, boards, reviews and candi through the
 | [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | Rust, `no_std` | lite | microcontrollers (RP2350 experimental) | protocol types and the lite handshake | available | git dependency |
 | [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | C99 | lite | ESP32 (ESP-IDF, Arduino), POSIX, small MCUs | yes (`jg_op_<tool>`) | available | `make -C sdk/c`; ESP-IDF component; Arduino library |
 | [`sdk/esp32-iroh`](../sdk/esp32-iroh) ([platforms](#platforms)) | Rust firmware | iroh | ESP32-C6 (RISC-V) and ESP32-S3 (Xtensa); std ESP-IDF; not the C3 | board and events (the SDK under it has every tool) | builds; its host test and the e2e run it on a PC; not yet run on hardware | `cargo run --release` with espup's `esp` toolchain |
-| [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | TypeScript | lite (WebSocket, TCP); iroh in wasm planned | browsers, Node >= 20, Bun, Deno | yes | available, not on npm yet | `npm ci && npm run build` in `sdk/ts` |
+| [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | TypeScript | lite (WebSocket, TCP); no iroh (it does not run in the browser) | browsers, Node >= 20, Bun, Deno | yes | available, not on npm yet | `npm ci && npm run build` in `sdk/ts` |
 | [`sdk/python`](../sdk/python) ([below](#python-sdk)) | Python 3.9+ | lite (TCP, WebSocket) | anywhere `cryptography` installs | yes (asyncio and sync) | available, not on PyPI yet | `pip install ./sdk/python` |
 
-![SDK family. Over iroh: the Rust jonggrang-sdk, the same SDK on Linux RISC-V and ARM, and the ESP32 firmware sdk/esp32-iroh (all available); TypeScript over iroh in wasm (planned). Over lite: the TypeScript, Python and C SDKs and the Rust SDK's lite client (available). One host daemon serves both; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
+![SDK family. Over iroh: the Rust jonggrang-sdk, the same SDK on Linux RISC-V and ARM, and the ESP32 firmware sdk/esp32-iroh (all available); TypeScript in the browser cannot use iroh. Over lite: the TypeScript, Python and C SDKs and the Rust SDK's lite client (available). One host daemon serves both; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
 
 iroh or lite? iroh reaches the host from anywhere through a relay with no
 open port. lite needs the host's lite port
 (`tunnel up --lite`, 7394) reachable over a LAN or VPN, and runs where iroh
-cannot yet: browsers, small chips, plain Python.
+cannot: browsers, small chips, plain Python.
 
 To write an SDK in another language, follow [Build a client](build-a-client.md).
 Every operator tool, with its parameters and result, is in the
@@ -346,7 +346,7 @@ are generated methods in every SDK (Rust
 `op.api().peer_list().project("app")`, TypeScript `peerList`, Python
 `peer_list`, C `jg_op_peer_list`). A client reads peer state and messages peers' agents;
 it never pairs, revokes or changes a peer's mode or scope
-([Peers](peers.md#open-questions)).
+([Peers: Operator API](peers.md#operator-api)).
 
 The TypeScript and Python SDKs have the same pieces:
 

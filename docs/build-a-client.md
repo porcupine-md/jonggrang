@@ -49,7 +49,7 @@ The SDK's layers, from the bottom up:
 4. **API surface**: typed methods for the operator tools, generated from
    the spec, an event stream over `events_wait`, and a terminal object.
 
-![SDK family. Over iroh: the Rust jonggrang-sdk, the same SDK on Linux RISC-V and ARM, and the ESP32 firmware sdk/esp32-iroh (all available); TypeScript over iroh in wasm (planned). Over lite: the TypeScript, Python and C SDKs and the Rust SDK's lite client (available). One host daemon serves both; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
+![SDK family. Over iroh: the Rust jonggrang-sdk, the same SDK on Linux RISC-V and ARM, and the ESP32 firmware sdk/esp32-iroh (all available); TypeScript in the browser cannot use iroh. Over lite: the TypeScript, Python and C SDKs and the Rust SDK's lite client (available). One host daemon serves both; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
 
 Pick the transport by platform: **iroh** wherever an iroh binding runs
 (desktop, server, phone, Linux RISC-V and ARM boards, an ESP32 on std

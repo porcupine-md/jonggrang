@@ -51,7 +51,7 @@ switched off.
 A server is forwarded only when it is enabled **and** in scope for the
 session you attach to.
 
-`test` runs stdio servers only for now. The server gets your environment plus
+`test` runs stdio servers only. The server gets your environment plus
 its `--env` values, in its `--cwd`, and is stopped after the tool list (or
 after `--timeout`, 30 seconds by default). When it fails, the last lines of
 its stderr are shown.
