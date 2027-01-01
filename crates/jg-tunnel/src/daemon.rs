@@ -98,6 +98,28 @@ pub struct DaemonConfig {
     pub peer_io: PeerIo,
     /// This server's name in the peer hello (default: the hostname).
     pub peer_name: String,
+    /// How a revoke is delivered to a peer removed while offline.
+    pub revoke_retry: RevokeRetry,
+}
+
+/// Retrying the delivery of a revoke to a removed peer: dials `first`
+/// apart, doubling up to `max`, until it acks or `window` has passed since
+/// the removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevokeRetry {
+    pub first: Duration,
+    pub max: Duration,
+    pub window: Duration,
+}
+
+impl Default for RevokeRetry {
+    fn default() -> Self {
+        RevokeRetry {
+            first: Duration::from_secs(30),
+            max: Duration::from_secs(3600),
+            window: Duration::from_secs(7 * 86_400),
+        }
+    }
 }
 
 impl DaemonConfig {
@@ -131,6 +153,7 @@ impl DaemonConfig {
             forward_allow_bind: false,
             peer_io: PeerIo::default(),
             peer_name: peers::local_name(),
+            revoke_retry: RevokeRetry::default(),
         }
     }
 }

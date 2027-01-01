@@ -141,7 +141,14 @@ fn pair(lite: bool, via_uri: bool) {
     assert_eq!(log(&a.dir, 1).unwrap().len(), 1);
     let v = remove(&a.dir, &bee).unwrap();
     assert_eq!(v["name"], bee.as_str());
-    assert!(rows(&a.dir).unwrap().is_empty());
+    assert_eq!(v["revoke"], "pending");
+    // Until B acks the revoke, it is listed as removing (not as a peer).
+    let left: Vec<Value> = rows(&a.dir)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r["state"] != super::REMOVING)
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     assert!(remove(&a.dir, &bee).is_err());
 }
 

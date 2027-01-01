@@ -531,3 +531,47 @@ async fn invite_as_names_us_there_unless_the_adder_names_us() {
     a.h.d.shutdown().await;
     b.h.d.shutdown().await;
 }
+
+/// A revoke that is never acked within the retry window is given up
+/// (logged once); the removal itself stays (a later dial is still told).
+#[tokio::test]
+async fn an_unacked_revoke_is_given_up_after_the_window() {
+    let (io, _, _) = PeerIo::memory();
+    let h = host_with(Duration::from_secs(10), move |c| {
+        c.peer_io = io;
+        c.revoke_retry.window = Duration::ZERO;
+    })
+    .await;
+    let path = crate::peer::peers_path(&h.dir);
+    let gone = crate::peer::Peer {
+        id: iroh::SecretKey::generate().public().to_string(),
+        name: "gone".into(),
+        iroh: None,
+        lite: vec!["127.0.0.1:9".into()],
+        transport: Some("lite".into()),
+        granted: PeerMode::ReadOnly,
+        received: PeerMode::ReadOnly,
+        projects: vec![],
+        added: 0,
+        expires: None,
+        revoked_by_peer: false,
+        received_projects: None,
+    };
+    let id = gone.id.clone();
+    PeerStore::update(&path, |s| {
+        s.upsert(gone)?;
+        s.remove(&id);
+        Ok(())
+    })
+    .unwrap();
+    h.d.reload_peers().unwrap();
+    h.d.revoke_due();
+    let s = PeerStore::load(&path).unwrap();
+    assert_eq!(s.removed[0].revoke, Some(crate::peer::RevokeState::GaveUp));
+    assert!(s.was_removed(&id));
+    h.d.revoke_due();
+    let gave_up = events(&h, "revoke_gave_up");
+    assert_eq!(gave_up.len(), 1);
+    assert_eq!(gave_up[0].device.as_deref(), Some(id.as_str()));
+    assert!(events(&h, "revoke_sent").is_empty());
+}

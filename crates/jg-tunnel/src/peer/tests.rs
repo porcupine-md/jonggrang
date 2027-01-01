@@ -1065,3 +1065,141 @@ fn unique_names_and_rename() {
     // Renaming to its own name is fine.
     s.rename("ci", "ci").unwrap();
 }
+
+#[test]
+fn remove_keeps_a_pending_revoke_until_settled_or_paired_again() {
+    let mut s = PeerStore::default();
+    let mut b = row("host-b", "b", PeerMode::ReadOnly);
+    b.iroh = Some("jgt1x".into());
+    b.lite = vec!["10.0.0.2:7000".into()];
+    b.transport = Some("lite".into());
+    s.upsert(b.clone()).unwrap();
+    s.remove("host-b").unwrap();
+    let r = s.pending_revokes().next().cloned().unwrap();
+    assert_eq!(
+        (r.iroh.as_deref(), r.lite.clone(), r.transport.as_deref()),
+        (
+            Some("jgt1x"),
+            vec!["10.0.0.2:7000".to_string()],
+            Some("lite")
+        )
+    );
+    assert_eq!(r.revoke, Some(RevokeState::Pending));
+    // Settled once; a wrong removal time or a second settle does nothing.
+    assert!(!s.settle_revoke("host-b", r.at + 1, RevokeState::Acked));
+    assert!(s.settle_revoke("host-b", r.at, RevokeState::Acked));
+    assert!(!s.settle_revoke("host-b", r.at, RevokeState::GaveUp));
+    assert_eq!(s.pending_revokes().count(), 0);
+    assert!(s.was_removed("host-b"));
+
+    // A fresh `peer add` cancels a pending revoke.
+    s.upsert(b.clone()).unwrap();
+    s.remove("host-b").unwrap();
+    assert_eq!(s.pending_revokes().count(), 1);
+    let at = s.removed[0].at;
+    s.upsert(b.clone()).unwrap();
+    assert_eq!(s.pending_revokes().count(), 0);
+    assert!(!s.settle_revoke("host-b", at, RevokeState::Acked));
+
+    // A peer that revoked us needs no revoke; old rows parse without one.
+    let mut gone = row("host-c", "c", PeerMode::ReadOnly);
+    gone.revoked_by_peer = true;
+    s.upsert(gone).unwrap();
+    s.remove("host-c").unwrap();
+    assert_eq!(
+        s.removed.iter().find(|r| r.id == "host-c").unwrap().revoke,
+        None
+    );
+    let old: PeerStore =
+        serde_json::from_str(r#"{"peers":[],"removed":[{"id":"x","name":"x","at":1}]}"#).unwrap();
+    assert_eq!(old.pending_revokes().count(), 0);
+}
+
+/// A delivery dial: A sends hello + revoke bye; B runs its ordinary link,
+/// applies the revoke (drops its queue, ends Revoked) and acks.
+#[tokio::test]
+async fn deliver_revoke_is_applied_and_acked_by_a_link() {
+    let (_a, b) = pair();
+    b.outbox
+        .push("host-a", msg("lead", "api", "never"))
+        .unwrap();
+    let (x, y) = tokio::io::duplex(1 << 20);
+    let (xr, xw) = tokio::io::split(x);
+    let (yr, yw) = tokio::io::split(y);
+    let (_cb, rb) = watch::channel(None);
+    let eb = tokio::spawn(run_link(yr, yw, b.ctx(rb)));
+    let sent = Arc::new(Mutex::new(false));
+    let s2 = sent.clone();
+    deliver_revoke(
+        xr,
+        xw,
+        &Hello::local("host-a", "a"),
+        "host-b",
+        "revoked",
+        move || *s2.lock().unwrap() = true,
+    )
+    .await
+    .unwrap();
+    assert!(*sent.lock().unwrap());
+    assert_eq!(
+        eb.await.unwrap().unwrap(),
+        LinkEnd::Revoked("revoked".into())
+    );
+    assert!(b.outbox.unacked("host-a").is_empty());
+    assert!(statuses(&b.outbox)
+        .iter()
+        .any(|s| s.contains("revoked by peer")));
+}
+
+#[tokio::test]
+async fn deliver_revoke_needs_an_ack_or_a_clean_end() {
+    async fn answer(reply: &'static [u8]) -> Result<()> {
+        let (x, y) = tokio::io::duplex(1 << 16);
+        let (xr, xw) = tokio::io::split(x);
+        let (yr, mut yw) = tokio::io::split(y);
+        let other = tokio::spawn(async move {
+            let mut r = BufReader::new(yr);
+            let mut hello = serde_json::to_vec(&Hello::local("host-b", "b")).unwrap();
+            hello.push(b'\n');
+            yw.write_all(&hello).await.unwrap();
+            let mut line = String::new();
+            r.read_line(&mut line).await.unwrap(); // A's hello
+            line.clear();
+            r.read_line(&mut line).await.unwrap(); // the revoke bye
+            assert!(line.contains("\"bye\""), "{line}");
+            yw.write_all(reply).await.unwrap();
+            yw.shutdown().await.unwrap();
+        });
+        let out = deliver_revoke(
+            xr,
+            xw,
+            &Hello::local("host-a", "a"),
+            "host-b",
+            "revoked",
+            || {},
+        )
+        .await;
+        other.await.unwrap();
+        out
+    }
+    // Envelopes are read past; the ack is a done bye.
+    answer(b"{\"type\":\"msg\",\"id\":\"1\",\"seq\":1,\"from\":\"x\",\"to\":\"y\",\"project\":\"\",\"at\":0,\"body\":\"\"}\n{\"type\":\"bye\",\"code\":0,\"reason\":\"revoke applied\"}\n")
+        .await
+        .unwrap();
+    // An older build: a clean end.
+    answer(b"").await.unwrap();
+    // Any other bye is not an ack.
+    let e = answer(b"{\"type\":\"bye\",\"code\":1,\"reason\":\"no\"}\n")
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("no"), "{e:#}");
+}
+
+#[test]
+fn backoff_with_bounds() {
+    let mut b = Backoff::new(Duration::from_secs(30), Duration::from_secs(3600));
+    let d: Vec<u64> = (0..9).map(|_| b.next_delay().as_secs()).collect();
+    assert_eq!(d, [30, 60, 120, 240, 480, 960, 1920, 3600, 3600]);
+    b.reset();
+    assert_eq!(b.next_delay().as_secs(), 30);
+}

@@ -36,9 +36,10 @@ use super::{
 };
 use crate::mode::Mode;
 use crate::peer::{
-    accept_iroh, check_peer_alpn, clean_peer_name, open_peer_stream, peers_path, run_link,
-    write_header, AckStatus, Backoff, Envelope, Grant, Hello, Inbox, LinkCtx, LinkEnd, Links,
-    MemOutbox, Outbox, Peer, PeerMode, PeerState, PeerStore, RevokedByPeer, PEER_ALPN,
+    accept_iroh, check_peer_alpn, clean_peer_name, deliver_revoke, open_peer_stream, peers_path,
+    run_link, write_header, AckStatus, Backoff, Envelope, Grant, Hello, Inbox, LinkCtx, LinkEnd,
+    Links, MemOutbox, Outbox, Peer, PeerMode, PeerState, PeerStore, RemovedPeer, RevokeState,
+    RevokedByPeer, PEER_ALPN,
 };
 use crate::store::{now, Event};
 use crate::{wire, StreamKind, Ticket, Tunnel};
@@ -168,6 +169,8 @@ pub(crate) struct PeerHub {
     started: Mutex<HashMap<String, (u64, Peer)>>,
     states: Mutex<HashMap<String, Arc<PeerState>>>,
     dials: Mutex<HashMap<String, Dial>>,
+    /// Revoke deliveries to removed peers, by peer id.
+    revokes: Mutex<HashMap<String, Dial>>,
 }
 
 impl PeerHub {
@@ -178,6 +181,7 @@ impl PeerHub {
             started: Mutex::new(HashMap::new()),
             states: Mutex::new(HashMap::new()),
             dials: Mutex::new(HashMap::new()),
+            revokes: Mutex::new(HashMap::new()),
         })
     }
 }
@@ -936,6 +940,214 @@ impl Daemon {
             self.enforce_peers();
         }
         self.dial_due(None);
+        self.revoke_due();
+    }
+
+    /// Starts a revoke delivery to each removed peer whose revoke is
+    /// pending, with no delivery running and no backoff pending; gives up
+    /// on those removed longer than the retry window ago.
+    pub(crate) fn revoke_due(&self) {
+        let store = self.peer_store();
+        let retry = self.inner.cfg.revoke_retry;
+        let now_i = Instant::now();
+        for r in store.pending_revokes().cloned().collect::<Vec<_>>() {
+            if now().saturating_sub(r.at) >= retry.window.as_secs() {
+                self.inner.peers.revokes.lock().unwrap().remove(&r.id);
+                self.settle_revoke(
+                    &r,
+                    RevokeState::GaveUp,
+                    "revoke_gave_up",
+                    format!(
+                        "no ack within {}s of the removal; it learns it when it next dials",
+                        retry.window.as_secs()
+                    ),
+                );
+                continue;
+            }
+            {
+                let mut all = self.inner.peers.revokes.lock().unwrap();
+                let dial = all.entry(r.id.clone()).or_insert_with(|| Dial {
+                    backoff: Backoff::new(retry.first, retry.max),
+                    ..Dial::default()
+                });
+                if dial.busy || dial.next.is_some_and(|n| n > now_i) {
+                    continue;
+                }
+                dial.busy = true;
+            }
+            let d = self.clone();
+            tokio::spawn(async move {
+                let res = d.deliver_revoke(&r).await;
+                let acked = match res {
+                    Ok(why) => {
+                        d.settle_revoke(&r, RevokeState::Acked, "revoke_acked", why);
+                        true
+                    }
+                    Err(e) => {
+                        d.log(
+                            Event::new("revoke_retry")
+                                .device(&r.id)
+                                .name(&r.name)
+                                .kind("peer")
+                                .reason(format!("delivering the revoke: {e:#}")),
+                        );
+                        false
+                    }
+                };
+                let mut all = d.inner.peers.revokes.lock().unwrap();
+                if acked {
+                    all.remove(&r.id);
+                } else if let Some(dial) = all.get_mut(&r.id) {
+                    dial.busy = false;
+                    dial.next = Some(Instant::now() + dial.backoff.next_delay());
+                }
+            });
+        }
+    }
+
+    /// Marks the pending revoke of `r` as `to` in `peers.json` and logs
+    /// `event` (nothing when the row is gone: paired again).
+    fn settle_revoke(&self, r: &RemovedPeer, to: RevokeState, event: &str, why: String) {
+        let done = PeerStore::update(&self.peers_file(), |s| Ok(s.settle_revoke(&r.id, r.at, to)));
+        if let Ok(true) = done {
+            let _ = self.reload_peers();
+            self.log(
+                Event::new(event)
+                    .device(&r.id)
+                    .name(&r.name)
+                    .kind("peer")
+                    .reason(why),
+            );
+        }
+    }
+
+    /// Whether the revoke of `r` is still to be delivered, by `peers.json`
+    /// on disk (a fresh `peer add` cancels it).
+    fn revoke_still_pending(&self, r: &RemovedPeer) -> bool {
+        PeerStore::load(&self.peers_file())
+            .map(|s| s.pending_revokes().any(|x| x.id == r.id && x.at == r.at))
+            .unwrap_or(false)
+    }
+
+    /// Dials the removed peer `r` (iroh, then lite; or its pinned
+    /// transport) and delivers the revoke. `Ok`: acked (how).
+    async fn deliver_revoke(&self, r: &RemovedPeer) -> Result<String> {
+        if !self.revoke_still_pending(r) {
+            return Ok("cancelled: paired again".into());
+        }
+        let order: &[&str] = match r.transport.as_deref() {
+            Some("iroh") => &["iroh"],
+            Some("lite") => &["lite"],
+            _ if !r.lite.is_empty() => &["iroh", "lite"],
+            _ => &["iroh"],
+        };
+        let mut errors = Vec::new();
+        for t in order {
+            let res = match *t {
+                "iroh" => self.revoke_iroh(r).await,
+                _ => self.revoke_lite(r).await,
+            };
+            match res {
+                Ok(how) => return Ok(how),
+                Err(e) => errors.push(format!("{t}: {e:#}")),
+            }
+        }
+        bail!(errors.join("; "))
+    }
+
+    /// The revoke exchange on an open peer stream.
+    async fn revoke_over<R, W>(
+        &self,
+        r: &RemovedPeer,
+        rd: R,
+        w: W,
+        transport: &str,
+    ) -> Result<String>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        if !self.revoke_still_pending(r) {
+            return Ok("cancelled: paired again".into());
+        }
+        let local = Hello::local(self.id().to_string(), &self.inner.cfg.peer_name);
+        deliver_revoke(rd, w, &local, &r.id, "revoked", || {
+            self.log(
+                Event::new("revoke_sent")
+                    .device(&r.id)
+                    .name(&r.name)
+                    .kind("peer")
+                    .reason(format!("told it was removed here (over {transport})")),
+            )
+        })
+        .await?;
+        Ok(format!("it applied the revoke (over {transport})"))
+    }
+
+    async fn revoke_iroh(&self, r: &RemovedPeer) -> Result<String> {
+        let addr = iroh_addr(&r.id, r.iroh.as_deref())?;
+        let conn = tokio::time::timeout(
+            DIAL_TIMEOUT,
+            self.inner.tunnel.endpoint().connect(addr, PEER_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("timed out"))?
+        .map_err(|e| anyhow!("connecting (peer): {e}"))?;
+        let res = match open_peer_stream(&conn).await {
+            Ok((send, recv)) => self.revoke_over(r, recv, send, "iroh").await,
+            Err(e) => Err(e),
+        };
+        let res = match res {
+            Err(e) => match refusal_close(&conn)
+                .await
+                .and_then(|(c, why)| no_longer_ours(c, &why))
+            {
+                Some(how) => Ok(how),
+                None => Err(e),
+            },
+            ok => ok,
+        };
+        conn.close(VarInt::from_u32(CLOSE_DONE), b"done");
+        res
+    }
+
+    async fn revoke_lite(&self, r: &RemovedPeer) -> Result<String> {
+        let id: EndpointId = r.id.parse().map_err(|e| anyhow!("bad peer id: {e}"))?;
+        let mut errors = Vec::new();
+        for a in &r.lite {
+            let addrs: Vec<SocketAddr> = match tokio::net::lookup_host(a.as_str()).await {
+                Ok(it) => it.collect(),
+                Err(e) => {
+                    errors.push(format!("{a}: {e}"));
+                    continue;
+                }
+            };
+            for sa in addrs {
+                let dialed = tokio::time::timeout(
+                    DIAL_TIMEOUT,
+                    crate::lite::dial_stream(sa, &self.inner.host_seed, id.as_bytes(), PEER_ALPN),
+                )
+                .await
+                .map_err(|_| anyhow!("timed out"))
+                .and_then(|r| r);
+                match dialed {
+                    Ok(mut s) => {
+                        write_header(&mut s).await?;
+                        let (rd, w) = tokio::io::split(s);
+                        return self.revoke_over(r, rd, w, "lite").await;
+                    }
+                    Err(e) => {
+                        if let Some(how) =
+                            lite_refusal(&e).and_then(|(c, why)| no_longer_ours(c, &why))
+                        {
+                            return Ok(how);
+                        }
+                        errors.push(format!("{sa}: {e:#}"))
+                    }
+                }
+            }
+        }
+        bail!(errors.join("; "))
     }
 
     /// Starts a dial to each active peer (or just `only`) that has queued
@@ -1052,14 +1264,7 @@ impl Daemon {
     }
 
     async fn dial_iroh(&self, p: &Peer) -> Result<LinkEnd> {
-        let id: EndpointId = p.id.parse().map_err(|e| anyhow!("bad peer id: {e}"))?;
-        let addr = p
-            .iroh
-            .as_deref()
-            .and_then(|t| Ticket::decode(t).ok())
-            .filter(|t| t.id() == id)
-            .map(|t| t.addr)
-            .unwrap_or_else(|| EndpointAddr::new(id));
+        let addr = iroh_addr(&p.id, p.iroh.as_deref())?;
         let conn = tokio::time::timeout(
             DIAL_TIMEOUT,
             self.inner.tunnel.endpoint().connect(addr, PEER_ALPN),
@@ -1185,6 +1390,57 @@ impl Daemon {
         }
         end
     }
+}
+
+/// Where to dial the host `id` over iroh: its ticket's address when the
+/// ticket is its own, else by id alone.
+fn iroh_addr(id: &str, ticket: Option<&str>) -> Result<EndpointAddr> {
+    let id: EndpointId = id.parse().map_err(|e| anyhow!("bad peer id: {e}"))?;
+    Ok(ticket
+        .and_then(|t| Ticket::decode(t).ok())
+        .filter(|t| t.id() == id)
+        .map(|t| t.addr)
+        .unwrap_or_else(|| EndpointAddr::new(id)))
+}
+
+/// The code and reason the other side closed `conn` with, if it did (it
+/// waits a moment for the close to arrive).
+async fn refusal_close(conn: &Connection) -> Option<(u32, String)> {
+    let e = match conn.close_reason() {
+        Some(e) => e,
+        None => tokio::time::timeout(BYE_GRACE, conn.closed()).await.ok()?,
+    };
+    match e {
+        iroh::endpoint::ConnectionError::ApplicationClosed(c) => Some((
+            u32::try_from(c.error_code.into_inner()).ok()?,
+            String::from_utf8_lossy(&c.reason).into_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// The code and reason of a lite refusal in a dial error.
+fn lite_refusal(e: &anyhow::Error) -> Option<(u32, String)> {
+    e.chain().find_map(
+        |c| match c.downcast_ref::<jonggrang_sdk_core::lite::LiteError>() {
+            Some(jonggrang_sdk_core::lite::LiteError::Refused { code, reason }) => {
+                Some((*code, reason.clone()))
+            }
+            _ => None,
+        },
+    )
+}
+
+/// A refusal of a revoke delivery dial that means the peer no longer has
+/// us as an active peer (it removed us too, already learned the revoke,
+/// or never knew us): nothing left to deliver. `Some(how)`.
+fn no_longer_ours(code: u32, why: &str) -> Option<String> {
+    let done = code == CLOSE_REVOKED
+        || (code == CLOSE_REFUSED
+            && [crate::peer::REFUSED_REVOKED, crate::peer::REFUSED_UNKNOWN]
+                .iter()
+                .any(|r| why.starts_with(r)));
+    done.then(|| format!("it no longer has us: {why}"))
 }
 
 /// The reason, when the other side closed `conn` with CLOSE_REVOKED (it

@@ -202,6 +202,41 @@ pub struct RemovedPeer {
     pub id: String,
     pub name: String,
     pub at: u64,
+    /// Its last known addresses (as [`Peer::iroh`], [`Peer::lite`],
+    /// [`Peer::transport`]): the daemon dials them to deliver the revoke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iroh: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lite: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// Delivering the revoke to an offline peer; `None`: nothing to
+    /// deliver (a row from an older build, or the peer had revoked us).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke: Option<RevokeState>,
+}
+
+/// Where delivering a revoke to a removed peer stands
+/// ([`RemovedPeer::revoke`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RevokeState {
+    /// The daemon dials the peer (with backoff) until it acks.
+    Pending,
+    /// The peer read the revoke (or already no longer had us).
+    Acked,
+    /// No ack within the retry window (7 days by default).
+    GaveUp,
+}
+
+impl RevokeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RevokeState::Pending => "pending",
+            RevokeState::Acked => "acked",
+            RevokeState::GaveUp => "gave-up",
+        }
+    }
 }
 
 /// Most removed peers [`PeerStore`] remembers (the oldest are forgotten).
@@ -308,7 +343,8 @@ impl PeerStore {
     }
 
     /// Removes the peer `id` and remembers it as removed (see
-    /// [`PeerStore::removed`]).
+    /// [`PeerStore::removed`]), with a pending revoke for the daemon to
+    /// deliver (none when the peer had already revoked us).
     pub fn remove(&mut self, id: &str) -> Option<Peer> {
         let i = self.peers.iter().position(|p| p.id == id)?;
         let p = self.peers.remove(i);
@@ -317,10 +353,41 @@ impl PeerStore {
             id: p.id.clone(),
             name: p.name.clone(),
             at: now(),
+            iroh: p.iroh.clone(),
+            lite: p.lite.clone(),
+            transport: p.transport.clone(),
+            revoke: (!p.revoked_by_peer).then_some(RevokeState::Pending),
         });
         let extra = self.removed.len().saturating_sub(MAX_REMOVED);
         self.removed.drain(..extra);
         Some(p)
+    }
+
+    /// The removed peers whose revoke is still to be delivered.
+    pub fn pending_revokes(&self) -> impl Iterator<Item = &RemovedPeer> {
+        self.removed
+            .iter()
+            .filter(|r| r.revoke == Some(RevokeState::Pending) && self.get(&r.id).is_none())
+    }
+
+    /// Sets the revoke state of the removed row `id` removed at `at`
+    /// (still pending); false when that row is gone (paired again) or
+    /// already settled.
+    pub fn settle_revoke(&mut self, id: &str, at: u64, to: RevokeState) -> bool {
+        if self.get(id).is_some() {
+            return false;
+        }
+        match self
+            .removed
+            .iter_mut()
+            .find(|r| r.id == id && r.at == at && r.revoke == Some(RevokeState::Pending))
+        {
+            Some(r) => {
+                r.revoke = Some(to);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Was `id` a peer here that was removed (and not paired again)?
@@ -362,15 +429,21 @@ pub fn clean_peer_name(n: &str) -> Result<String> {
 pub fn check_peer_alpn(peers: &PeerStore, devices: &Devices, id: &str) -> Result<Peer, String> {
     match peers.get(id) {
         Some(p) if p.expired(now()) => Err("this peer's pairing expired; pair again".into()),
-        Some(p) if p.revoked_by_peer => Err("this peer was revoked".into()),
+        Some(p) if p.revoked_by_peer => Err(REFUSED_REVOKED.into()),
         Some(p) => Ok(p.clone()),
         None if devices.get(id).is_some() => {
             Err("a tunnel device is not a peer: the peer stream is for paired servers".into())
         }
         None if peers.was_removed(id) => Err("revoked: this peer was removed here".into()),
-        None => Err("not a paired peer".into()),
+        None => Err(REFUSED_UNKNOWN.into()),
     }
 }
+
+/// The refusal of a key that revoked us (we learned it): a revoke
+/// delivery dial that gets it knows the peer has applied it.
+pub const REFUSED_REVOKED: &str = "this peer was revoked";
+/// The refusal of a key that is not a peer here.
+pub const REFUSED_UNKNOWN: &str = "not a paired peer";
 
 /// May the key `id` open a device stream of `kind`? A peer key may open
 /// only `pair` (term, exec, ssh, candi, fwd and operator stay tunnel-device
@@ -1549,6 +1622,12 @@ where
                     }
                     Ok(Line::Bye(b)) => {
                         if b.code == crate::daemon::CLOSE_REVOKED {
+                            // Acks the revoke (a delivery dial waits for it).
+                            let _ = w.write_all(&Line::Bye(Bye {
+                                code: crate::daemon::CLOSE_DONE,
+                                reason: REVOKE_ACK.into(),
+                            }).encode()).await;
+                            let _ = w.flush().await;
                             ctx.outbox.drop_peer(&peer_id, &format!("revoked by peer: {}", b.reason));
                             ctx.log("revoke", format!("revoked by the peer: {}", b.reason));
                             break LinkEnd::Revoked(b.reason);
@@ -1565,6 +1644,74 @@ where
     let _ = w.shutdown().await;
     ctx.log("disconnect", format!("{end:?}"));
     Ok(end)
+}
+
+/// The reason of the bye that acks a revoke bye.
+pub const REVOKE_ACK: &str = "revoke applied";
+/// How long a revoke delivery waits for the ack after its bye.
+const REVOKE_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+/// Most other lines a revoke delivery reads past while waiting for the ack.
+const REVOKE_MAX_LINES: usize = 4 * MAX_IN_FLIGHT;
+
+/// Delivers a revoke to a removed peer over `r`/`w` (stream header already
+/// exchanged) instead of running a link: our hello, its hello, then a bye
+/// with [`crate::daemon::CLOSE_REVOKED`] and `reason`. The peer applies it
+/// as it applies a revoke on a live link and acks with a bye
+/// ([`REVOKE_ACK`]); a clean end of its stream after our bye counts too
+/// (an older build applies it without the ack). Lines it sends meanwhile
+/// (its queued envelopes) are read past, never delivered. `sent` is called
+/// once the bye is written. `Err`: not acked.
+pub async fn deliver_revoke<R, W>(
+    r: R,
+    mut w: W,
+    local: &Hello,
+    peer_id: &str,
+    reason: &str,
+    sent: impl FnOnce(),
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut r = BufReader::new(r);
+    let mut hello = serde_json::to_vec(local)?;
+    hello.push(b'\n');
+    w.write_all(&hello).await?;
+    w.flush().await?;
+    let remote: Hello = match tokio::time::timeout(HELLO_TIMEOUT, read_line(&mut r, 4096)).await {
+        Ok(Ok(Some(l))) => serde_json::from_slice(&l).context("bad peer hello")?,
+        Ok(Ok(None)) => bail!("the peer closed before its hello"),
+        Ok(Err(e)) => return Err(e.context("reading the peer hello")),
+        Err(_) => bail!("no hello from the peer"),
+    };
+    if remote.host != peer_id {
+        bail!("the hello's host id is not the key that connected");
+    }
+    let bye = Line::Bye(Bye {
+        code: crate::daemon::CLOSE_REVOKED,
+        reason: reason.into(),
+    });
+    w.write_all(&bye.encode()).await?;
+    w.flush().await?;
+    sent();
+    let wait = async {
+        for _ in 0..REVOKE_MAX_LINES {
+            match read_line(&mut r, MAX_PEER_LINE).await? {
+                None => return Ok(()),
+                Some(l) => match Line::decode(&l) {
+                    Ok(Line::Bye(b)) if b.code == crate::daemon::CLOSE_DONE => return Ok(()),
+                    Ok(Line::Bye(b)) => bail!("the peer closed: {} (code {})", b.reason, b.code),
+                    _ => {}
+                },
+            }
+        }
+        bail!("no ack from the peer")
+    };
+    let out = tokio::time::timeout(REVOKE_ACK_TIMEOUT, wait)
+        .await
+        .map_err(|_| anyhow!("no ack from the peer"))?;
+    let _ = w.shutdown().await;
+    out
 }
 
 /// Answers a [`BoardGet`] from the peer: only for projects in its scope
@@ -1778,33 +1925,43 @@ impl Links {
     }
 }
 
-/// Redial delays: 1 s doubling to 60 s; [`Backoff::reset`] after a link
-/// came up.
+/// Redial delays: 1 s doubling to 60 s by default ([`Backoff::new`] for
+/// other bounds); [`Backoff::reset`] after a link came up.
 #[derive(Debug, Clone)]
 pub struct Backoff {
     next: Duration,
+    first: Duration,
+    max: Duration,
 }
 
 impl Default for Backoff {
     fn default() -> Self {
-        Backoff {
-            next: Duration::from_secs(1),
-        }
+        Backoff::new(Duration::from_secs(1), Self::MAX)
     }
 }
 
 impl Backoff {
     pub const MAX: Duration = Duration::from_secs(60);
 
+    /// Delays from `first`, doubling up to `max`.
+    pub fn new(first: Duration, max: Duration) -> Backoff {
+        let max = max.max(first);
+        Backoff {
+            next: first,
+            first,
+            max,
+        }
+    }
+
     /// The delay before the next dial.
     pub fn next_delay(&mut self) -> Duration {
         let d = self.next;
-        self.next = (self.next * 2).min(Self::MAX);
+        self.next = (self.next * 2).min(self.max);
         d
     }
 
     pub fn reset(&mut self) {
-        self.next = Duration::from_secs(1);
+        self.next = self.first;
     }
 }
 

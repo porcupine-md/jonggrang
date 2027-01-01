@@ -64,7 +64,7 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   either side is reported as `declined`, not as no answer.
 - **`peer list`** with the mode granted and received, scope, transport,
   online (`yes/iroh`, `yes/lite`), queued count and state (`active`,
-  `expired`, `revoked by peer`) and the scope the peer gives us (`/ there:`);
+  `expired`, `revoked by peer`, `removing (revoke pending)`) and the scope the peer gives us (`/ there:`);
   `peer mode`, `peer scope`, `peer rename`, `peer remove`, `peer log`.
   `invite`, `add`, `rename`, `remove`, `mode` and `scope` refuse to run
   for an agent.
@@ -102,18 +102,20 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   us, proxy tasks, offline peers with last seen and queued.
 - **Key separation and revoke**: a tunnel device's key cannot open the peer
   stream, and a peer's key cannot open term, exec, ssh, candi, fwd or
-  operator streams. `peer remove` closes live links with `revoked`; a peer
-  that was offline learns it on its next dial and stops.
+  operator streams. `peer remove` closes live links with `revoked`.
+- **A revoke reaches an offline peer.** After `peer remove`, the tunnel
+  daemon dials the removed peer (its last known iroh and lite addresses)
+  to deliver the revoke, retrying from 30 s doubling to 1 h, until the
+  peer acks or 7 days pass. The peer applies it as over a live link. Our
+  `peer list` shows `removing (revoke pending)` until then; `peer log`
+  records `revoke_sent`, `revoke_acked`, `revoke_retry` and
+  `revoke_gave_up`. Pairing the peer again cancels it.
 - **Hardening**: task offers that would lease paths outside the project
   are refused back to the sender and logged; board reads are limited to
   30 a minute per peer and their titles redacted ([Security](#security)).
 
 Still open:
 
-- **A revoke reaches a peer only over a link.** When you `peer remove` a
-  peer while no link is up, it learns it on its next dial (it dials only
-  when it has something queued for you). Until then its `peer list` still
-  shows you as active.
 - **No outbox expiry yet.** Undelivered envelopes wait in the outbox until
   the peer comes back or is removed; the 7-day limit in
   [Failure cases](#failure-cases) is not enforced.
@@ -289,7 +291,12 @@ its links at once; the other side sees `revoked` and stops retrying. If
 the other side was offline at the time, its next dial is refused with the
 `revoked` close code (`peers.json` remembers removed keys, until the key is
 paired again), so it still learns it, marks the peer `revoked by peer`
-and stops dialing. If B's user declines a pairing, A's `peer invite` reports
+and stops dialing. It does not have to dial first: your tunnel daemon
+dials it to deliver the revoke (retrying from 30 s doubling to 1 h, for at
+most 7 days), and your `peer list` shows it as `removing (revoke pending)`
+until it acks. `peer log` records `revoke_sent`, `revoke_acked`,
+`revoke_retry` (a failed try) and `revoke_gave_up`. Pairing the same peer
+again cancels the pending revoke. If B's user declines a pairing, A's `peer invite` reports
 `declined` (not `no answer`) on either transport.
 
 ### Per-peer mode and scope
@@ -580,6 +587,7 @@ peer whose mode or scope changed is closed with `mode changed`.
   (`peer log`).
 - **Revoke.** `peer remove` and `peer mode` close live links at once (QUIC
   close codes as for devices). The outbox for a removed peer is dropped.
+  A peer that was offline is dialed until it acks the revoke (7 days at most).
 - **Rate limits.** Per peer: 60 messages a minute and 1000 an hour,
   64 KiB each, 10 task offers an hour, 30 board reads a minute. Over the
   limit: refused with `rate_limited`, and logged.
@@ -623,7 +631,7 @@ the status reached there. In short:
 |---|---|
 | peer offline | messages wait in the outbox and go out when it is back; `link_send` says `queued`; `peer list` shows the queue. Planned, not enforced yet: after 7 days undelivered, the sender gets a `jonggrang` message and the envelope is dropped |
 | peer revoked us | the link closes with code `revoked`; the outbox for it is dropped and each waiting sender is told; `peer list` shows `revoked by peer` |
-| we revoked the peer | its links close at once; its next dial is refused with code `revoked` and logged, so a peer that was offline still learns it and stops dialing (it dials only when it has something queued) |
+| we revoked the peer | its links close at once (a bye with code `revoked`). If it was offline, our tunnel daemon dials it to deliver the revoke, retrying with backoff (30 s to 1 h) until it acks or 7 days pass, and `peer list` shows `removing (revoke pending)` meanwhile; a dial from it is refused with code `revoked` too. It applies the revoke as over a live link: `revoked by peer`, its outbox for us dropped, each waiting sender told |
 | a project leaves the daemon's served projects | its messages that already had a `seq` are refused (`project_gone`) and the sender is told; later seqs are not held behind them (the link resyncs). Unnumbered ones wait for the project to come back |
 | version mismatch | the hello carries `v` and `features`. A higher `v`: refused with `upgrade jonggrang on <peer>`. A missing feature (`task` on an older peer): the tools that need it say so; messages still work |
 | peer's address changed | iroh finds it again by id (mDNS, DNS, relay); a lite peer needs `peer add --lite NEWADDR` again, or a saved iroh path |

@@ -22,7 +22,7 @@ use clap::Subcommand;
 use jg_tunnel::ctl;
 use jg_tunnel::mode::Mode;
 use jg_tunnel::peer::{
-    clean_peer_name, peers_path, valid_project, Peer, PeerMode, PeerStore, PeerUri,
+    clean_peer_name, peers_path, valid_project, Peer, PeerMode, PeerStore, PeerUri, RemovedPeer,
 };
 use jg_tunnel::store::{self, Event, TunnelDir};
 use jg_tunnel::Ticket;
@@ -237,8 +237,13 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
             refuse_agent("remove")?;
             let v = remove(&d, &peer)?;
             print(json, &v, || {
+                let told = if v["revoke"] == "pending" {
+                    "; the tunnel daemon tells it (retrying until it acks, at most 7 days)"
+                } else {
+                    ""
+                };
                 format!(
-                    "removed peer {} ({}); its links are closed",
+                    "removed peer {} ({}); its links are closed{told}",
                     v["name"].as_str().unwrap_or(""),
                     short(v["removed"].as_str().unwrap_or(""))
                 )
@@ -778,7 +783,7 @@ pub fn rows(d: &TunnelDir) -> Result<Vec<Value>> {
         None
     };
     let now = store::now();
-    Ok(store
+    let mut out: Vec<Value> = store
         .peers
         .iter()
         .map(|p| {
@@ -789,8 +794,36 @@ pub fn rows(d: &TunnelDir) -> Result<Vec<Value>> {
             });
             row(p, l.as_ref(), live.is_some(), now)
         })
-        .collect())
+        .collect();
+    out.extend(
+        store
+            .pending_revokes()
+            .map(|r| removing_row(r, live.is_some())),
+    );
+    Ok(out)
 }
+
+/// A peer removed here whose revoke the daemon is still delivering.
+fn removing_row(r: &RemovedPeer, daemon: bool) -> Value {
+    json!({
+        "name": r.name,
+        "id": r.id,
+        "granted": null,
+        "received": null,
+        "projects": [],
+        "received_projects": null,
+        "transport": r.transport.clone().unwrap_or_else(|| "iroh".into()),
+        "online": null,
+        "queued": null,
+        "daemon": daemon,
+        "state": REMOVING,
+        "removed": r.at,
+        "revoke": "pending",
+    })
+}
+
+/// `peer list`'s state of a removed peer not yet told.
+pub const REMOVING: &str = "removing (revoke pending)";
 
 fn row(p: &Peer, live: Option<&Value>, daemon: bool, now: u64) -> Value {
     let state = if p.revoked_by_peer {
@@ -899,7 +932,8 @@ pub fn remove(d: &TunnelDir, query: &str) -> Result<Value> {
             .reason("removed with `peer remove`"),
     );
     let live = reload(d);
-    Ok(json!({"removed": p.id, "name": p.name, "daemon_notified": live}))
+    let revoke = (!p.revoked_by_peer).then_some("pending");
+    Ok(json!({"removed": p.id, "name": p.name, "daemon_notified": live, "revoke": revoke}))
 }
 
 /// Renames a peer here (local only). Agents are refused by the caller.

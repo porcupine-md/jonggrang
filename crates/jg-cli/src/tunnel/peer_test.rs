@@ -4,6 +4,7 @@
 //! wires it. A row queued in A's ledger (as `link_send` queues it) leaves
 //! without a `peer_send` call: the poller and the daemon tick dial B.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,8 +14,10 @@ use jg_core::SqliteLedger;
 use jg_link::peer::LedgerPeerIo;
 use jg_link::SqliteInbox;
 use jg_proto::{AgentInfo, Inbox as _, Ledger as _, Role};
-use jg_tunnel::daemon::{Answer, Daemon, DaemonConfig, Decision, Offered, PeerIo, PeerJoin};
-use jg_tunnel::peer::PeerMode;
+use jg_tunnel::daemon::{
+    Answer, Daemon, DaemonConfig, Decision, Offered, PeerIo, PeerJoin, RevokeRetry,
+};
+use jg_tunnel::peer::{peers_path, PeerMode, PeerStore};
 use jg_tunnel::store::TunnelDir;
 use jg_tunnel::tokio;
 use jg_tunnel::Relay;
@@ -44,6 +47,12 @@ fn agent(l: &SqliteLedger, name: &str, role: Role) {
 /// worker-2, its recent projects list naming it, and a daemon wired like
 /// `tunnel up` (roots from that list, poller every 100 ms here).
 async fn server(base: &Path, host: &str, project: &str) -> Server {
+    server_on(base, host, project, "127.0.0.1:0".parse().unwrap()).await
+}
+
+/// [`server`] with its lite listener on `lite` (a restart keeps its
+/// address) and short revoke retries.
+async fn server_on(base: &Path, host: &str, project: &str, lite: SocketAddr) -> Server {
     let home = base.join(host);
     let root = home.join(project);
     std::fs::create_dir_all(&root).unwrap();
@@ -59,7 +68,12 @@ async fn server(base: &Path, host: &str, project: &str) -> Server {
     cfg.address_lookup = false;
     cfg.mdns = false;
     cfg.bind_addr = Some("127.0.0.1:0".parse().unwrap());
-    cfg.lite = vec!["127.0.0.1:0".parse().unwrap()];
+    cfg.lite = vec![lite];
+    cfg.revoke_retry = RevokeRetry {
+        first: Duration::from_millis(100),
+        max: Duration::from_millis(400),
+        window: Duration::from_secs(600),
+    };
     cfg.peer_name = host.into();
     cfg.peer_io = PeerIo {
         outbox: io.outbox(),
@@ -139,13 +153,8 @@ async fn grant(_: Offered) -> std::result::Result<Decision, String> {
     })
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn peer_messages_flow_through_tunnel_daemons_wired_to_the_ledgers() {
-    let t = tempfile::tempdir().unwrap();
-    let a = server(t.path(), "alpha", "api").await;
-    let b = server(t.path(), "beta", "web").await;
-
-    // A invites B as a peer (B may write to `api`); B grants `web`.
+/// A invites B as a peer (B may write to `api`); B grants `web`, over lite.
+async fn pair(a: &Server, b: &Server) {
     let addr = a.d.lite_addrs()[0];
     let mut o = a.d.offer_peer_pair(
         PeerMode::Control,
@@ -172,6 +181,82 @@ async fn peer_messages_flow_through_tunnel_daemons_wired_to_the_ledgers() {
         .await
         .unwrap();
     approver.await.unwrap();
+}
+
+fn tunnel_dir(base: &Path, host: &str) -> TunnelDir {
+    TunnelDir::new(base.join(host).join("tunnel"))
+}
+
+/// A removes B while B's daemon is down. B comes back with nothing queued
+/// (so it never dials A), and A's daemon delivers the revoke: B marks A
+/// revoked by peer, and A's `peer list` stops showing B as removing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoke_reaches_a_peer_that_was_offline() {
+    let t = tempfile::tempdir().unwrap();
+    let a = server(t.path(), "alpha", "api").await;
+    let b = server(t.path(), "beta", "web").await;
+    pair(&a, &b).await;
+    let (aid, bid) = (a.d.id().to_string(), b.d.id().to_string());
+    let b_lite = b.d.lite_addrs()[0];
+    // A dials B over lite only (a restarted B has new iroh ports).
+    let (da, db) = (tunnel_dir(t.path(), "alpha"), tunnel_dir(t.path(), "beta"));
+    PeerStore::update(&peers_path(&da), |s| {
+        s.get_mut(&bid).unwrap().transport = Some("lite".into());
+        Ok(())
+    })
+    .unwrap();
+    b.d.shutdown().await;
+    drop(b);
+
+    let v = crate::peer::remove(&da, "b").unwrap();
+    assert_eq!(v["revoke"], "pending");
+    a.d.reload_peers().unwrap();
+    let removing = || {
+        crate::peer::rows(&da)
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == bid.as_str() && r["state"] == crate::peer::REMOVING)
+    };
+    assert!(removing());
+    let events = |what: &str| {
+        crate::peer::log(&da, 1000)
+            .unwrap()
+            .iter()
+            .filter(|e| e.event == what && e.device.as_deref() == Some(bid.as_str()))
+            .count()
+    };
+    until("A retries while B is down", || events("revoke_retry") > 0).await;
+    assert!(removing());
+
+    // B comes back on the same lite address, nothing queued.
+    let b = server_on(t.path(), "beta", "web", b_lite).await;
+    until("B learns the revoke", || {
+        PeerStore::load(&peers_path(&db))
+            .unwrap()
+            .get(&aid)
+            .is_some_and(|p| p.revoked_by_peer)
+    })
+    .await;
+    until("A sees the ack", || !removing()).await;
+    assert_eq!(events("revoke_sent"), 1);
+    assert_eq!(events("revoke_acked"), 1);
+    assert_eq!(events("revoke_gave_up"), 0);
+    assert!(crate::peer::log(&db, 1000)
+        .unwrap()
+        .iter()
+        .any(|e| e.event == "revoke" && e.device.as_deref() == Some(aid.as_str())));
+
+    a.d.shutdown().await;
+    b.d.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_messages_flow_through_tunnel_daemons_wired_to_the_ledgers() {
+    let t = tempfile::tempdir().unwrap();
+    let a = server(t.path(), "alpha", "api").await;
+    let b = server(t.path(), "beta", "web").await;
+    pair(&a, &b).await;
+
     let (aid, bid) = (a.d.id().to_string(), b.d.id().to_string());
 
     // A's lead writes worker-2@b: queued in the ledger, then delivered.
