@@ -403,3 +403,59 @@ test("connect: an iroh machine with lite addrs is reached over them, in order", 
   await store.saveMachine(m);
   assert.deepEqual((await store.machine("m")).lite, m.lite);
 });
+
+// A result fits a spec result.schema: required keys, types, nested objects.
+function fits(v, s, at = "$") {
+  const types = Array.isArray(s.type) ? s.type : s.type ? [s.type] : [];
+  const is = (t) =>
+    t === "null" ? v === null
+    : t === "array" ? Array.isArray(v)
+    : t === "object" ? v !== null && typeof v === "object" && !Array.isArray(v)
+    : t === "integer" ? Number.isInteger(v)
+    : typeof v === t;
+  assert.ok(types.length === 0 || types.some(is), `${at}: ${JSON.stringify(v)} is not ${types}`);
+  if (Array.isArray(v) && s.items) v.forEach((x, i) => fits(x, s.items, `${at}[${i}]`));
+  if (v && typeof v === "object" && s.properties) {
+    for (const k of s.required ?? []) assert.ok(k in v, `${at}: missing ${k}`);
+    for (const [k, sub] of Object.entries(s.properties)) if (k in v) fits(v[k], sub, `${at}.${k}`);
+  }
+}
+
+test("typed results: recorded responses decode for every tool with a result schema", async () => {
+  const recorded = JSON.parse(
+    readFileSync(join(here, "../../../crates/jonggrang-sdk/tests/data/typed_results.json"), "utf8"),
+  );
+  class Fake extends sdk.ToolMethods {
+    async callTool(name) {
+      return JSON.parse(JSON.stringify(recorded[name]));
+    }
+  }
+  const op = new Fake();
+  const camel = (s) => s.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+  let n = 0;
+  for (const t of spec.operator.tools) {
+    if (!t.result.schema) continue;
+    n++;
+    assert.ok(recorded[t.name], `${t.name}: no recorded result`);
+    const r = await op[camel(t.name)]({});
+    fits(r, t.result.schema, t.name);
+    fits(t.result.example, t.result.schema, `${t.name} example`);
+  }
+  assert.equal(n, 12);
+  const files = await op.filesList();
+  assert.equal(files.entries[0].type, "file");
+  assert.equal(files.next_offset, 2);
+  const st = await op.gitStatus();
+  assert.equal(st.staged[0].from, "src/a.txt");
+  assert.equal(st.branch, null);
+  const d = await op.gitDiff();
+  assert.deepEqual(d.files[0].hunks[0].lines, [" one", "+two"]);
+  const h = await op.hostInfo();
+  assert.equal(h.uptime_secs, null);
+  assert.equal(h.harnesses[1].logged_in, "unknown");
+  const m = await op.sessionMove({ target: "work" });
+  assert.equal(m.moved, "started");
+  const k = await op.sessionKill({ session: "client" });
+  assert.equal(k.deleted, true);
+  assert.equal(k.session.name, "client");
+});

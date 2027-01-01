@@ -181,11 +181,36 @@ pub fn error_code(text: &str) -> &'static str {
     }
 }
 
-/// System uptime in seconds, where the OS tells (Linux `/proc/uptime`).
+/// System uptime in seconds, where the OS tells: Linux `/proc/uptime`,
+/// macOS `sysctl -n kern.boottime`; None elsewhere (host_info's null).
 fn uptime_secs() -> Option<u64> {
+    if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("sysctl")
+            .args(["-n", "kern.boottime"])
+            .output()
+            .ok()?;
+        let boot = boottime_secs(&String::from_utf8_lossy(&out.stdout))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        return Some(now.saturating_sub(boot));
+    }
     let s = std::fs::read_to_string("/proc/uptime").ok()?;
     let f: f64 = s.split_whitespace().next()?.parse().ok()?;
     Some(f as u64)
+}
+
+/// The boot time in `sysctl -n kern.boottime`'s output
+/// (`{ sec = 1798000000, usec = 123 } Thu Dec 31 …`), in Unix seconds.
+pub(crate) fn boottime_secs(s: &str) -> Option<u64> {
+    let rest = &s[s.find("sec =")? + 5..];
+    let num: String = rest
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    num.parse().ok()
 }
 
 fn host_name() -> String {

@@ -385,3 +385,35 @@ fn link_send_reaches_only_peers_in_scope_and_needs_control() {
         .iter()
         .all(|c| !c.iter().any(|x| x == "send")));
 }
+
+#[test]
+fn macos_boottime_parses_and_uptime_is_a_number_on_linux_and_macos() {
+    use crate::operator::boottime_secs;
+    assert_eq!(
+        boottime_secs("{ sec = 1798000000, usec = 123456 } Thu Dec 31 10:00:00 2026\n"),
+        Some(1798000000)
+    );
+    assert_eq!(boottime_secs("garbage"), None);
+    assert_eq!(boottime_secs(""), None);
+    let run = |_: &[String]| -> crate::ToolOut { Err("no cli".into()) };
+    let op = crate::operator::Operator::new(
+        crate::operator::OperatorConfig {
+            mode: crate::operator::Mode::ReadOnly,
+            session: "scratch-uptime".into(),
+            projects: vec![],
+            sessions: vec![],
+            candi_call: false,
+            log_file: None,
+            device: None,
+            webhook: None,
+            confirm_timeout: std::time::Duration::from_secs(120),
+        },
+        &run,
+    );
+    let up = &op.host_info()["uptime_secs"];
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        assert!(up.as_u64().is_some(), "{up}");
+    } else {
+        assert!(up.is_null(), "{up}");
+    }
+}

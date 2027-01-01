@@ -1100,7 +1100,8 @@ exist.
   id of the `host.confirm_pending` / `host.confirm_resolved` events.
 - `host_info` (every mode): host name, jonggrang version, the running
   jonggrang binary's canonical `path`, OS, arch,
-  uptime; in control and full mode also this tunnel device and the names of
+  uptime (`uptime_secs`: Linux from `/proc/uptime`, macOS from
+  `sysctl kern.boottime`, `null` on other OSes); in control and full mode also this tunnel device and the names of
   the other paired devices (names only).
 - The host tools (group `host`) are read-only views of the host's own
   features: `peer_list`, `peer_status`, `tunnel_status` (never the ticket),

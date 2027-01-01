@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from typing import Any, List
 
 import jonggrang_sdk as jg
 from jonggrang_sdk import lite, protocol
@@ -626,3 +627,99 @@ def test_decode_pane_output() -> None:
     assert jg.decode_pane_output({"kind": "new"}) is None
     assert isinstance(jg.decode_pane_output({"kind": "snapshot"}), jg.ProtocolError)
     assert isinstance(jg.decode_pane_output({"kind": "error", "message": "x"}), jg.Refused)
+
+
+# --- typed results ---
+
+RECORDED = json.loads((REPO / "crates/jonggrang-sdk/tests/data/typed_results.json").read_text())
+
+
+class RecordedStream(FakeStream):
+    """Answers each tools/call with the tool's recorded result."""
+
+    async def write(self, data: bytes) -> None:
+        for line in data.splitlines():
+            m = json.loads(line)
+            self.sent.append(m)
+            if "id" not in m:
+                continue
+            if m["method"] == "initialize":
+                r = {"protocolVersion": "2025-06-18", "serverInfo": {"name": "jonggrang-operator"}}
+            else:
+                text = json.dumps(RECORDED[m["params"]["name"]])
+                r = {"content": [{"type": "text", "text": text}], "isError": False}
+            await self.q.put(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}).encode() + b"\n")
+
+
+def fits(v: object, hint: object, at: str) -> None:
+    """`v` fits the TypedDict / typing hint `hint` (keys and types)."""
+    import typing
+
+    origin = typing.get_origin(hint)
+    if origin is typing.Union:
+        errs = []
+        for h in typing.get_args(hint):
+            try:
+                fits(v, h, at)
+                return
+            except AssertionError as e:
+                errs.append(str(e))
+        raise AssertionError(f"{at}: {v!r} fits none of {hint}: {errs}")
+    if hint is type(None):
+        assert v is None, f"{at}: {v!r} is not None"
+    elif origin in (list, List):
+        assert isinstance(v, list), f"{at}: {v!r} is not a list"
+        for i, x in enumerate(v):
+            fits(x, typing.get_args(hint)[0], f"{at}[{i}]")
+    elif isinstance(hint, type) and issubclass(hint, dict) and hasattr(hint, "__required_keys__"):
+        assert isinstance(v, dict), f"{at}: {v!r} is not a dict"
+        for k in hint.__required_keys__:
+            assert k in v, f"{at}: missing {k}"
+        hints = typing.get_type_hints(hint)
+        for k, x in v.items():
+            if k in hints:
+                fits(x, hints[k], f"{at}.{k}")
+    elif hint is int:
+        assert isinstance(v, int) and not isinstance(v, bool), f"{at}: {v!r} is not int"
+    elif hint is Any:
+        pass
+    else:
+        assert isinstance(v, hint), f"{at}: {v!r} is not {hint}"  # type: ignore[arg-type]
+
+
+def test_typed_results_decode_recorded_responses() -> None:
+    import typing
+
+    from jonggrang_sdk import _tools
+
+    typed = {t["name"]: t["result"]["schema"]["title"] for t in SPEC["operator"]["tools"]
+             if t["result"].get("schema")}
+    assert typed == _tools.RESULT_TYPES
+    assert len(typed) == 12
+
+    async def run() -> None:
+        op = await jg.Operator.start(RecordedStream())
+        for name, title in typed.items():
+            cls = getattr(jg, title)
+            assert typing.get_type_hints(getattr(AsyncTools, name))["return"] is cls, name
+            sig = inspect.signature(getattr(op, name))
+            req = {k: "x" for k, p in sig.parameters.items() if p.default is inspect.Parameter.empty}
+            got = await getattr(op, name)(**req)
+            fits(got, cls, name)
+            spec_t = [t for t in SPEC["operator"]["tools"] if t["name"] == name][0]
+            fits(spec_t["result"]["example"], cls, f"{name} example")
+        st = await op.git_status()
+        assert st["staged"][0]["from"] == "src/a.txt" and st["branch"] is None
+        h = await op.host_info()
+        assert h["uptime_secs"] is None and h["harnesses"][1]["logged_in"] == "unknown"
+        m = await op.session_move("work")
+        assert m["moved"] == "started"
+        await op.close()
+
+    asyncio.run(run())
+    # The checker catches a missing key and a wrong type.
+    with pytest.raises(AssertionError, match="missing"):
+        fits({"pattern": "x"}, jg.GrepResult, "$")
+    with pytest.raises(AssertionError, match="line"):
+        fits({"pattern": "x", "path": "", "truncated": False,
+              "matches": [{"path": "a", "line": "1", "text": ""}]}, jg.GrepResult, "$")

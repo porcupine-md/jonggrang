@@ -66,6 +66,10 @@ TYPED = {
     "lease_requests": "LeaseRequests",
 }
 
+# Result types src/api/mod.rs writes by hand: a spec schema title naming
+# one of them reuses it instead of generating a struct.
+HAND = {"SessionList", "SessionInfo", "HarnessInfo"}
+
 # The C SDK's receive timeout per tool, in seconds (the default is the
 # client's timeout_ms, 15 s): tools that start teams or agents take long.
 SLOW = {
@@ -88,11 +92,89 @@ CONFIRM_S = 150
 
 
 def typed_imports():
-    """The result types TYPED names, for generated.rs's `use super::{…}`."""
-    names = set()
+    """The result types TYPED names and HAND types schemas reuse, for
+    generated.rs's `use super::{…}`."""
+    names = set(HAND)
     for t in TYPED.values():
         names.add(t[4:-1] if t.startswith("Vec<") else t)
     return sorted(names)
+
+
+def schema_types(s):
+    """A schema's non-null types and whether it is nullable."""
+    t = s.get("type")
+    ts = t if isinstance(t, list) else ([t] if t else [])
+    return [x for x in ts if x != "null"], "null" in ts
+
+
+def titled(tools):
+    """Every titled object in the result schemas, dependencies first:
+    [(title, schema)]. One title, one shape."""
+    seen = {}
+    order = []
+
+    def walk(s):
+        if not isinstance(s, dict):
+            return
+        for sub in s.get("properties", {}).values():
+            walk(sub)
+        if "items" in s:
+            walk(s["items"])
+        if s.get("type") == "object":
+            title = s.get("title") or sys.exit(f"gen_api: an object without a title in {s}")
+            if title in seen:
+                if seen[title] != s:
+                    sys.exit(f"gen_api: two shapes titled {title}")
+                return
+            seen[title] = s
+            order.append((title, s))
+
+    for t in tools:
+        walk(t["result"].get("schema"))
+    return order
+
+
+def rust_schema_type(s):
+    if s.get("type") == "object":
+        return s["title"]
+    ts, nullable = schema_types(s)
+    if len(ts) != 1:
+        return "Value"
+    base = {
+        "string": "String",
+        "integer": "i64",
+        "number": "f64",
+        "boolean": "bool",
+    }.get(ts[0])
+    if ts[0] == "array":
+        base = f"Vec<{rust_schema_type(s.get('items', {}))}>"
+    if base is None:
+        sys.exit(f"gen_api: result type {s} has no mapping")
+    return f"Option<{base}>" if nullable else base
+
+
+def gen_rust_results(tools):
+    """Structs for the titled result objects (HAND ones excepted)."""
+    o = []
+    for title, s in titled(tools):
+        if title in HAND:
+            continue
+        o.append(rust_doc(s.get("description") or title))
+        o.append("#[non_exhaustive]\n#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]\n")
+        o.append(f"pub struct {title} {{\n")
+        req = set(s.get("required", []))
+        for k, p in s.get("properties", {}).items():
+            ty = rust_schema_type(p)
+            o.append(rust_doc(p.get("description") or k, "    "))
+            if k in req or ty == "Value":
+                o.append("    #[serde(default)]\n")
+            else:
+                if not ty.startswith("Option<"):
+                    ty = f"Option<{ty}>"
+                o.append("    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n")
+            o.append(f"    pub {rust_ident(k)}: {ty},\n")
+        o.append("    /// Fields this SDK does not know yet.\n    #[serde(flatten)]\n    pub extra: Map<String, Value>,\n}\n\n")
+    return "".join(o)
 
 
 def camel(name):
@@ -199,6 +281,8 @@ def rust_output(t):
         return "String", "decode_text(text)"
     if t["name"] in TYPED:
         return TYPED[t["name"]], "decode_json(Self::NAME, text)"
+    if t["result"].get("schema"):
+        return t["result"]["schema"]["title"], "decode_json(Self::NAME, text)"
     return "Value", "decode_value(text)"
 
 
@@ -216,12 +300,14 @@ def gen_rust(groups, tools):
          "//! The generated part of [`crate::api`]: argument structs, [`Tools`] methods and [`TOOLS`].\n\n",
          "#![allow(clippy::too_many_arguments)]\n\n",
          "use serde::{Deserialize, Serialize};\n",
-         "use serde_json::Value;\n\n",
+         "use serde_json::{Map, Value};\n\n",
          "#[allow(unused_imports)]\n",
          "use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};\n",
          "#[allow(unused_imports)]\n",
          "use super::{" + ", ".join(typed_imports()) + "};\n",
          "use crate::error::Result;\n\n"]
+    o.append("// --- typed results (the spec's result.schema) ---\n\n")
+    o.append(gen_rust_results(tools))
 
     # enums
     seen = set()

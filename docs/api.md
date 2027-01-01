@@ -53,7 +53,7 @@ This is the reference of jonggrang's client API: every operator tool with its pa
 | `operator.rpc` | framing, `protocolVersions` (MCP), `methods[]`, JSON-RPC `errors[]` (`code`, `message`, `when`) |
 | `operator.groups[]` | `name`, `description` |
 | `operator.common_errors[]` | `text` (an error result's text, `<x>` a placeholder), `meaning` |
-| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |
+| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`; `schema`: the JSON Schema of the result document for the tools the SDKs type, every object with a `title` the SDKs name their types after, `required` keys always present, nullable values typed `[<type>, "null"]`, unknown keys to be ignored), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |
 | `operator.events[]` | one per `events_wait` event kind: `kind`, `source` (`candi`, `host` or `ledger`), `fields` (the event's fields beyond `kind`; `?` marks an optional one), `notes` |
 | `operator.features[]` | one per user-facing feature: `feature`, `docs` (its page), `api` (the tools or streams that expose it), `local_only` (what must stay on the host, and why; empty when nothing) |
 
@@ -547,6 +547,8 @@ The result text, parsed:
 }
 ```
 
+Typed result: `SessionList` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
+
 ### `session_move`
 
 Move a project's team to another candi session (its space closes here and starts there; tasks and leases are kept). Needs the user's confirm in control mode.
@@ -578,6 +580,8 @@ The result text, parsed:
 }
 ```
 
+Typed result: `SessionMove` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
+
 ### `session_create`
 
 Create a named candi session (stopped; it starts when a team is opened in it or someone attaches). Refused for `default`, a name that exists or a session outside the operator's scope.
@@ -608,6 +612,8 @@ The result text, parsed:
   }
 }
 ```
+
+Typed result: `SessionCreated` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
 
 Errors besides the [common ones](#common-errors):
 
@@ -647,6 +653,8 @@ The result text, parsed:
   }
 }
 ```
+
+Typed result: `SessionRenamed` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
 
 Errors besides the [common ones](#common-errors):
 
@@ -688,6 +696,8 @@ The result text, parsed:
 }
 ```
 
+Typed result: `SessionKilled` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
+
 Errors besides the [common ones](#common-errors):
 
 - `the default session cannot be deleted`
@@ -703,7 +713,7 @@ The host this operator runs on: host name, jonggrang version and binary path, OS
 
 No parameters.
 
-**Result** (json): `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+**Result** (json): `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"host_info"}}
@@ -739,6 +749,8 @@ The result text, parsed:
   "version": "0.9.0"
 }
 ```
+
+Typed result: `HostInfo` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
 
 ## board
 
@@ -3327,6 +3339,8 @@ The result text, parsed:
 }
 ```
 
+Typed result: `FilesList` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
+
 Errors besides the [common ones](#common-errors):
 
 - `no directory <path> in <root>`
@@ -3374,6 +3388,8 @@ The result text, parsed:
   "truncated": false
 }
 ```
+
+Typed result: `GrepResult` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
 
 Errors besides the [common ones](#common-errors):
 
@@ -3427,6 +3443,8 @@ The result text, parsed:
 }
 ```
 
+Typed result: `GitStatus` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
+
 Errors besides the [common ones](#common-errors):
 
 - `<root> is not a git repository`
@@ -3473,6 +3491,8 @@ The result text, parsed:
 }
 ```
 
+Typed result: `GitLog` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
+
 Errors besides the [common ones](#common-errors):
 
 - `<root> is not a git repository`
@@ -3518,6 +3538,8 @@ The result text, parsed:
   "current": "main"
 }
 ```
+
+Typed result: `GitBranches` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
 
 Errors besides the [common ones](#common-errors):
 
@@ -3577,6 +3599,8 @@ The result text, parsed:
   "total_files": 1
 }
 ```
+
+Typed result: `GitDiff` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
 
 Errors besides the [common ones](#common-errors):
 

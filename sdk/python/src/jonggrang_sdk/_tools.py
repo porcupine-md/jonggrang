@@ -5,7 +5,7 @@ docs/api/jonggrang-api.json: do not edit by hand.
 # fmt: off
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Literal, Optional, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Literal, Optional, TypedDict, TypeVar, Union
 
 if TYPE_CHECKING:
     _T = TypeVar('_T')
@@ -113,6 +113,264 @@ TOOLS: Dict[str, Any] = {
     'workspace_focus': (False, True, {'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
     'workspace_list': (True, True, {'project': 'project', 'session': 'session'}),
 }
+
+
+# tool -> the name of its typed result (a TypedDict below)
+RESULT_TYPES: Dict[str, str] = {
+    'files_list': 'FilesList',
+    'git_branches': 'GitBranches',
+    'git_diff': 'GitDiff',
+    'git_log': 'GitLog',
+    'git_status': 'GitStatus',
+    'grep': 'GrepResult',
+    'host_info': 'HostInfo',
+    'session_create': 'SessionCreated',
+    'session_kill': 'SessionKilled',
+    'session_list': 'SessionList',
+    'session_move': 'SessionMove',
+    'session_rename': 'SessionRenamed',
+}
+
+
+class _FileEntryRequired(TypedDict):
+    mtime: Optional[int]
+    name: str
+    path: str
+    type: str
+
+
+class FileEntry(_FileEntryRequired, total=False):
+    """One entry of files_list."""
+    git: str
+    git_changed: bool
+    size: int
+
+
+class _FilesListRequired(TypedDict):
+    depth: int
+    entries: List[FileEntry]
+    offset: int
+    path: str
+    total: int
+
+
+class FilesList(_FilesListRequired, total=False):
+    """files_list: a page of the folder tree."""
+    capped: bool
+    next_offset: int
+
+
+class _GitBranchRequired(TypedDict):
+    ahead: int
+    behind: int
+    commit: str
+    current: bool
+    date: str
+    name: str
+    remote: bool
+    subject: str
+    upstream: Optional[str]
+    upstream_gone: bool
+
+
+class GitBranch(_GitBranchRequired, total=False):
+    """One branch of git_branches."""
+
+
+class _GitBranchesRequired(TypedDict):
+    branches: List[GitBranch]
+    current: Optional[str]
+
+
+class GitBranches(_GitBranchesRequired, total=False):
+    """git_branches: local (and with remotes, remote) branches."""
+
+
+class _GitDiffHunkRequired(TypedDict):
+    header: str
+    lines: List[str]
+    new_lines: int
+    new_start: int
+    old_lines: int
+    old_start: int
+
+
+class GitDiffHunk(_GitDiffHunkRequired, total=False):
+    """One hunk of a diffed file."""
+
+
+_GitDiffFileRequired = TypedDict('_GitDiffFileRequired', {'additions': 'int', 'binary': 'bool', 'deletions': 'int', 'hunks': 'List[GitDiffHunk]', 'path': 'str', 'status': 'str'})
+_GitDiffFileOptional = TypedDict('_GitDiffFileOptional', {'from': 'str', 'truncated': 'bool'}, total=False)
+
+
+class GitDiffFile(_GitDiffFileRequired, _GitDiffFileOptional):
+    """One file of git_diff."""
+
+
+class _GitDiffRequired(TypedDict):
+    against: str
+    files: List[GitDiffFile]
+    offset: int
+    total_files: int
+
+
+class GitDiff(_GitDiffRequired, total=False):
+    """git_diff: a page of changed files with their hunks."""
+    next_offset: int
+
+
+class _GitCommitRequired(TypedDict):
+    author: str
+    commit: str
+    date: str
+    parents: List[str]
+    short: str
+    subject: str
+
+
+class GitCommit(_GitCommitRequired, total=False):
+    """One commit of git_log."""
+
+
+class _GitLogRequired(TypedDict):
+    commits: List[GitCommit]
+    offset: int
+
+
+class GitLog(_GitLogRequired, total=False):
+    """git_log: a page of commits, newest first."""
+    next_offset: int
+
+
+_GitFileChangeRequired = TypedDict('_GitFileChangeRequired', {'path': 'str', 'status': 'str'})
+_GitFileChangeOptional = TypedDict('_GitFileChangeOptional', {'from': 'str'}, total=False)
+
+
+class GitFileChange(_GitFileChangeRequired, _GitFileChangeOptional):
+    """A changed file in git_status."""
+
+
+class _GitStatusRequired(TypedDict):
+    ahead: int
+    behind: int
+    branch: Optional[str]
+    commit: Optional[str]
+    conflicted: List[str]
+    detached: bool
+    staged: List[GitFileChange]
+    unstaged: List[GitFileChange]
+    untracked: List[str]
+    upstream: Optional[str]
+
+
+class GitStatus(_GitStatusRequired, total=False):
+    """git_status: the branch and the changed files (secrets left out)."""
+
+
+class _GrepMatchRequired(TypedDict):
+    line: int
+    path: str
+    text: str
+
+
+class GrepMatch(_GrepMatchRequired, total=False):
+    """One matched line."""
+
+
+class _GrepResultRequired(TypedDict):
+    matches: List[GrepMatch]
+    path: str
+    pattern: str
+    truncated: bool
+
+
+class GrepResult(_GrepResultRequired, total=False):
+    """grep: matched lines (secrets left out)."""
+
+
+class _HarnessInfoRequired(TypedDict):
+    harness: str
+    installed: bool
+    logged_in: Union[bool, str]
+
+
+class HarnessInfo(_HarnessInfoRequired, total=False):
+    """An agent harness on the host."""
+
+
+class _HostInfoRequired(TypedDict):
+    arch: str
+    harnesses: List[HarnessInfo]
+    host: str
+    mode: str
+    os: str
+    path: Optional[str]
+    uptime_secs: Optional[int]
+    version: str
+
+
+class HostInfo(_HostInfoRequired, total=False):
+    """host_info: what the host is."""
+    device: str
+    paired_devices: List[str]
+
+
+class _SessionInfoRequired(TypedDict):
+    default: bool
+    name: str
+    running: bool
+
+
+class SessionInfo(_SessionInfoRequired, total=False):
+    """A candi session as an operator sees it (no socket or config paths)."""
+
+
+class _SessionCreatedRequired(TypedDict):
+    created: bool
+    session: SessionInfo
+
+
+class SessionCreated(_SessionCreatedRequired, total=False):
+    """session_create: the new session."""
+
+
+class _SessionKilledRequired(TypedDict):
+    killed: bool
+    session: SessionInfo
+
+
+class SessionKilled(_SessionKilledRequired, total=False):
+    """session_kill: the session after its server stopped."""
+    deleted: bool
+
+
+class _SessionListRequired(TypedDict):
+    scope: str
+    sessions: List[SessionInfo]
+
+
+class SessionList(_SessionListRequired, total=False):
+    """session_list: candi sessions and the one in scope."""
+
+
+_SessionMoveRequired = TypedDict('_SessionMoveRequired', {'moved': 'Union[bool, str]'})
+_SessionMoveOptional = TypedDict('_SessionMoveOptional', {'changes': 'bool', 'from': 'str', 'lines': 'List[str]', 'log': 'str', 'to': 'str', 'up_exit': 'int', 'workspace': 'str'}, total=False)
+
+
+class SessionMove(_SessionMoveRequired, _SessionMoveOptional):
+    """session_move: the `jonggrang session move --json` document."""
+
+
+_SessionRenamedRequired = TypedDict('_SessionRenamedRequired', {'from': 'str', 'renamed': 'bool', 'session': 'SessionInfo'})
+_SessionRenamedOptional = TypedDict('_SessionRenamedOptional', {}, total=False)
+
+
+class SessionRenamed(_SessionRenamedRequired, _SessionRenamedOptional):
+    """session_rename: the session under its new name."""
+
+
+# What `from jonggrang_sdk import *` and the package re-export.
+__all__ = ['TOOLS', 'RESULT_TYPES', 'FileEntry', 'FilesList', 'GitBranch', 'GitBranches', 'GitDiffHunk', 'GitDiffFile', 'GitDiff', 'GitCommit', 'GitLog', 'GitFileChange', 'GitStatus', 'GrepMatch', 'GrepResult', 'HarnessInfo', 'HostInfo', 'SessionInfo', 'SessionCreated', 'SessionKilled', 'SessionList', 'SessionMove', 'SessionRenamed']
 
 
 class _AgentAddParamsRequired(TypedDict):
@@ -1557,7 +1815,7 @@ class AsyncTools:
         """
         return await self._tool('events_wait', {'cursor': cursor, 'kinds': kinds, 'output': output, 'pane': pane, 'project': project, 'projects': projects, 'session': session, 'timeout': timeout}, True, True)
 
-    async def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    async def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> FilesList:
         """List a folder of a project: entries (folders first) with type, size, mtime and
         git status, walked to `depth`, paged. .git, hidden entries (unless
         include_hidden) and secret files are left out.
@@ -1647,7 +1905,7 @@ class AsyncTools:
         """
         return await self._tool('git_branch_switch', {'branch': branch, 'create': create, 'project': project}, True, True)
 
-    async def git_branches(self, *, project: Optional[str] = None, remotes: Optional[bool] = None) -> Any:
+    async def git_branches(self, *, project: Optional[str] = None, remotes: Optional[bool] = None) -> GitBranches:
         """A project's local branches (and with remotes its remote-tracking ones): current,
         upstream, ahead/behind, last commit.
 
@@ -1683,7 +1941,7 @@ class AsyncTools:
         """
         return await self._tool('git_commit', {'message': message, 'project': project}, True, True)
 
-    async def git_diff(self, *, against: Optional[Literal["head", "staged", "unstaged"]] = None, max_bytes: Optional[int] = None, max_files: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    async def git_diff(self, *, against: Optional[Literal["head", "staged", "unstaged"]] = None, max_bytes: Optional[int] = None, max_files: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> GitDiff:
         """A project's diff as structured JSON: changed files with status, counts and
         hunks, paged by file (offset) and size (max_bytes). Untracked files are not in
         it (see git_status).
@@ -1711,7 +1969,7 @@ class AsyncTools:
         """
         return await self._tool('git_diff', {'against': against, 'max_bytes': max_bytes, 'max_files': max_files, 'offset': offset, 'path': path, 'project': project}, True, True)
 
-    async def git_log(self, *, n: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    async def git_log(self, *, n: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> GitLog:
         """A project's recent commits (newest first), optionally only those touching a
         path. Paged.
 
@@ -1749,7 +2007,7 @@ class AsyncTools:
         """
         return await self._tool('git_stage', {'paths': paths, 'project': project}, True, True)
 
-    async def git_status(self, *, project: Optional[str] = None) -> Any:
+    async def git_status(self, *, project: Optional[str] = None) -> GitStatus:
         """A project's git status: branch, upstream, ahead/behind, staged, unstaged,
         untracked and conflicted files.
 
@@ -1784,7 +2042,7 @@ class AsyncTools:
         """
         return await self._tool('git_unstage', {'paths': paths, 'project': project}, True, True)
 
-    async def grep(self, pattern: str, *, fixed: Optional[bool] = None, ignore_case: Optional[bool] = None, max: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    async def grep(self, pattern: str, *, fixed: Optional[bool] = None, ignore_case: Optional[bool] = None, max: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> GrepResult:
         """Search a project's text files (git grep: tracked and untracked, not ignored;
         binary and secret files skipped). Capped at `max` matches.
 
@@ -1827,7 +2085,7 @@ class AsyncTools:
         """
         return await self._tool('harness_status', {}, True, False)
 
-    async def host_info(self) -> Any:
+    async def host_info(self) -> HostInfo:
         """The host this operator runs on: host name, jonggrang version and binary path, OS
         and architecture, system uptime, the agent harnesses (installed, logged in;
         harness_status has more), and (control and full mode) the names of the tunnel
@@ -1836,11 +2094,11 @@ class AsyncTools:
         Returns: `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?,
         paired_devices?}`: the host's name, its jonggrang version, `path`: the running
         jonggrang binary (canonical absolute path; `null` where the OS does not tell),
-        OS and architecture, system uptime in seconds (`null` where the OS does not
-        tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]`
-        (no version: no command is run), the operator's mode; in control and full mode
-        also this tunnel device (`device`, when the call comes over the tunnel) and the
-        names of the other paired devices.
+        OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS:
+        sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's
+        summary `[{harness, installed, logged_in}]` (no version: no command is run), the
+        operator's mode; in control and full mode also this tunnel device (`device`,
+        when the call comes over the tunnel) and the names of the other paired devices.
 
         Modes: read-only, control, full.
         """
@@ -2703,7 +2961,7 @@ class AsyncTools:
         """
         return await self._tool('review_reject', {'project': project, 'reason': reason, 'task': task}, False, True)
 
-    async def session_create(self, name: str) -> Any:
+    async def session_create(self, name: str) -> SessionCreated:
         """Create a named candi session (stopped; it starts when a team is opened in it or
         someone attaches). Refused for `default`, a name that exists or a session
         outside the operator's scope.
@@ -2720,7 +2978,7 @@ class AsyncTools:
         """
         return await self._tool('session_create', {'name': name}, True, False)
 
-    async def session_kill(self, session: str, *, delete: Optional[bool] = None) -> Any:
+    async def session_kill(self, session: str, *, delete: Optional[bool] = None) -> SessionKilled:
         """Kill a candi session: its server stops and every pane in it exits (teams there
         stop; tasks and leases are kept). `delete: true` also removes a named session's
         directory. Always needs the user's confirm on the host; the default session and
@@ -2743,7 +3001,7 @@ class AsyncTools:
         """
         return await self._tool('session_kill', {'delete': delete, 'session': session}, True, False)
 
-    async def session_list(self) -> Any:
+    async def session_list(self) -> SessionList:
         """candi sessions on this machine (name, running, default) and the one in the
         operator's scope.
 
@@ -2754,7 +3012,7 @@ class AsyncTools:
         """
         return await self._tool('session_list', {}, True, False)
 
-    async def session_move(self, target: str, *, project: Optional[str] = None) -> Any:
+    async def session_move(self, target: str, *, project: Optional[str] = None) -> SessionMove:
         """Move a project's team to another candi session (its space closes here and starts
         there; tasks and leases are kept). Needs the user's confirm in control mode.
 
@@ -2771,7 +3029,7 @@ class AsyncTools:
         """
         return await self._tool('session_move', {'project': project, 'target': target}, True, True)
 
-    async def session_rename(self, session: str, name: str) -> Any:
+    async def session_rename(self, session: str, name: str) -> SessionRenamed:
         """Rename a stopped named candi session. Refused for `default`, the operator's own
         session, a running session or a new name that exists or is outside the scope.
 
@@ -3812,7 +4070,7 @@ class SyncTools:
         """
         return self._run(self._op.events_wait(cursor=cursor, kinds=kinds, output=output, pane=pane, project=project, projects=projects, session=session, timeout=timeout))
 
-    def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> FilesList:
         """List a folder of a project: entries (folders first) with type, size, mtime and
         git status, walked to `depth`, paged. .git, hidden entries (unless
         include_hidden) and secret files are left out.
@@ -3902,7 +4160,7 @@ class SyncTools:
         """
         return self._run(self._op.git_branch_switch(branch=branch, create=create, project=project))
 
-    def git_branches(self, *, project: Optional[str] = None, remotes: Optional[bool] = None) -> Any:
+    def git_branches(self, *, project: Optional[str] = None, remotes: Optional[bool] = None) -> GitBranches:
         """A project's local branches (and with remotes its remote-tracking ones): current,
         upstream, ahead/behind, last commit.
 
@@ -3938,7 +4196,7 @@ class SyncTools:
         """
         return self._run(self._op.git_commit(message=message, project=project))
 
-    def git_diff(self, *, against: Optional[Literal["head", "staged", "unstaged"]] = None, max_bytes: Optional[int] = None, max_files: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    def git_diff(self, *, against: Optional[Literal["head", "staged", "unstaged"]] = None, max_bytes: Optional[int] = None, max_files: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> GitDiff:
         """A project's diff as structured JSON: changed files with status, counts and
         hunks, paged by file (offset) and size (max_bytes). Untracked files are not in
         it (see git_status).
@@ -3966,7 +4224,7 @@ class SyncTools:
         """
         return self._run(self._op.git_diff(against=against, max_bytes=max_bytes, max_files=max_files, offset=offset, path=path, project=project))
 
-    def git_log(self, *, n: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    def git_log(self, *, n: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> GitLog:
         """A project's recent commits (newest first), optionally only those touching a
         path. Paged.
 
@@ -4004,7 +4262,7 @@ class SyncTools:
         """
         return self._run(self._op.git_stage(paths=paths, project=project))
 
-    def git_status(self, *, project: Optional[str] = None) -> Any:
+    def git_status(self, *, project: Optional[str] = None) -> GitStatus:
         """A project's git status: branch, upstream, ahead/behind, staged, unstaged,
         untracked and conflicted files.
 
@@ -4039,7 +4297,7 @@ class SyncTools:
         """
         return self._run(self._op.git_unstage(paths=paths, project=project))
 
-    def grep(self, pattern: str, *, fixed: Optional[bool] = None, ignore_case: Optional[bool] = None, max: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
+    def grep(self, pattern: str, *, fixed: Optional[bool] = None, ignore_case: Optional[bool] = None, max: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> GrepResult:
         """Search a project's text files (git grep: tracked and untracked, not ignored;
         binary and secret files skipped). Capped at `max` matches.
 
@@ -4082,7 +4340,7 @@ class SyncTools:
         """
         return self._run(self._op.harness_status())
 
-    def host_info(self) -> Any:
+    def host_info(self) -> HostInfo:
         """The host this operator runs on: host name, jonggrang version and binary path, OS
         and architecture, system uptime, the agent harnesses (installed, logged in;
         harness_status has more), and (control and full mode) the names of the tunnel
@@ -4091,11 +4349,11 @@ class SyncTools:
         Returns: `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?,
         paired_devices?}`: the host's name, its jonggrang version, `path`: the running
         jonggrang binary (canonical absolute path; `null` where the OS does not tell),
-        OS and architecture, system uptime in seconds (`null` where the OS does not
-        tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]`
-        (no version: no command is run), the operator's mode; in control and full mode
-        also this tunnel device (`device`, when the call comes over the tunnel) and the
-        names of the other paired devices.
+        OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS:
+        sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's
+        summary `[{harness, installed, logged_in}]` (no version: no command is run), the
+        operator's mode; in control and full mode also this tunnel device (`device`,
+        when the call comes over the tunnel) and the names of the other paired devices.
 
         Modes: read-only, control, full.
         """
@@ -4958,7 +5216,7 @@ class SyncTools:
         """
         return self._run(self._op.review_reject(project=project, reason=reason, task=task))
 
-    def session_create(self, name: str) -> Any:
+    def session_create(self, name: str) -> SessionCreated:
         """Create a named candi session (stopped; it starts when a team is opened in it or
         someone attaches). Refused for `default`, a name that exists or a session
         outside the operator's scope.
@@ -4975,7 +5233,7 @@ class SyncTools:
         """
         return self._run(self._op.session_create(name=name))
 
-    def session_kill(self, session: str, *, delete: Optional[bool] = None) -> Any:
+    def session_kill(self, session: str, *, delete: Optional[bool] = None) -> SessionKilled:
         """Kill a candi session: its server stops and every pane in it exits (teams there
         stop; tasks and leases are kept). `delete: true` also removes a named session's
         directory. Always needs the user's confirm on the host; the default session and
@@ -4998,7 +5256,7 @@ class SyncTools:
         """
         return self._run(self._op.session_kill(delete=delete, session=session))
 
-    def session_list(self) -> Any:
+    def session_list(self) -> SessionList:
         """candi sessions on this machine (name, running, default) and the one in the
         operator's scope.
 
@@ -5009,7 +5267,7 @@ class SyncTools:
         """
         return self._run(self._op.session_list())
 
-    def session_move(self, target: str, *, project: Optional[str] = None) -> Any:
+    def session_move(self, target: str, *, project: Optional[str] = None) -> SessionMove:
         """Move a project's team to another candi session (its space closes here and starts
         there; tasks and leases are kept). Needs the user's confirm in control mode.
 
@@ -5026,7 +5284,7 @@ class SyncTools:
         """
         return self._run(self._op.session_move(project=project, target=target))
 
-    def session_rename(self, session: str, name: str) -> Any:
+    def session_rename(self, session: str, name: str) -> SessionRenamed:
         """Rename a stopped named candi session. Refused for `default`, the operator's own
         session, a running session or a new name that exists or is outside the scope.
 

@@ -388,6 +388,12 @@ fn tool_md(out: &mut String, t: &Value) {
         Some(_) => {}
         None => out.push_str("No example: the text is the named command's `--json` document (`jonggrang <command> --help`).\n\n"),
     }
+    if let Some(title) = r["schema"]["title"].as_str() {
+        let _ = writeln!(
+            out,
+            "Typed result: `{title}` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).\n"
+        );
+    }
     let errors: Vec<&str> = t["errors"]
         .as_array()
         .into_iter()
@@ -437,7 +443,7 @@ pub fn api_md() -> String {
 | `operator.rpc` | framing, `protocolVersions` (MCP), `methods[]`, JSON-RPC `errors[]` (`code`, `message`, `when`) |\n\
 | `operator.groups[]` | `name`, `description` |\n\
 | `operator.common_errors[]` | `text` (an error result's text, `<x>` a placeholder), `meaning` |\n\
-| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |\n\
+| `operator.tools[]` | one per tool, in `tools/list` order: `name`, `group`, `description`, `inputSchema` (exactly as `tools/list` returns it), `modes` (the modes that list it), `confirm` (`control`: `never`, `always` with `reason`, or `conditional` with `when`), `result` (`content`: `json` when the text is one JSON document, else `text`; `description`; `example`: a parsed JSON value, a string, or `null`; `schema`: the JSON Schema of the result document for the tools the SDKs type, every object with a `title` the SDKs name their types after, `required` keys always present, nullable values typed `[<type>, \"null\"]`, unknown keys to be ignored), `errors` (tool-specific error texts); `read_only_note` and `listed_when` where they apply; `key_names` on `pane_keys` (`keys[]` and `modifiers[]` with `name` and `aliases`, `function_keys`, `characters`, `rules`) |\n\
 | `operator.events[]` | one per `events_wait` event kind: `kind`, `source` (`candi`, `host` or `ledger`), `fields` (the event's fields beyond `kind`; `?` marks an optional one), `notes` |\n| `operator.features[]` | one per user-facing feature: `feature`, `docs` (its page), `api` (the tools or streams that expose it), `local_only` (what must stay on the host, and why; empty when nothing) |\n\n");
     o.push_str("A typed SDK maps each tool to a method named after `name`, its parameters from `inputSchema`, and parses the result text as JSON when `result.content` is `json`.\n\n");
 

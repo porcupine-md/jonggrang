@@ -446,3 +446,37 @@ fn operator_git_stage_never_stages_secrets() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "conf/ok.txt");
 }
+
+/// What files_list, grep and the git read tools really return fits their
+/// output schemas (the spec's result.schema the SDKs type from), with the
+/// optional keys present: a rename, a new branch, pages, truncation.
+#[test]
+fn operator_files_and_git_results_fit_their_output_schemas() {
+    use crate::operator_spec::schema::{output_schema, violation};
+    let d = tempfile::tempdir().unwrap();
+    let root = repo(d.path());
+    git(&root, &["branch", "side"]);
+    git(&root, &["mv", "src/a.txt", "src/moved.txt"]);
+    std::fs::write(root.join("README.md"), "# proj\nneedle\nmore\n").unwrap();
+    std::fs::write(root.join("src/new.txt"), "needle").unwrap();
+    let r = no_cli;
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![root.clone()]), &r);
+    let calls = [
+        ("files_list", json!({"depth": 3, "limit": 2})),
+        ("files_list", json!({})),
+        ("grep", json!({"pattern": "needle", "max": 1})),
+        ("git_status", json!({})),
+        ("git_log", json!({"n": 1})),
+        ("git_branches", json!({})),
+        ("git_diff", json!({"against": "staged"})),
+        ("git_diff", json!({"max_bytes": 1})),
+        ("host_info", json!({})),
+    ];
+    for (tool, a) in calls {
+        let v = json_of(op.call(tool, &args(a)));
+        let s = output_schema(tool).unwrap();
+        assert_eq!(violation(&v, &s, "$"), None, "{tool}: {v}");
+    }
+    let st = json_of(op.call("git_status", &Map::new()));
+    assert_eq!(st["staged"][0]["from"], "src/a.txt", "{st}");
+}

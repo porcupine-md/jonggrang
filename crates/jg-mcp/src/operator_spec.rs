@@ -8,6 +8,9 @@
 use crate::operator::{tool_defs_all, ToolSpec};
 use serde_json::{json, Value};
 
+#[path = "operator_schema.rs"]
+pub mod schema;
+
 /// When a tool needs the user's confirm in control mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
@@ -112,7 +115,7 @@ pub fn docs() -> Vec<ToolDoc> {
           Always("stops a project's team"), &[]),
         // sessions
         d("host_info", "sessions", "json",
-          "`{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
+          "`{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
           r#"{"host": "workbox", "version": "0.9.0", "path": "/home/me/.local/bin/jonggrang", "os": "linux", "arch": "x86_64", "uptime_secs": 86400, "harnesses": [{"harness": "claude", "installed": true, "logged_in": true}, {"harness": "pi", "installed": false, "logged_in": "unknown"}], "mode": "control", "device": "phone (k3x9…)", "paired_devices": ["laptop"]}"#,
           Never, &[]),
         d("session_list", "sessions", "json",
@@ -448,6 +451,9 @@ pub fn tools_spec() -> Vec<Value> {
                 },
                 "errors": d.errors,
             });
+            if let Some(s) = schema::output_schema(t.name) {
+                v["result"]["schema"] = s;
+            }
             if t.name == "branch" {
                 v["read_only_note"] = json!("read-only mode allows only action list and show");
             }
@@ -713,6 +719,33 @@ mod tests {
             let _ = example_value(d);
         }
         assert_eq!(tools_spec().len(), tools.len());
+    }
+
+    #[test]
+    fn output_schemas_fit_their_examples() {
+        let spec = tools_spec();
+        let mut n = 0;
+        for t in &spec {
+            let Some(s) = t["result"].get("schema") else {
+                continue;
+            };
+            n += 1;
+            assert_eq!(t["result"]["content"], "json", "{}", t["name"]);
+            let ex = &t["result"]["example"];
+            assert!(
+                !ex.is_null(),
+                "{}: a typed result needs an example",
+                t["name"]
+            );
+            assert_eq!(schema::violation(ex, s, "$"), None, "{}", t["name"]);
+            assert!(s["title"].is_string(), "{}", t["name"]);
+        }
+        assert_eq!(n, 12);
+        // The checker catches a missing key and a wrong type.
+        let s = schema::output_schema("grep").unwrap();
+        assert!(schema::violation(&json!({"pattern": "x"}), &s, "$").is_some());
+        let bad = json!({"pattern": "x", "path": "", "matches": [{"path": "a", "line": "1", "text": ""}], "truncated": false});
+        assert!(schema::violation(&bad, &s, "$").unwrap().contains("line"));
     }
 
     #[test]

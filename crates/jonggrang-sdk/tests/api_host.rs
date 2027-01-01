@@ -83,11 +83,11 @@ async fn one_call_per_group_in_control_mode() {
     assert_eq!(g.mode, jonggrang_sdk::Mode::Control);
     assert_eq!(op.mode(), Some(jonggrang_sdk::Mode::Control));
     let info = api.host_info().await.unwrap();
-    assert_eq!(info["mode"], "control");
-    assert!(info["paired_devices"].is_array(), "{info}");
+    assert_eq!(info.mode, "control");
+    assert!(info.paired_devices.is_some(), "{info:?}");
     assert!(
-        info["device"].as_str().unwrap().starts_with("api device"),
-        "{info}"
+        info.device.as_deref().unwrap().starts_with("api device"),
+        "{info:?}"
     );
 
     // board, scoped to a project by the handle
@@ -238,7 +238,7 @@ async fn read_only_refuses_write_tools_and_lists_only_read_tools() {
     assert_eq!(e.code(), "mode");
     assert_eq!(op.mode(), Some(jonggrang_sdk::Mode::ReadOnly));
     let info = op.api().host_info().await.unwrap();
-    assert!(info.get("paired_devices").is_none(), "{info}");
+    assert!(info.paired_devices.is_none(), "{info:?}");
     let e = op
         .api()
         .pane_send("w1:p1", "ls")

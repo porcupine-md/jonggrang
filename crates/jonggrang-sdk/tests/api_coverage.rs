@@ -226,3 +226,113 @@ fn typed_results_carry_the_spec_example_fields() {
     assert_eq!(t.answers.max_agents, Some(6));
     assert_eq!(t.answers.lead, "claude");
 }
+
+/// A recorded result of `tool` from tests/data/typed_results.json.
+fn recorded(tool: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/typed_results.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    v[tool].to_string()
+}
+
+#[test]
+fn every_tool_with_a_result_schema_decodes_typed() {
+    let spec = spec();
+    for t in spec["operator"]["tools"].as_array().unwrap() {
+        let name = t["name"].as_str().unwrap();
+        let Some(title) = t["result"]["schema"]["title"].as_str() else {
+            continue;
+        };
+        let info = ToolInfo::get(name).unwrap();
+        assert_eq!(info.output, title, "{name}: typed as its schema's title");
+        let r = api::__decode(name, recorded(name)).unwrap();
+        assert!(
+            r.is_ok(),
+            "{name}: the recorded result does not decode: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn recorded_results_decode_into_their_fields() {
+    use api::Tool;
+    let f = api::FilesListArgs::decode(recorded("files_list")).unwrap();
+    assert_eq!((f.total, f.next_offset, f.capped), (7, Some(2), Some(true)));
+    assert_eq!(f.entries[0].r#type, "file");
+    assert_eq!(f.entries[0].size, Some(21));
+    assert_eq!(f.entries[0].git.as_deref(), Some(" M"));
+    assert_eq!(f.entries[1].git_changed, Some(true));
+    assert_eq!(f.entries[1].size, None);
+
+    let g = api::GrepArgs::decode(recorded("grep")).unwrap();
+    assert!(g.truncated);
+    assert_eq!(
+        (g.matches[0].path.as_str(), g.matches[0].line),
+        ("README.md", 2)
+    );
+
+    let s = api::GitStatusArgs::decode(recorded("git_status")).unwrap();
+    assert!(s.detached);
+    assert_eq!(s.branch, None);
+    assert_eq!(s.staged[0].from.as_deref(), Some("src/a.txt"));
+    assert_eq!(s.unstaged[0].status, "modified");
+    assert_eq!(s.untracked, ["src/new.txt"]);
+
+    let l = api::GitLogArgs::decode(recorded("git_log")).unwrap();
+    assert_eq!(l.commits[0].short, "3d0fa85");
+    assert!(l.commits[0].parents.is_empty());
+    assert_eq!(l.next_offset, Some(1));
+
+    let b = api::GitBranchesArgs::decode(recorded("git_branches")).unwrap();
+    assert_eq!(b.current.as_deref(), Some("main"));
+    assert!(b.branches[1].upstream_gone);
+    assert_eq!((b.branches[1].ahead, b.branches[1].behind), (2, 1));
+
+    let d = api::GitDiffArgs::decode(recorded("git_diff")).unwrap();
+    assert_eq!(d.total_files, 2);
+    let file = &d.files[0];
+    assert_eq!(file.from.as_deref(), Some("src/a.txt"));
+    assert_eq!(file.truncated, Some(true));
+    assert_eq!(file.hunks[0].lines, [" one", "+two"]);
+    assert_eq!(file.hunks[0].new_lines, 2);
+
+    let h = api::HostInfoArgs::decode(recorded("host_info")).unwrap();
+    assert_eq!(h.os, "macos");
+    assert_eq!((h.uptime_secs, h.path.as_deref()), (None, None));
+    assert_eq!(h.harnesses[1].logged_in, serde_json::json!("unknown"));
+    assert_eq!(
+        (h.device.as_deref(), h.paired_devices.as_ref()),
+        (None, None)
+    );
+    let h = api::HostInfoArgs::decode(example("host_info")).unwrap();
+    assert_eq!(h.uptime_secs, Some(86400));
+    assert_eq!(h.paired_devices.unwrap(), ["laptop"]);
+
+    let l = api::SessionListArgs::decode(recorded("session_list")).unwrap();
+    assert!(l.sessions[0].default);
+    let m = api::SessionMoveArgs::decode(recorded("session_move")).unwrap();
+    assert_eq!(m.moved, serde_json::json!("started"));
+    assert_eq!(
+        m.log.as_deref(),
+        Some("/home/me/.local/state/jonggrang/move.log")
+    );
+    let m = api::SessionMoveArgs::decode(example("session_move")).unwrap();
+    assert_eq!((m.moved, m.up_exit), (serde_json::json!(true), Some(0)));
+    let c = api::SessionCreateArgs::decode(recorded("session_create")).unwrap();
+    assert!(c.created);
+    assert_eq!(c.session.name, "work");
+    let r = api::SessionRenameArgs::decode(recorded("session_rename")).unwrap();
+    assert_eq!(
+        (r.from.as_str(), r.session.name.as_str()),
+        ("work", "client")
+    );
+    let k = api::SessionKillArgs::decode(recorded("session_kill")).unwrap();
+    assert!(!k.killed);
+    assert_eq!(k.deleted, Some(true));
+
+    // Unknown keys land in extra, not an error.
+    let g = api::GrepArgs::decode(
+        r#"{"pattern": "x", "path": "", "matches": [], "truncated": false, "took_ms": 3}"#.into(),
+    )
+    .unwrap();
+    assert_eq!(g.extra["took_ms"], 3);
+}

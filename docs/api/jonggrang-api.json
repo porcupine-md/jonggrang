@@ -826,6 +826,49 @@
                 "running": false
               }
             ]
+          },
+          "schema": {
+            "description": "session_list: candi sessions and the one in scope.",
+            "properties": {
+              "scope": {
+                "description": "The operator's session.",
+                "type": "string"
+              },
+              "sessions": {
+                "description": "The sessions.",
+                "items": {
+                  "description": "A candi session as an operator sees it (no socket or config paths).",
+                  "properties": {
+                    "default": {
+                      "description": "Whether it is the default session.",
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "description": "Its name.",
+                      "type": "string"
+                    },
+                    "running": {
+                      "description": "Whether its server runs.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "running",
+                    "default"
+                  ],
+                  "title": "SessionInfo",
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "scope",
+              "sessions"
+            ],
+            "title": "SessionList",
+            "type": "object"
           }
         }
       },
@@ -868,6 +911,54 @@
             "to": "work",
             "up_exit": 0,
             "workspace": "w1"
+          },
+          "schema": {
+            "description": "session_move: the `jonggrang session move --json` document.",
+            "properties": {
+              "changes": {
+                "description": "false: nothing to do (see lines).",
+                "type": "boolean"
+              },
+              "from": {
+                "description": "The session it left.",
+                "type": "string"
+              },
+              "lines": {
+                "description": "Why nothing was done.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "log": {
+                "description": "With moved \"started\": the move's log file.",
+                "type": "string"
+              },
+              "moved": {
+                "description": "true: moved; false: failed or nothing to do; \"started\": the move runs detached (the operator runs inside the source session).",
+                "type": [
+                  "boolean",
+                  "string"
+                ]
+              },
+              "to": {
+                "description": "The session it moved to.",
+                "type": "string"
+              },
+              "up_exit": {
+                "description": "The exit code of `jonggrang up` in the new session.",
+                "type": "integer"
+              },
+              "workspace": {
+                "description": "Its workspace.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "moved"
+            ],
+            "title": "SessionMove",
+            "type": "object"
           }
         }
       },
@@ -910,6 +1001,45 @@
               "name": "work",
               "running": false
             }
+          },
+          "schema": {
+            "description": "session_create: the new session.",
+            "properties": {
+              "created": {
+                "description": "Always true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A candi session as an operator sees it (no socket or config paths).",
+                "properties": {
+                  "default": {
+                    "description": "Whether it is the default session.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Its name.",
+                    "type": "string"
+                  },
+                  "running": {
+                    "description": "Whether its server runs.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "running",
+                  "default"
+                ],
+                "title": "SessionInfo",
+                "type": "object"
+              }
+            },
+            "required": [
+              "created",
+              "session"
+            ],
+            "title": "SessionCreated",
+            "type": "object"
           }
         }
       },
@@ -960,6 +1090,50 @@
               "name": "client-a",
               "running": false
             }
+          },
+          "schema": {
+            "description": "session_rename: the session under its new name.",
+            "properties": {
+              "from": {
+                "description": "Its old name.",
+                "type": "string"
+              },
+              "renamed": {
+                "description": "Always true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A candi session as an operator sees it (no socket or config paths).",
+                "properties": {
+                  "default": {
+                    "description": "Whether it is the default session.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Its name.",
+                    "type": "string"
+                  },
+                  "running": {
+                    "description": "Whether its server runs.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "running",
+                  "default"
+                ],
+                "title": "SessionInfo",
+                "type": "object"
+              }
+            },
+            "required": [
+              "renamed",
+              "from",
+              "session"
+            ],
+            "title": "SessionRenamed",
+            "type": "object"
           }
         }
       },
@@ -1007,6 +1181,49 @@
               "name": "work",
               "running": false
             }
+          },
+          "schema": {
+            "description": "session_kill: the session after its server stopped.",
+            "properties": {
+              "deleted": {
+                "description": "delete removed it.",
+                "type": "boolean"
+              },
+              "killed": {
+                "description": "Its server was stopped (false: it was not running and delete removed it).",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A candi session as an operator sees it (no socket or config paths).",
+                "properties": {
+                  "default": {
+                    "description": "Whether it is the default session.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Its name.",
+                    "type": "string"
+                  },
+                  "running": {
+                    "description": "Whether its server runs.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "running",
+                  "default"
+                ],
+                "title": "SessionInfo",
+                "type": "object"
+              }
+            },
+            "required": [
+              "killed",
+              "session"
+            ],
+            "title": "SessionKilled",
+            "type": "object"
           }
         }
       },
@@ -1760,7 +1977,7 @@
         "name": "host_info",
         "result": {
           "content": "json",
-          "description": "`{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
+          "description": "`{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
           "example": {
             "arch": "x86_64",
             "device": "phone (k3x9…)",
@@ -1785,6 +2002,99 @@
             "path": "/home/me/.local/bin/jonggrang",
             "uptime_secs": 86400,
             "version": "0.9.0"
+          },
+          "schema": {
+            "description": "host_info: what the host is.",
+            "properties": {
+              "arch": {
+                "description": "x86_64, aarch64 …",
+                "type": "string"
+              },
+              "device": {
+                "description": "This tunnel device (control and full mode, over the tunnel).",
+                "type": "string"
+              },
+              "harnesses": {
+                "description": "harness_status's summary.",
+                "items": {
+                  "description": "An agent harness on the host.",
+                  "properties": {
+                    "harness": {
+                      "description": "claude, codex, pi or opencode.",
+                      "type": "string"
+                    },
+                    "installed": {
+                      "description": "Found on $PATH.",
+                      "type": "boolean"
+                    },
+                    "logged_in": {
+                      "description": "true, false or \"unknown\".",
+                      "type": [
+                        "boolean",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "harness",
+                    "installed",
+                    "logged_in"
+                  ],
+                  "title": "HarnessInfo",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "host": {
+                "description": "The host name.",
+                "type": "string"
+              },
+              "mode": {
+                "description": "The operator's mode: read-only, control or full.",
+                "type": "string"
+              },
+              "os": {
+                "description": "linux, macos …",
+                "type": "string"
+              },
+              "paired_devices": {
+                "description": "The other paired devices (control and full mode).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "The running jonggrang binary, or null.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "uptime_secs": {
+                "description": "System uptime in seconds: Linux and macOS; null elsewhere.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "Its jonggrang version.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "host",
+              "version",
+              "path",
+              "os",
+              "arch",
+              "uptime_secs",
+              "harnesses",
+              "mode"
+            ],
+            "title": "HostInfo",
+            "type": "object"
           }
         }
       },
@@ -4498,6 +4808,92 @@
             "offset": 0,
             "path": "src",
             "total": 2
+          },
+          "schema": {
+            "description": "files_list: a page of the folder tree.",
+            "properties": {
+              "capped": {
+                "description": "The walk stopped at its entry cap.",
+                "type": "boolean"
+              },
+              "depth": {
+                "description": "Levels walked.",
+                "type": "integer"
+              },
+              "entries": {
+                "description": "This page: folders first, then by name.",
+                "items": {
+                  "description": "One entry of files_list.",
+                  "properties": {
+                    "git": {
+                      "description": "git's two-letter status (`??` untracked) when it changed.",
+                      "type": "string"
+                    },
+                    "git_changed": {
+                      "description": "A folder holding a changed file.",
+                      "type": "boolean"
+                    },
+                    "mtime": {
+                      "description": "Unix seconds it was modified, or null.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "description": "The file name.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "Relative to the project root.",
+                      "type": "string"
+                    },
+                    "size": {
+                      "description": "Bytes (files only).",
+                      "type": "integer"
+                    },
+                    "type": {
+                      "description": "file, dir or symlink.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "name",
+                    "type",
+                    "mtime"
+                  ],
+                  "title": "FileEntry",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_offset": {
+                "description": "The next page's offset, when there is one.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The first entry of this page.",
+                "type": "integer"
+              },
+              "path": {
+                "description": "The folder listed, relative to the root.",
+                "type": "string"
+              },
+              "total": {
+                "description": "Entries walked in all.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path",
+              "depth",
+              "total",
+              "offset",
+              "entries"
+            ],
+            "title": "FilesList",
+            "type": "object"
           }
         }
       },
@@ -4565,6 +4961,59 @@
             "path": "",
             "pattern": "MIN",
             "truncated": false
+          },
+          "schema": {
+            "description": "grep: matched lines (secrets left out).",
+            "properties": {
+              "matches": {
+                "description": "The matches.",
+                "items": {
+                  "description": "One matched line.",
+                  "properties": {
+                    "line": {
+                      "description": "Line number, from 1.",
+                      "type": "integer"
+                    },
+                    "path": {
+                      "description": "Relative to the project root.",
+                      "type": "string"
+                    },
+                    "text": {
+                      "description": "The line (shortened past 400 characters).",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "line",
+                    "text"
+                  ],
+                  "title": "GrepMatch",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "The folder searched, relative to the root.",
+                "type": "string"
+              },
+              "pattern": {
+                "description": "The pattern searched.",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "More matches than max.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "pattern",
+              "path",
+              "matches",
+              "truncated"
+            ],
+            "title": "GrepResult",
+            "type": "object"
           }
         }
       },
@@ -4615,6 +5064,126 @@
               "notes.txt"
             ],
             "upstream": "origin/main"
+          },
+          "schema": {
+            "description": "git_status: the branch and the changed files (secrets left out).",
+            "properties": {
+              "ahead": {
+                "description": "Commits ahead of the upstream.",
+                "type": "integer"
+              },
+              "behind": {
+                "description": "Commits behind the upstream.",
+                "type": "integer"
+              },
+              "branch": {
+                "description": "The branch; null when detached or outside a branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "commit": {
+                "description": "HEAD's commit; null before the first commit.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "conflicted": {
+                "description": "Paths with merge conflicts.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "detached": {
+                "description": "HEAD is detached.",
+                "type": "boolean"
+              },
+              "staged": {
+                "description": "Changes in the index.",
+                "items": {
+                  "description": "A changed file in git_status.",
+                  "properties": {
+                    "from": {
+                      "description": "The original path of a rename or copy.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "Relative to the project root.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "modified, added, deleted, renamed, copied, typechange, conflicted or changed.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "status"
+                  ],
+                  "title": "GitFileChange",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "unstaged": {
+                "description": "Changes in the work tree.",
+                "items": {
+                  "description": "A changed file in git_status.",
+                  "properties": {
+                    "from": {
+                      "description": "The original path of a rename or copy.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "Relative to the project root.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "modified, added, deleted, renamed, copied, typechange, conflicted or changed.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "status"
+                  ],
+                  "title": "GitFileChange",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "untracked": {
+                "description": "Untracked paths.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "upstream": {
+                "description": "The upstream branch, or null.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "branch",
+              "detached",
+              "commit",
+              "upstream",
+              "ahead",
+              "behind",
+              "staged",
+              "unstaged",
+              "untracked",
+              "conflicted"
+            ],
+            "title": "GitStatus",
+            "type": "object"
           }
         }
       },
@@ -4675,6 +5244,71 @@
             ],
             "next_offset": 30,
             "offset": 0
+          },
+          "schema": {
+            "description": "git_log: a page of commits, newest first.",
+            "properties": {
+              "commits": {
+                "description": "The commits.",
+                "items": {
+                  "description": "One commit of git_log.",
+                  "properties": {
+                    "author": {
+                      "description": "Author name.",
+                      "type": "string"
+                    },
+                    "commit": {
+                      "description": "Full hash.",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "Author date, ISO 8601.",
+                      "type": "string"
+                    },
+                    "parents": {
+                      "description": "Parent hashes.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "short": {
+                      "description": "Abbreviated hash.",
+                      "type": "string"
+                    },
+                    "subject": {
+                      "description": "The subject line.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "commit",
+                    "short",
+                    "author",
+                    "date",
+                    "parents",
+                    "subject"
+                  ],
+                  "title": "GitCommit",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_offset": {
+                "description": "The next page's offset, when the page was full.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Commits skipped.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "offset",
+              "commits"
+            ],
+            "title": "GitLog",
+            "type": "object"
           }
         }
       },
@@ -4727,6 +5361,90 @@
               }
             ],
             "current": "main"
+          },
+          "schema": {
+            "description": "git_branches: local (and with remotes, remote) branches.",
+            "properties": {
+              "branches": {
+                "description": "The branches.",
+                "items": {
+                  "description": "One branch of git_branches.",
+                  "properties": {
+                    "ahead": {
+                      "description": "Commits ahead of the upstream.",
+                      "type": "integer"
+                    },
+                    "behind": {
+                      "description": "Commits behind the upstream.",
+                      "type": "integer"
+                    },
+                    "commit": {
+                      "description": "Its commit, abbreviated.",
+                      "type": "string"
+                    },
+                    "current": {
+                      "description": "The checked-out branch.",
+                      "type": "boolean"
+                    },
+                    "date": {
+                      "description": "Committer date, ISO 8601.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Short name (remote ones as origin/x).",
+                      "type": "string"
+                    },
+                    "remote": {
+                      "description": "A remote-tracking branch.",
+                      "type": "boolean"
+                    },
+                    "subject": {
+                      "description": "Its commit's subject.",
+                      "type": "string"
+                    },
+                    "upstream": {
+                      "description": "Its upstream, or null.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "upstream_gone": {
+                      "description": "The upstream was deleted.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "remote",
+                    "current",
+                    "commit",
+                    "upstream",
+                    "upstream_gone",
+                    "ahead",
+                    "behind",
+                    "date",
+                    "subject"
+                  ],
+                  "title": "GitBranch",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "current": {
+                "description": "The checked-out branch; null when detached.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "current",
+              "branches"
+            ],
+            "title": "GitBranches",
+            "type": "object"
           }
         }
       },
@@ -4813,6 +5531,128 @@
             ],
             "offset": 0,
             "total_files": 1
+          },
+          "schema": {
+            "description": "git_diff: a page of changed files with their hunks.",
+            "properties": {
+              "against": {
+                "description": "head, staged, unstaged or the ref compared with.",
+                "type": "string"
+              },
+              "files": {
+                "description": "This page.",
+                "items": {
+                  "description": "One file of git_diff.",
+                  "properties": {
+                    "additions": {
+                      "description": "Lines added.",
+                      "type": "integer"
+                    },
+                    "binary": {
+                      "description": "A binary file (no hunks).",
+                      "type": "boolean"
+                    },
+                    "deletions": {
+                      "description": "Lines removed.",
+                      "type": "integer"
+                    },
+                    "from": {
+                      "description": "The original path of a rename or copy.",
+                      "type": "string"
+                    },
+                    "hunks": {
+                      "description": "Its hunks (cut at max_bytes).",
+                      "items": {
+                        "description": "One hunk of a diffed file.",
+                        "properties": {
+                          "header": {
+                            "description": "The @@ line.",
+                            "type": "string"
+                          },
+                          "lines": {
+                            "description": "The lines, each with its ' ', '+' or '-' prefix.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "new_lines": {
+                            "description": "New line count.",
+                            "type": "integer"
+                          },
+                          "new_start": {
+                            "description": "First new line.",
+                            "type": "integer"
+                          },
+                          "old_lines": {
+                            "description": "Old line count.",
+                            "type": "integer"
+                          },
+                          "old_start": {
+                            "description": "First old line.",
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "header",
+                          "old_start",
+                          "old_lines",
+                          "new_start",
+                          "new_lines",
+                          "lines"
+                        ],
+                        "title": "GitDiffHunk",
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "path": {
+                      "description": "Relative to the project root.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "modified, added, deleted, renamed, copied, typechange or changed.",
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "description": "Its hunks were cut at max_bytes.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "status",
+                    "binary",
+                    "additions",
+                    "deletions",
+                    "hunks"
+                  ],
+                  "title": "GitDiffFile",
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_offset": {
+                "description": "The next page's offset, when there is one.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The first file of this page.",
+                "type": "integer"
+              },
+              "total_files": {
+                "description": "Changed files in all.",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "against",
+              "total_files",
+              "offset",
+              "files"
+            ],
+            "title": "GitDiff",
+            "type": "object"
           }
         }
       },

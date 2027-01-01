@@ -549,3 +549,28 @@ fn project_scoped_operator_cannot_kill_or_rename_another_projects_session() {
         ]
     );
 }
+
+/// The session tools' results fit their output schemas (the spec's
+/// result.schema the SDKs type from).
+#[test]
+fn session_results_fit_their_output_schemas() {
+    use crate::operator_spec::schema::{output_schema, violation};
+    let fake = fake();
+    let run = |x: &[String]| fake.run(x);
+    let op = Operator::new(mode_cfg(Mode::Full, &[]), &run);
+    let calls = [
+        ("session_list", json!({})),
+        ("session_create", json!({"name": "work"})),
+        (
+            "session_rename",
+            json!({"session": "work", "name": "client"}),
+        ),
+        ("session_kill", json!({"session": "client"})),
+        ("session_kill", json!({"session": "client", "delete": true})),
+    ];
+    for (tool, a) in calls {
+        let v: Value = serde_json::from_str(&op.call(tool, &args(a)).unwrap()).unwrap();
+        let s = output_schema(tool).unwrap();
+        assert_eq!(violation(&v, &s, "$"), None, "{tool}: {v}");
+    }
+}

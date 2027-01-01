@@ -474,6 +474,19 @@ op.run(TaskCancelArgs::new("duplicate", "t7").replaced_by("t3")).await?;
   yet land in `extra`), `String` for tools that answer plain
   text (`task_add`, review approve/reject, `pane_read`, `diff`, `files_read`, the
   `(ok)` tools), and `serde_json::Value` for the rest.
+- Results generated from the spec's `result.schema` (the JSON Schema a
+  tool's result has; every object's `title` names its type in all SDKs):
+  `files_list` → `FilesList` (`FileEntry`s), `grep` → `GrepResult`
+  (`GrepMatch`es), `git_status` → `GitStatus` (`GitFileChange`s),
+  `git_log` → `GitLog` (`GitCommit`s), `git_branches` → `GitBranches`
+  (`GitBranch`es), `git_diff` → `GitDiff` (`GitDiffFile`s with
+  `GitDiffHunk`s), `host_info` → `HostInfo` (`uptime_secs`: null on an OS
+  other than Linux and macOS), `session_list` → `SessionList`,
+  `session_move` → `SessionMove` (`moved` is a `Value`: true, false or
+  `"started"`), `session_create` → `SessionCreated`, `session_rename` →
+  `SessionRenamed`, `session_kill` → `SessionKilled`. Optional keys are
+  `Option`s; unknown keys land in `extra`. A field of mixed type is a
+  `Value`.
 - `api::TOOLS` lists every tool with its group, modes, confirm rule and
   arguments (`ToolInfo::get("team_down")`).
 - Refusals are errors: `Error::ModeTooLow` for a write tool on a
@@ -857,7 +870,10 @@ for await (const ev of op.events({ kinds: ["task"] })) console.log(ev);
 ```
 
 Every spec tool has a typed method (`task_add` becomes `taskAdd`),
-generated into `src/tools.gen.ts` by `npm run gen`. `npm run build`
+generated into `src/tools.gen.ts` by `npm run gen`. Tools with a `result.schema` in
+the spec resolve to generated interfaces named after its titles
+(`gitStatus()` → `GitStatus`, `hostInfo()` → `HostInfo` …, the same names as
+the Rust SDK); the others to `JsonValue` or `string`. `npm run build`
 fails while that file is out of date with the spec. Errors are
 `JonggrangError` values whose `kind` mirrors the Rust SDK's variants.
 Granted mode, error codes, confirm notices and `hostInfo()`:
@@ -953,6 +969,10 @@ with SyncClient.from_dir("~/.config/my-app/jonggrang") as c:
     op.close()
 ```
 
+Tools with a `result.schema` in the spec return a `TypedDict` named after
+its title (`git_status()` → `GitStatus`, `host_info()` → `HostInfo` …, the
+same names as the Rust SDK; a plain `dict` at runtime, exported from
+`jonggrang_sdk`, `RESULT_TYPES` maps tool → type name); the others `Any`.
 Every spec tool has a typed method with a `TypedDict` of its parameters
 and the spec's text as its docstring, generated into
 `src/jonggrang_sdk/_tools.py` by `python3 scripts/gen.py`; `call(name,

@@ -18,7 +18,8 @@ On the same machine (or through ssh), :func:`spawn_operator` runs
 The blocking API is :class:`SyncClient`. See sdk/python/README.md.
 """
 
-from ._tools import TOOLS
+from . import _tools
+from ._tools import *  # noqa: F401,F403 (TOOLS, RESULT_TYPES and the typed results)
 from .client import PAIR_STATES, Client, parse_host_id, with_backoff
 from .errors import (
     Cancelled,
@@ -96,3 +97,4 @@ __all__ = [
     "with_backoff",
     "__version__",
 ]
+__all__ += [n for n in _tools.__all__ if n not in __all__]

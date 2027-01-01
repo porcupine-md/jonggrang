@@ -4,17 +4,482 @@
 #![allow(clippy::too_many_arguments)]
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[allow(unused_imports)]
 use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};
 #[allow(unused_imports)]
 use super::{
-    AgentLaunch, AgentStopped, BoardStatus, EventsPage, HarnessList, LayoutInfo, LeaseRequests,
-    MemoryHit, MemoryView, PaneList, ProjectList, PromptQueue, PromptResult, ReviewQueue,
-    SessionList, TabList, TaskDetail, TaskSummary, TeamConfig, TranscriptPage, WorkspaceList,
+    AgentLaunch, AgentStopped, BoardStatus, EventsPage, HarnessInfo, HarnessList, LayoutInfo,
+    LeaseRequests, MemoryHit, MemoryView, PaneList, ProjectList, PromptQueue, PromptResult,
+    ReviewQueue, SessionInfo, SessionList, TabList, TaskDetail, TaskSummary, TeamConfig,
+    TranscriptPage, WorkspaceList,
 };
 use crate::error::Result;
+
+// --- typed results (the spec's result.schema) ---
+
+/// session_move: the `jonggrang session move --json` document.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionMove {
+    /// false: nothing to do (see lines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<bool>,
+    /// The session it left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#from: Option<String>,
+    /// Why nothing was done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<String>>,
+    /// With moved "started": the move's log file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// true: moved; false: failed or nothing to do; "started": the move runs detached (the operator runs inside the source session).
+    #[serde(default)]
+    pub moved: Value,
+    /// The session it moved to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The exit code of `jonggrang up` in the new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_exit: Option<i64>,
+    /// Its workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// session_create: the new session.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionCreated {
+    /// Always true.
+    #[serde(default)]
+    pub created: bool,
+    /// A candi session as an operator sees it (no socket or config paths).
+    #[serde(default)]
+    pub session: SessionInfo,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// session_rename: the session under its new name.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionRenamed {
+    /// Its old name.
+    #[serde(default)]
+    pub r#from: String,
+    /// Always true.
+    #[serde(default)]
+    pub renamed: bool,
+    /// A candi session as an operator sees it (no socket or config paths).
+    #[serde(default)]
+    pub session: SessionInfo,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// session_kill: the session after its server stopped.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionKilled {
+    /// delete removed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
+    /// Its server was stopped (false: it was not running and delete removed it).
+    #[serde(default)]
+    pub killed: bool,
+    /// A candi session as an operator sees it (no socket or config paths).
+    #[serde(default)]
+    pub session: SessionInfo,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// host_info: what the host is.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HostInfo {
+    /// x86_64, aarch64 …
+    #[serde(default)]
+    pub arch: String,
+    /// This tunnel device (control and full mode, over the tunnel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// harness_status's summary.
+    #[serde(default)]
+    pub harnesses: Vec<HarnessInfo>,
+    /// The host name.
+    #[serde(default)]
+    pub host: String,
+    /// The operator's mode: read-only, control or full.
+    #[serde(default)]
+    pub mode: String,
+    /// linux, macos …
+    #[serde(default)]
+    pub os: String,
+    /// The other paired devices (control and full mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_devices: Option<Vec<String>>,
+    /// The running jonggrang binary, or null.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// System uptime in seconds: Linux and macOS; null elsewhere.
+    #[serde(default)]
+    pub uptime_secs: Option<i64>,
+    /// Its jonggrang version.
+    #[serde(default)]
+    pub version: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One entry of files_list.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FileEntry {
+    /// git's two-letter status (`??` untracked) when it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
+    /// A folder holding a changed file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_changed: Option<bool>,
+    /// Unix seconds it was modified, or null.
+    #[serde(default)]
+    pub mtime: Option<i64>,
+    /// The file name.
+    #[serde(default)]
+    pub name: String,
+    /// Relative to the project root.
+    #[serde(default)]
+    pub path: String,
+    /// Bytes (files only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<i64>,
+    /// file, dir or symlink.
+    #[serde(default)]
+    pub r#type: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// files_list: a page of the folder tree.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FilesList {
+    /// The walk stopped at its entry cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capped: Option<bool>,
+    /// Levels walked.
+    #[serde(default)]
+    pub depth: i64,
+    /// This page: folders first, then by name.
+    #[serde(default)]
+    pub entries: Vec<FileEntry>,
+    /// The next page's offset, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<i64>,
+    /// The first entry of this page.
+    #[serde(default)]
+    pub offset: i64,
+    /// The folder listed, relative to the root.
+    #[serde(default)]
+    pub path: String,
+    /// Entries walked in all.
+    #[serde(default)]
+    pub total: i64,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One matched line.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GrepMatch {
+    /// Line number, from 1.
+    #[serde(default)]
+    pub line: i64,
+    /// Relative to the project root.
+    #[serde(default)]
+    pub path: String,
+    /// The line (shortened past 400 characters).
+    #[serde(default)]
+    pub text: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// grep: matched lines (secrets left out).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GrepResult {
+    /// The matches.
+    #[serde(default)]
+    pub matches: Vec<GrepMatch>,
+    /// The folder searched, relative to the root.
+    #[serde(default)]
+    pub path: String,
+    /// The pattern searched.
+    #[serde(default)]
+    pub pattern: String,
+    /// More matches than max.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A changed file in git_status.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitFileChange {
+    /// The original path of a rename or copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#from: Option<String>,
+    /// Relative to the project root.
+    #[serde(default)]
+    pub path: String,
+    /// modified, added, deleted, renamed, copied, typechange, conflicted or changed.
+    #[serde(default)]
+    pub status: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// git_status: the branch and the changed files (secrets left out).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitStatus {
+    /// Commits ahead of the upstream.
+    #[serde(default)]
+    pub ahead: i64,
+    /// Commits behind the upstream.
+    #[serde(default)]
+    pub behind: i64,
+    /// The branch; null when detached or outside a branch.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// HEAD's commit; null before the first commit.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// Paths with merge conflicts.
+    #[serde(default)]
+    pub conflicted: Vec<String>,
+    /// HEAD is detached.
+    #[serde(default)]
+    pub detached: bool,
+    /// Changes in the index.
+    #[serde(default)]
+    pub staged: Vec<GitFileChange>,
+    /// Changes in the work tree.
+    #[serde(default)]
+    pub unstaged: Vec<GitFileChange>,
+    /// Untracked paths.
+    #[serde(default)]
+    pub untracked: Vec<String>,
+    /// The upstream branch, or null.
+    #[serde(default)]
+    pub upstream: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One commit of git_log.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitCommit {
+    /// Author name.
+    #[serde(default)]
+    pub author: String,
+    /// Full hash.
+    #[serde(default)]
+    pub commit: String,
+    /// Author date, ISO 8601.
+    #[serde(default)]
+    pub date: String,
+    /// Parent hashes.
+    #[serde(default)]
+    pub parents: Vec<String>,
+    /// Abbreviated hash.
+    #[serde(default)]
+    pub short: String,
+    /// The subject line.
+    #[serde(default)]
+    pub subject: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// git_log: a page of commits, newest first.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitLog {
+    /// The commits.
+    #[serde(default)]
+    pub commits: Vec<GitCommit>,
+    /// The next page's offset, when the page was full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<i64>,
+    /// Commits skipped.
+    #[serde(default)]
+    pub offset: i64,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One branch of git_branches.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitBranch {
+    /// Commits ahead of the upstream.
+    #[serde(default)]
+    pub ahead: i64,
+    /// Commits behind the upstream.
+    #[serde(default)]
+    pub behind: i64,
+    /// Its commit, abbreviated.
+    #[serde(default)]
+    pub commit: String,
+    /// The checked-out branch.
+    #[serde(default)]
+    pub current: bool,
+    /// Committer date, ISO 8601.
+    #[serde(default)]
+    pub date: String,
+    /// Short name (remote ones as origin/x).
+    #[serde(default)]
+    pub name: String,
+    /// A remote-tracking branch.
+    #[serde(default)]
+    pub remote: bool,
+    /// Its commit's subject.
+    #[serde(default)]
+    pub subject: String,
+    /// Its upstream, or null.
+    #[serde(default)]
+    pub upstream: Option<String>,
+    /// The upstream was deleted.
+    #[serde(default)]
+    pub upstream_gone: bool,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// git_branches: local (and with remotes, remote) branches.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitBranches {
+    /// The branches.
+    #[serde(default)]
+    pub branches: Vec<GitBranch>,
+    /// The checked-out branch; null when detached.
+    #[serde(default)]
+    pub current: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One hunk of a diffed file.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitDiffHunk {
+    /// The @@ line.
+    #[serde(default)]
+    pub header: String,
+    /// The lines, each with its ' ', '+' or '-' prefix.
+    #[serde(default)]
+    pub lines: Vec<String>,
+    /// New line count.
+    #[serde(default)]
+    pub new_lines: i64,
+    /// First new line.
+    #[serde(default)]
+    pub new_start: i64,
+    /// Old line count.
+    #[serde(default)]
+    pub old_lines: i64,
+    /// First old line.
+    #[serde(default)]
+    pub old_start: i64,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One file of git_diff.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitDiffFile {
+    /// Lines added.
+    #[serde(default)]
+    pub additions: i64,
+    /// A binary file (no hunks).
+    #[serde(default)]
+    pub binary: bool,
+    /// Lines removed.
+    #[serde(default)]
+    pub deletions: i64,
+    /// The original path of a rename or copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#from: Option<String>,
+    /// Its hunks (cut at max_bytes).
+    #[serde(default)]
+    pub hunks: Vec<GitDiffHunk>,
+    /// Relative to the project root.
+    #[serde(default)]
+    pub path: String,
+    /// modified, added, deleted, renamed, copied, typechange or changed.
+    #[serde(default)]
+    pub status: String,
+    /// Its hunks were cut at max_bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// git_diff: a page of changed files with their hunks.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GitDiff {
+    /// head, staged, unstaged or the ref compared with.
+    #[serde(default)]
+    pub against: String,
+    /// This page.
+    #[serde(default)]
+    pub files: Vec<GitDiffFile>,
+    /// The next page's offset, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<i64>,
+    /// The first file of this page.
+    #[serde(default)]
+    pub offset: i64,
+    /// Changed files in all.
+    #[serde(default)]
+    pub total_files: i64,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
 
 /// A layout preset.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -449,12 +914,12 @@ impl SessionMoveArgs {
 
 impl Tool for SessionMoveArgs {
     const NAME: &'static str = "session_move";
-    type Output = Value;
+    type Output = SessionMove;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -482,9 +947,9 @@ impl SessionCreateArgs {
 
 impl Tool for SessionCreateArgs {
     const NAME: &'static str = "session_create";
-    type Output = Value;
+    type Output = SessionCreated;
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -510,9 +975,9 @@ impl SessionRenameArgs {
 
 impl Tool for SessionRenameArgs {
     const NAME: &'static str = "session_rename";
-    type Output = Value;
+    type Output = SessionRenamed;
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -544,9 +1009,9 @@ impl SessionKillArgs {
 
 impl Tool for SessionKillArgs {
     const NAME: &'static str = "session_kill";
-    type Output = Value;
+    type Output = SessionKilled;
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -1336,9 +1801,9 @@ impl HostInfoArgs {
 
 impl Tool for HostInfoArgs {
     const NAME: &'static str = "host_info";
-    type Output = Value;
+    type Output = HostInfo;
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -4461,12 +4926,12 @@ impl FilesListArgs {
 
 impl Tool for FilesListArgs {
     const NAME: &'static str = "files_list";
-    type Output = Value;
+    type Output = FilesList;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -4557,12 +5022,12 @@ impl GrepArgs {
 
 impl Tool for GrepArgs {
     const NAME: &'static str = "grep";
-    type Output = Value;
+    type Output = GrepResult;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -4614,12 +5079,12 @@ impl GitStatusArgs {
 
 impl Tool for GitStatusArgs {
     const NAME: &'static str = "git_status";
-    type Output = Value;
+    type Output = GitStatus;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -4679,12 +5144,12 @@ impl GitLogArgs {
 
 impl Tool for GitLogArgs {
     const NAME: &'static str = "git_log";
-    type Output = Value;
+    type Output = GitLog;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -4740,12 +5205,12 @@ impl GitBranchesArgs {
 
 impl Tool for GitBranchesArgs {
     const NAME: &'static str = "git_branches";
-    type Output = Value;
+    type Output = GitBranches;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -4825,12 +5290,12 @@ impl GitDiffArgs {
 
 impl Tool for GitDiffArgs {
     const NAME: &'static str = "git_diff";
-    type Output = Value;
+    type Output = GitDiff;
     fn project_slot(&mut self) -> Option<&mut Option<String>> {
         Some(&mut self.project)
     }
     fn decode(text: String) -> Result<Self::Output> {
-        decode_value(text)
+        decode_json(Self::NAME, text)
     }
 }
 
@@ -6706,7 +7171,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "always",
         args: &["project", "target"],
         required: &["target"],
-        output: "Value",
+        output: "SessionMove",
     },
     ToolInfo {
         name: "session_create",
@@ -6715,7 +7180,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["name"],
         required: &["name"],
-        output: "Value",
+        output: "SessionCreated",
     },
     ToolInfo {
         name: "session_rename",
@@ -6724,7 +7189,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["name", "session"],
         required: &["name", "session"],
-        output: "Value",
+        output: "SessionRenamed",
     },
     ToolInfo {
         name: "session_kill",
@@ -6733,7 +7198,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "always",
         args: &["delete", "session"],
         required: &["session"],
-        output: "Value",
+        output: "SessionKilled",
     },
     ToolInfo {
         name: "team_status",
@@ -6853,7 +7318,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &[],
         required: &[],
-        output: "Value",
+        output: "HostInfo",
     },
     ToolInfo {
         name: "task_retry",
@@ -7295,7 +7760,7 @@ pub static TOOLS: &[ToolInfo] = &[
             "project",
         ],
         required: &[],
-        output: "Value",
+        output: "FilesList",
     },
     ToolInfo {
         name: "grep",
@@ -7304,7 +7769,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["fixed", "ignore_case", "max", "path", "pattern", "project"],
         required: &["pattern"],
-        output: "Value",
+        output: "GrepResult",
     },
     ToolInfo {
         name: "git_status",
@@ -7313,7 +7778,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["project"],
         required: &[],
-        output: "Value",
+        output: "GitStatus",
     },
     ToolInfo {
         name: "git_log",
@@ -7322,7 +7787,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["n", "offset", "path", "project"],
         required: &[],
-        output: "Value",
+        output: "GitLog",
     },
     ToolInfo {
         name: "git_branches",
@@ -7331,7 +7796,7 @@ pub static TOOLS: &[ToolInfo] = &[
         confirm: "never",
         args: &["project", "remotes"],
         required: &[],
-        output: "Value",
+        output: "GitBranches",
     },
     ToolInfo {
         name: "git_diff",
@@ -7347,7 +7812,7 @@ pub static TOOLS: &[ToolInfo] = &[
             "project",
         ],
         required: &[],
-        output: "Value",
+        output: "GitDiff",
     },
     ToolInfo {
         name: "git_stage",

@@ -1973,6 +1973,585 @@ export interface LeaseKeepArgs {
   request_id: number;
 }
 
+/**
+ * A candi session as an operator sees it (no socket or config paths).
+ * Unknown keys a newer host adds may be present.
+ */
+export interface SessionInfo {
+  /**
+   * Whether it is the default session.
+   */
+  default: boolean;
+  /**
+   * Its name.
+   */
+  name: string;
+  /**
+   * Whether its server runs.
+   */
+  running: boolean;
+}
+
+/**
+ * session_list: candi sessions and the one in scope.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface SessionList {
+  /**
+   * The operator's session.
+   */
+  scope: string;
+  /**
+   * The sessions.
+   */
+  sessions: SessionInfo[];
+}
+
+/**
+ * session_move: the `jonggrang session move --json` document.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface SessionMove {
+  /**
+   * false: nothing to do (see lines).
+   */
+  changes?: boolean;
+  /**
+   * The session it left.
+   */
+  from?: string;
+  /**
+   * Why nothing was done.
+   */
+  lines?: string[];
+  /**
+   * With moved "started": the move's log file.
+   */
+  log?: string;
+  /**
+   * true: moved; false: failed or nothing to do; "started": the move runs detached (the operator runs inside the source session).
+   */
+  moved: boolean | string;
+  /**
+   * The session it moved to.
+   */
+  to?: string;
+  /**
+   * The exit code of `jonggrang up` in the new session.
+   */
+  up_exit?: number;
+  /**
+   * Its workspace.
+   */
+  workspace?: string;
+}
+
+/**
+ * session_create: the new session.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface SessionCreated {
+  /**
+   * Always true.
+   */
+  created: boolean;
+  /**
+   * A candi session as an operator sees it (no socket or config paths).
+   */
+  session: SessionInfo;
+}
+
+/**
+ * session_rename: the session under its new name.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface SessionRenamed {
+  /**
+   * Its old name.
+   */
+  from: string;
+  /**
+   * Always true.
+   */
+  renamed: boolean;
+  /**
+   * A candi session as an operator sees it (no socket or config paths).
+   */
+  session: SessionInfo;
+}
+
+/**
+ * session_kill: the session after its server stopped.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface SessionKilled {
+  /**
+   * delete removed it.
+   */
+  deleted?: boolean;
+  /**
+   * Its server was stopped (false: it was not running and delete removed it).
+   */
+  killed: boolean;
+  /**
+   * A candi session as an operator sees it (no socket or config paths).
+   */
+  session: SessionInfo;
+}
+
+/**
+ * An agent harness on the host.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface HarnessInfo {
+  /**
+   * claude, codex, pi or opencode.
+   */
+  harness: string;
+  /**
+   * Found on $PATH.
+   */
+  installed: boolean;
+  /**
+   * true, false or "unknown".
+   */
+  logged_in: boolean | string;
+}
+
+/**
+ * host_info: what the host is.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface HostInfo {
+  /**
+   * x86_64, aarch64 …
+   */
+  arch: string;
+  /**
+   * This tunnel device (control and full mode, over the tunnel).
+   */
+  device?: string;
+  /**
+   * harness_status's summary.
+   */
+  harnesses: HarnessInfo[];
+  /**
+   * The host name.
+   */
+  host: string;
+  /**
+   * The operator's mode: read-only, control or full.
+   */
+  mode: string;
+  /**
+   * linux, macos …
+   */
+  os: string;
+  /**
+   * The other paired devices (control and full mode).
+   */
+  paired_devices?: string[];
+  /**
+   * The running jonggrang binary, or null.
+   */
+  path: string | null;
+  /**
+   * System uptime in seconds: Linux and macOS; null elsewhere.
+   */
+  uptime_secs: number | null;
+  /**
+   * Its jonggrang version.
+   */
+  version: string;
+}
+
+/**
+ * One entry of files_list.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface FileEntry {
+  /**
+   * git's two-letter status (`??` untracked) when it changed.
+   */
+  git?: string;
+  /**
+   * A folder holding a changed file.
+   */
+  git_changed?: boolean;
+  /**
+   * Unix seconds it was modified, or null.
+   */
+  mtime: number | null;
+  /**
+   * The file name.
+   */
+  name: string;
+  /**
+   * Relative to the project root.
+   */
+  path: string;
+  /**
+   * Bytes (files only).
+   */
+  size?: number;
+  /**
+   * file, dir or symlink.
+   */
+  type: string;
+}
+
+/**
+ * files_list: a page of the folder tree.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface FilesList {
+  /**
+   * The walk stopped at its entry cap.
+   */
+  capped?: boolean;
+  /**
+   * Levels walked.
+   */
+  depth: number;
+  /**
+   * This page: folders first, then by name.
+   */
+  entries: FileEntry[];
+  /**
+   * The next page's offset, when there is one.
+   */
+  next_offset?: number;
+  /**
+   * The first entry of this page.
+   */
+  offset: number;
+  /**
+   * The folder listed, relative to the root.
+   */
+  path: string;
+  /**
+   * Entries walked in all.
+   */
+  total: number;
+}
+
+/**
+ * One matched line.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GrepMatch {
+  /**
+   * Line number, from 1.
+   */
+  line: number;
+  /**
+   * Relative to the project root.
+   */
+  path: string;
+  /**
+   * The line (shortened past 400 characters).
+   */
+  text: string;
+}
+
+/**
+ * grep: matched lines (secrets left out).
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GrepResult {
+  /**
+   * The matches.
+   */
+  matches: GrepMatch[];
+  /**
+   * The folder searched, relative to the root.
+   */
+  path: string;
+  /**
+   * The pattern searched.
+   */
+  pattern: string;
+  /**
+   * More matches than max.
+   */
+  truncated: boolean;
+}
+
+/**
+ * A changed file in git_status.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitFileChange {
+  /**
+   * The original path of a rename or copy.
+   */
+  from?: string;
+  /**
+   * Relative to the project root.
+   */
+  path: string;
+  /**
+   * modified, added, deleted, renamed, copied, typechange, conflicted or changed.
+   */
+  status: string;
+}
+
+/**
+ * git_status: the branch and the changed files (secrets left out).
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitStatus {
+  /**
+   * Commits ahead of the upstream.
+   */
+  ahead: number;
+  /**
+   * Commits behind the upstream.
+   */
+  behind: number;
+  /**
+   * The branch; null when detached or outside a branch.
+   */
+  branch: string | null;
+  /**
+   * HEAD's commit; null before the first commit.
+   */
+  commit: string | null;
+  /**
+   * Paths with merge conflicts.
+   */
+  conflicted: string[];
+  /**
+   * HEAD is detached.
+   */
+  detached: boolean;
+  /**
+   * Changes in the index.
+   */
+  staged: GitFileChange[];
+  /**
+   * Changes in the work tree.
+   */
+  unstaged: GitFileChange[];
+  /**
+   * Untracked paths.
+   */
+  untracked: string[];
+  /**
+   * The upstream branch, or null.
+   */
+  upstream: string | null;
+}
+
+/**
+ * One commit of git_log.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitCommit {
+  /**
+   * Author name.
+   */
+  author: string;
+  /**
+   * Full hash.
+   */
+  commit: string;
+  /**
+   * Author date, ISO 8601.
+   */
+  date: string;
+  /**
+   * Parent hashes.
+   */
+  parents: string[];
+  /**
+   * Abbreviated hash.
+   */
+  short: string;
+  /**
+   * The subject line.
+   */
+  subject: string;
+}
+
+/**
+ * git_log: a page of commits, newest first.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitLog {
+  /**
+   * The commits.
+   */
+  commits: GitCommit[];
+  /**
+   * The next page's offset, when the page was full.
+   */
+  next_offset?: number;
+  /**
+   * Commits skipped.
+   */
+  offset: number;
+}
+
+/**
+ * One branch of git_branches.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitBranch {
+  /**
+   * Commits ahead of the upstream.
+   */
+  ahead: number;
+  /**
+   * Commits behind the upstream.
+   */
+  behind: number;
+  /**
+   * Its commit, abbreviated.
+   */
+  commit: string;
+  /**
+   * The checked-out branch.
+   */
+  current: boolean;
+  /**
+   * Committer date, ISO 8601.
+   */
+  date: string;
+  /**
+   * Short name (remote ones as origin/x).
+   */
+  name: string;
+  /**
+   * A remote-tracking branch.
+   */
+  remote: boolean;
+  /**
+   * Its commit's subject.
+   */
+  subject: string;
+  /**
+   * Its upstream, or null.
+   */
+  upstream: string | null;
+  /**
+   * The upstream was deleted.
+   */
+  upstream_gone: boolean;
+}
+
+/**
+ * git_branches: local (and with remotes, remote) branches.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitBranches {
+  /**
+   * The branches.
+   */
+  branches: GitBranch[];
+  /**
+   * The checked-out branch; null when detached.
+   */
+  current: string | null;
+}
+
+/**
+ * One hunk of a diffed file.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitDiffHunk {
+  /**
+   * The @@ line.
+   */
+  header: string;
+  /**
+   * The lines, each with its ' ', '+' or '-' prefix.
+   */
+  lines: string[];
+  /**
+   * New line count.
+   */
+  new_lines: number;
+  /**
+   * First new line.
+   */
+  new_start: number;
+  /**
+   * Old line count.
+   */
+  old_lines: number;
+  /**
+   * First old line.
+   */
+  old_start: number;
+}
+
+/**
+ * One file of git_diff.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitDiffFile {
+  /**
+   * Lines added.
+   */
+  additions: number;
+  /**
+   * A binary file (no hunks).
+   */
+  binary: boolean;
+  /**
+   * Lines removed.
+   */
+  deletions: number;
+  /**
+   * The original path of a rename or copy.
+   */
+  from?: string;
+  /**
+   * Its hunks (cut at max_bytes).
+   */
+  hunks: GitDiffHunk[];
+  /**
+   * Relative to the project root.
+   */
+  path: string;
+  /**
+   * modified, added, deleted, renamed, copied, typechange or changed.
+   */
+  status: string;
+  /**
+   * Its hunks were cut at max_bytes.
+   */
+  truncated?: boolean;
+}
+
+/**
+ * git_diff: a page of changed files with their hunks.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface GitDiff {
+  /**
+   * head, staged, unstaged or the ref compared with.
+   */
+  against: string;
+  /**
+   * This page.
+   */
+  files: GitDiffFile[];
+  /**
+   * The next page's offset, when there is one.
+   */
+  next_offset?: number;
+  /**
+   * The first file of this page.
+   */
+  offset: number;
+  /**
+   * Changed files in all.
+   */
+  total_files: number;
+}
+
 /** The typed operator methods; each calls the tool of the same (snake_case) name. */
 export abstract class ToolMethods {
   /** Calls a tool and returns its result: parsed JSON when the spec says so, else the text. */
@@ -2044,8 +2623,8 @@ export abstract class ToolMethods {
    * Tool `session_list`; modes: read-only, control, full.
    * @returns `{scope, sessions: [{name, running, default}]}`: candi sessions on the host and the one in the operator's scope.
    */
-  sessionList(args?: SessionListArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("session_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  sessionList(args?: SessionListArgs, opts?: CallOptions): Promise<SessionList> {
+    return this.callTool("session_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<SessionList>;
   }
 
   /**
@@ -2054,8 +2633,8 @@ export abstract class ToolMethods {
    * Tool `session_move`; modes: control, full; in control mode it waits for a confirm in candi (always).
    * @returns The `jonggrang session move --json` document: `moved`, `from`, `to`, `workspace`, `up_exit`.
    */
-  sessionMove(args: SessionMoveArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("session_move", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  sessionMove(args: SessionMoveArgs, opts?: CallOptions): Promise<SessionMove> {
+    return this.callTool("session_move", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<SessionMove>;
   }
 
   /**
@@ -2064,8 +2643,8 @@ export abstract class ToolMethods {
    * Tool `session_create`; modes: control, full.
    * @returns `{created, session: {name, running, default}}`: the new named session, stopped until a team opens in it or someone attaches.
    */
-  sessionCreate(args: SessionCreateArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("session_create", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  sessionCreate(args: SessionCreateArgs, opts?: CallOptions): Promise<SessionCreated> {
+    return this.callTool("session_create", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<SessionCreated>;
   }
 
   /**
@@ -2074,8 +2653,8 @@ export abstract class ToolMethods {
    * Tool `session_rename`; modes: control, full.
    * @returns `{renamed, from, session: {name, running, default}}`: the session under its new name. Projects that last ran there keep the old name as their last session.
    */
-  sessionRename(args: SessionRenameArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("session_rename", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  sessionRename(args: SessionRenameArgs, opts?: CallOptions): Promise<SessionRenamed> {
+    return this.callTool("session_rename", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<SessionRenamed>;
   }
 
   /**
@@ -2084,8 +2663,8 @@ export abstract class ToolMethods {
    * Tool `session_kill`; modes: control, full; in control mode it waits for a confirm in candi (always).
    * @returns `{killed, deleted?, session: {name, running, default}}`: the session after its server stopped (`running: false`); `deleted: true` when `delete` removed it. With `delete`, a session that was not running is deleted all the same (`killed: false`).
    */
-  sessionKill(args: SessionKillArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("session_kill", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  sessionKill(args: SessionKillArgs, opts?: CallOptions): Promise<SessionKilled> {
+    return this.callTool("session_kill", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<SessionKilled>;
   }
 
   /**
@@ -2212,10 +2791,10 @@ export abstract class ToolMethods {
    * The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, the agent harnesses (installed, logged in; harness_status has more), and (control and full mode) the names of the tunnel devices paired with it.
    *
    * Tool `host_info`; modes: read-only, control, full.
-   * @returns `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+   * @returns `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
    */
-  hostInfo(args?: HostInfoArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("host_info", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  hostInfo(args?: HostInfoArgs, opts?: CallOptions): Promise<HostInfo> {
+    return this.callTool("host_info", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<HostInfo>;
   }
 
   /**
@@ -2674,8 +3253,8 @@ export abstract class ToolMethods {
    * Tool `files_list`; modes: read-only, control, full.
    * @returns `{path, depth, total, offset, entries: [{path, name, type: file|dir|symlink, size?, mtime, git?, git_changed?}], next_offset?, capped?}`. `git` is git's two-letter status (`" M"`, `"A "`, `"??"` …); `git_changed: true` marks a folder holding a change. `mtime` is Unix seconds; `capped`: the walk stopped at 20000 entries.
    */
-  filesList(args?: FilesListArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("files_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  filesList(args?: FilesListArgs, opts?: CallOptions): Promise<FilesList> {
+    return this.callTool("files_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<FilesList>;
   }
 
   /**
@@ -2684,8 +3263,8 @@ export abstract class ToolMethods {
    * Tool `grep`; modes: read-only, control, full.
    * @returns `{pattern, path, matches: [{path, line, text}], truncated}`; `truncated`: more matches than `max`. Lines longer than 400 characters are shortened.
    */
-  grep(args: GrepArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("grep", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  grep(args: GrepArgs, opts?: CallOptions): Promise<GrepResult> {
+    return this.callTool("grep", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<GrepResult>;
   }
 
   /**
@@ -2694,8 +3273,8 @@ export abstract class ToolMethods {
    * Tool `git_status`; modes: read-only, control, full.
    * @returns `{branch, detached, commit, upstream, ahead, behind, staged: [{path, status, from?}], unstaged: [...], untracked: [path], conflicted: [path]}`; `status` is modified, added, deleted, renamed, copied or typechange. Secret files are left out.
    */
-  gitStatus(args?: GitStatusArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("git_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  gitStatus(args?: GitStatusArgs, opts?: CallOptions): Promise<GitStatus> {
+    return this.callTool("git_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<GitStatus>;
   }
 
   /**
@@ -2704,8 +3283,8 @@ export abstract class ToolMethods {
    * Tool `git_log`; modes: read-only, control, full.
    * @returns `{offset, commits: [{commit, short, author, date, parents, subject}], next_offset?}`; `date` is the author date (ISO 8601). An unborn branch gives no commits.
    */
-  gitLog(args?: GitLogArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("git_log", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  gitLog(args?: GitLogArgs, opts?: CallOptions): Promise<GitLog> {
+    return this.callTool("git_log", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<GitLog>;
   }
 
   /**
@@ -2714,8 +3293,8 @@ export abstract class ToolMethods {
    * Tool `git_branches`; modes: read-only, control, full.
    * @returns `{current, branches: [{name, remote, current, commit, upstream, upstream_gone, ahead, behind, date, subject}]}`; `current` is null when detached.
    */
-  gitBranches(args?: GitBranchesArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("git_branches", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  gitBranches(args?: GitBranchesArgs, opts?: CallOptions): Promise<GitBranches> {
+    return this.callTool("git_branches", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<GitBranches>;
   }
 
   /**
@@ -2724,8 +3303,8 @@ export abstract class ToolMethods {
    * Tool `git_diff`; modes: read-only, control, full.
    * @returns `{against, total_files, offset, files: [{path, from?, status, binary, additions, deletions, hunks: [{header, old_start, old_lines, new_start, new_lines, lines}], truncated?}], next_offset?}`. Each of `lines` keeps its ` `/`+`/`-` prefix. A page holds whole files until `max_bytes`; `next_offset` is the next call's `offset`. Env files, keys and local-mcp.toml are left out.
    */
-  gitDiff(args?: GitDiffArgs, opts?: CallOptions): Promise<JsonValue> {
-    return this.callTool("git_diff", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  gitDiff(args?: GitDiffArgs, opts?: CallOptions): Promise<GitDiff> {
+    return this.callTool("git_diff", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<GitDiff>;
   }
 
   /**
