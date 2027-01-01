@@ -100,6 +100,14 @@ fn run_full(kind: &str, ev: HookEvent, raw: &str) -> jg_hook::HookOutput {
                     let v = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
                     let sig = jg_hook::harness::state::from_event(ev, &v);
                     record_state(&ledger, agent, &sig);
+                    // A permission prompt that follows names this call.
+                    if ev == HookEvent::PreTool {
+                        if let Some((tool, target)) = jg_hook::harness::state::pending_tool(&v) {
+                            let _ = catch_unwind(AssertUnwindSafe(|| {
+                                ledger.record_pending_tool(agent, &tool, target.as_deref())
+                            }));
+                        }
+                    }
                 }
                 return out;
             }

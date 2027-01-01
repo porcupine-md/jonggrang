@@ -401,13 +401,43 @@ pub struct AgentSummary {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NeedsInput {
+    /// `permission`, `question` or `trust_folder`.
+    #[serde(default)]
+    pub kind: Option<String>,
     /// The question or permission prompt (redacted).
     #[serde(default)]
     pub text: Option<String>,
-    /// Keys that answer a permission prompt (`1`/`2`/`3`, `y`/`n`); empty
-    /// for a free-form question.
+    /// The tool a permission prompt is about (`Bash`, `Edit` …).
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// What the tool acts on: the command's first line or the file path
+    /// (redacted, capped).
+    #[serde(default)]
+    pub target: Option<String>,
+    /// The answers the prompt offers; empty for a free-form question.
+    #[serde(default)]
+    pub options: Vec<PromptOption>,
+    /// `pane` (read from the agent's pane) or `fallback` (the harness's
+    /// usual keys, until the board reads the pane).
+    #[serde(default)]
+    pub options_source: Option<String>,
+    /// A startup dialog found on the pane: `trust`, `bypass` or `mcp`.
+    #[serde(default)]
+    pub dialog: Option<String>,
+    /// Deprecated: the keys of [`NeedsInput::options`].
     #[serde(default)]
     pub answer_keys: Vec<String>,
+}
+
+/// One answer a prompt offers ([`NeedsInput::options`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PromptOption {
+    /// The key to press (`1`, `y` …).
+    pub key: String,
+    /// The row's text (`Yes, and don't ask again …`).
+    #[serde(default)]
+    pub label: String,
 }
 
 /// Tokens an agent's harness used and their cost ([`AgentSummary::usage`]).

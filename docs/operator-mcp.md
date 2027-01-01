@@ -708,7 +708,15 @@ For a client that shows agents live (the desktop app):
   operator stream): they carry the agent and the new cursor, never the text.
 - `team_status` agents carry `state` (working, needs_input, idle, blocked,
   failed), `state_since` and, while waiting on a question, `needs_input:
-  {text, answer_keys}`; each change is an `agent.state` event.
+  {kind, text, tool, target, options, options_source, dialog, answer_keys}`:
+  `kind` permission, question or trust_folder (Claude Code's startup
+  trust dialog, found on the pane); `tool`/`target` the tool call a
+  permission prompt is about (`Bash` and the command's first line, `Edit`
+  and the path); `options` `[{key, label}]` as the prompt's rows show them
+  (Claude Code's Bash prompt has four), with `options_source` `pane`, or
+  `fallback` until the board has read the pane; `answer_keys` is
+  deprecated (the keys of `options`). Each change is an `agent.state`
+  event. Details: [Agents](agents.md#what-an-agent-waits-on-needs_input).
 - `agent_prompt` takes `queue` (default: true while the agent is working or
   needs input) and `answer`; a queued prompt returns `{queued_id, position}`
   and the board types it once the agent is idle. `agent_prompt_list`,

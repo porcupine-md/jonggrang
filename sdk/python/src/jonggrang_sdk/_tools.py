@@ -2797,13 +2797,20 @@ class AsyncTools:
         harness other than claude), pane: its candi pane id or null, task: its current
         (claimed, running or waiting) task or null, last_seen unix seconds, state:
         working, needs_input, idle, blocked or failed from its harness hooks (null
-        before any report), state_since: unix seconds it entered that state,
-        needs_input: `{text, answer_keys}` while state is needs_input (the question and
-        the keys that answer a permission prompt, e.g. 1/2/3 or y/n; empty for a free-
-        form question), else null, usage: `{input, output, cache_read, cache_write,
-        tokens, cost_usd}` summed over its tasks, or null before any was recorded;
-        cost_usd null when the harness gives no cost), leases (glob, task, holder) and
-        approvals: tasks awaiting approval as review_list shows them.
+        before any report), state_since: unix seconds it entered that state, needs_input
+        while state is needs_input, else null: `{kind, text, tool, target, options,
+        options_source, dialog, answer_keys}`: kind permission, question or
+        trust_folder; text the question; tool (Bash, Edit …) and target (the command's
+        first line or the file path, redacted, capped) of the tool call a permission
+        prompt is about, else null; options `[{key, label}]` the answers the prompt
+        offers (the key to press and the row's text; empty for a free-form question);
+        options_source pane (read from the agent's pane) or fallback (the harness's
+        usual keys, until the board reads the pane), null without options; dialog trust,
+        bypass or mcp for a startup dialog found on the pane, else null; answer_keys
+        deprecated: the keys of options, usage: `{input, output, cache_read,
+        cache_write, tokens, cost_usd}` summed over its tasks, or null before any was
+        recorded; cost_usd null when the harness gives no cost), leases (glob, task,
+        holder) and approvals: tasks awaiting approval as review_list shows them.
 
         Modes: read-only, control, full.
         """
@@ -4672,13 +4679,20 @@ class SyncTools:
         harness other than claude), pane: its candi pane id or null, task: its current
         (claimed, running or waiting) task or null, last_seen unix seconds, state:
         working, needs_input, idle, blocked or failed from its harness hooks (null
-        before any report), state_since: unix seconds it entered that state,
-        needs_input: `{text, answer_keys}` while state is needs_input (the question and
-        the keys that answer a permission prompt, e.g. 1/2/3 or y/n; empty for a free-
-        form question), else null, usage: `{input, output, cache_read, cache_write,
-        tokens, cost_usd}` summed over its tasks, or null before any was recorded;
-        cost_usd null when the harness gives no cost), leases (glob, task, holder) and
-        approvals: tasks awaiting approval as review_list shows them.
+        before any report), state_since: unix seconds it entered that state, needs_input
+        while state is needs_input, else null: `{kind, text, tool, target, options,
+        options_source, dialog, answer_keys}`: kind permission, question or
+        trust_folder; text the question; tool (Bash, Edit …) and target (the command's
+        first line or the file path, redacted, capped) of the tool call a permission
+        prompt is about, else null; options `[{key, label}]` the answers the prompt
+        offers (the key to press and the row's text; empty for a free-form question);
+        options_source pane (read from the agent's pane) or fallback (the harness's
+        usual keys, until the board reads the pane), null without options; dialog trust,
+        bypass or mcp for a startup dialog found on the pane, else null; answer_keys
+        deprecated: the keys of options, usage: `{input, output, cache_read,
+        cache_write, tokens, cost_usd}` summed over its tasks, or null before any was
+        recorded; cost_usd null when the harness gives no cost), leases (glob, task,
+        holder) and approvals: tasks awaiting approval as review_list shows them.
 
         Modes: read-only, control, full.
         """

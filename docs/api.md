@@ -743,11 +743,11 @@ A project's board as JSON: tasks, agents, leases and tasks awaiting approval wit
 |---|---|---|---|
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input: `{text, answer_keys}` while state is needs_input (the question and the keys that answer a permission prompt, e.g. 1/2/3 or y/n; empty for a free-form question), else null, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
+**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input while state is needs_input, else null: `{kind, text, tool, target, options, options_source, dialog, answer_keys}`: kind permission, question or trust_folder; text the question; tool (Bash, Edit …) and target (the command's first line or the file path, redacted, capped) of the tool call a permission prompt is about, else null; options `[{key, label}]` the answers the prompt offers (the key to press and the row's text; empty for a free-form question); options_source pane (read from the agent's pane) or fallback (the harness's usual keys, until the board reads the pane), null without options; dialog trust, bypass or mcp for a startup dialog found on the pane, else null; answer_keys deprecated: the keys of options, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"team_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 76000,\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"needs_input\": null,\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"working\",\n      \"state_since\": 1798786090,\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 76000,\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"needs_input\": null,\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"working\",\n      \"state_since\": 1798786090,\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    },\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 24000,\n      \"context_used\": 0.12,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a3\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-2\",\n      \"needs_input\": {\n        \"answer_keys\": [\n          \"1\",\n          \"2\",\n          \"3\",\n          \"4\"\n        ],\n        \"dialog\": null,\n        \"kind\": \"permission\",\n        \"options\": [\n          {\n            \"key\": \"1\",\n            \"label\": \"Yes\"\n          },\n          {\n            \"key\": \"2\",\n            \"label\": \"Yes, and don't ask again for cargo clean commands in /home/me/code/app\"\n          },\n          {\n            \"key\": \"3\",\n            \"label\": \"Yes, and switch to auto mode\"\n          },\n          {\n            \"key\": \"4\",\n            \"label\": \"No, and tell Claude what to do differently (esc)\"\n          }\n        ],\n        \"options_source\": \"pane\",\n        \"target\": \"cargo clean -p app\",\n        \"text\": \"Claude needs your permission to use Bash\",\n        \"tool\": \"Bash\"\n      },\n      \"pane\": \"w1:p3\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"needs_input\",\n      \"state_since\": 1798786095,\n      \"status\": \"idle\",\n      \"task\": \"api-routes\",\n      \"usage\": null\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -783,6 +783,59 @@ The result text, parsed:
         "output": 3400,
         "tokens": 64600
       }
+    },
+    {
+      "context_budget": 200000,
+      "context_tokens": 24000,
+      "context_used": 0.12,
+      "effort": "high",
+      "focus": null,
+      "harness": "claude",
+      "id": "a3",
+      "kind": "claude",
+      "last_seen": 1798786100,
+      "model": "opus",
+      "name": "worker-2",
+      "needs_input": {
+        "answer_keys": [
+          "1",
+          "2",
+          "3",
+          "4"
+        ],
+        "dialog": null,
+        "kind": "permission",
+        "options": [
+          {
+            "key": "1",
+            "label": "Yes"
+          },
+          {
+            "key": "2",
+            "label": "Yes, and don't ask again for cargo clean commands in /home/me/code/app"
+          },
+          {
+            "key": "3",
+            "label": "Yes, and switch to auto mode"
+          },
+          {
+            "key": "4",
+            "label": "No, and tell Claude what to do differently (esc)"
+          }
+        ],
+        "options_source": "pane",
+        "target": "cargo clean -p app",
+        "text": "Claude needs your permission to use Bash",
+        "tool": "Bash"
+      },
+      "pane": "w1:p3",
+      "profile": null,
+      "role": "worker",
+      "state": "needs_input",
+      "state_since": 1798786095,
+      "status": "idle",
+      "task": "api-routes",
+      "usage": null
     }
   ],
   "approvals": [],

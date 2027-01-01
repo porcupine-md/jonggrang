@@ -329,6 +329,11 @@ impl Engine {
             for l in crate::board::promptq::tick(p, h, &settled, &mut live) {
                 self.note(l);
             }
+            // Pane scan: the options a prompt shows, startup dialogs.
+            let read = |pane: &str| h.read(pane, crate::board::panescan::READ_LINES).ok();
+            for l in crate::board::panescan::tick(p, &read, &agents, &live) {
+                self.note(l);
+            }
             // Before the nudges: a worker whose task was just accepted gets
             // a fresh session instead of a nudge (fresh_after_task).
             if let Err(e) = crate::watchdog::fresh::tick(p, &settled, &mut live, self) {

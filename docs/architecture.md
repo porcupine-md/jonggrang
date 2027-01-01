@@ -294,6 +294,7 @@ native payload ──normalize──▶ HookInput ──decide (policies)──�
 
 Every hook of a managed agent also records that agent's state: one row per
 agent in the `agent_state` table (`state`, `since`, `detail: {text,
+kind, tool, target, options[{key, label}], options_source, dialog,
 answer_keys[]}`), and an `agent.state` event (`state`, `from`, `since`,
 `detail`) on each change, pushed like every other event. The payload is
 turned into a signal in `src/harness/state.rs` and folded in
@@ -303,7 +304,7 @@ an error there never fails the hook.
 | State | When |
 |---|---|
 | `working` | a prompt or tool call is in flight (`pre_tool`, `post_tool`, `prompt_submit`); this also answers a pending question |
-| `needs_input` | the harness waits for a human: a Claude Code permission prompt (`detail.answer_keys` `1`/`2`/`3`, as its TUI numbers the menu), an MCP elicitation, "waiting for your input" after a turn that never reached Stop (interrupted), or a turn whose last assistant line ends with `?` (Claude Code and Codex send `last_assistant_message` on Stop) |
+| `needs_input` | the harness waits for a human: a Claude Code permission prompt (`detail.tool`/`target` from the last `pre_tool`, kept in the `agent_tool` table; `detail.options` read from the pane by the board, fallback `1`/`2`/`3`), a startup dialog the board finds on the pane (`kind` `trust_folder`), an MCP elicitation, "waiting for your input" after a turn that never reached Stop (interrupted), or a turn whose last assistant line ends with `?` (Claude Code and Codex send `last_assistant_message` on Stop) |
 | `idle` | the session started, or a turn ended with no pending question |
 | `blocked` | a turn ended and the agent's latest task is blocked (`detail.text`: the block note) |
 | `failed` | the agent's process is gone (`status` `gone`) while it still holds a task (derived on read), or a caller recorded a non-zero exit (`mark_agent_failed`) |
@@ -312,8 +313,10 @@ an error there never fails the hook.
 characters. Claude Code's "waiting for your input" also fires a minute
 after a normal Stop: it keeps `idle`/`blocked`. Codex has no approval or
 notification hook, so a Codex approval shows only on its pane;
-`harness::state::screen_answer_keys` reads the keys (`1`/`2`/`3` from a
-numbered menu, `y`/`n` from a `(y/n)` hint) from pane text. A stale
+`harness::state::screen_options` reads the options (`{key, label}` per
+row of a numbered menu, `y`/`n` from a `(y/n)` hint) from pane text, and
+`screen_dialog` the startup dialogs; the board's pane scan
+(`board/panescan.rs`) applies them ([Agents](agents.md#what-an-agent-waits-on-needs_input)). A stale
 `Notification` hook run by an older binary prints "unknown event" on stderr
 and exits 0.
 

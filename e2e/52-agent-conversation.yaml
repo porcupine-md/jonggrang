@@ -24,9 +24,14 @@
 #   with a cursor; a second call with `after` returns only the lines added
 #   since; the push of `agent.transcript` (events/subscribe) names that
 #   growth, and events_wait sees it too.
-# - state: working (prompt_submit) → needs_input with the prompt text and
-#   answer keys (a permission Notification) → idle (Stop), in team_status
-#   and as pushed `agent.state` events.
+# - state: working (prompt_submit) → needs_input with the prompt text, the
+#   fallback options, and tool/target from the PreToolUse before it (a
+#   permission Notification) → the board reads the pane (tty_log.py shows
+#   a synthetic 4-row Bash prompt) and reports the four options with
+#   options_source pane → idle (Stop), in team_status and as pushed
+#   `agent.state` events.
+# - a startup dialog: the trust-folder dialog on worker-1's pane →
+#   needs_input kind trust_folder with its options; blanked → idle.
 # - prompt queue: agent_prompt to the working agent queues (queued_id,
 #   position); agent_prompt_list; cancel; send_now delivers at once while
 #   it works; the rest waits and is typed once the agent goes idle;
@@ -41,7 +46,7 @@
 # Left out: the tunnel transports (native-client-api covers the same
 # operator server over iroh and lite); a real harness's own hooks.
 name: agent-conversation
-description: 'Desktop P0 over mcp --operator: agent_transcript + cursor + agent.transcript push, agent state working/needs_input/idle + agent.state push, prompt queue (queue, cancel, send_now, delivery on idle exactly once), agent_interrupt, harness_status, cross-project link send'
+description: 'Desktop P0 over mcp --operator: agent_transcript + cursor + agent.transcript push, agent state working/needs_input (tool, target, pane options)/idle + agent.state push, trust-folder dialog from the pane, prompt queue (queue, cancel, send_now, delivery on idle exactly once), agent_interrupt, harness_status, cross-project link send'
 timeout: 360
 covers:
   - "crates/jg-mcp/src/operator_agents.rs"
@@ -49,6 +54,7 @@ covers:
   - "crates/jg-core/src/agentstate.rs"
   - "crates/jg-core/src/promptq.rs"
   - "crates/jg-cli/src/board/promptq.rs"
+  - "crates/jg-cli/src/board/panescan.rs"
   - "crates/jg-hook/src/transcript.rs"
   - "crates/jg-hook/src/harness/state.rs"
   - "crates/jg-cli/src/link.rs"
@@ -105,6 +111,39 @@ steps:
       print(" ".join(a["name"]+"="+a["id"] for a in d["agents"]))'
     expect: 'worker-1=(\S+)'
     save: WID
+  - name: pane fixtures - Claude Code's 4-row Bash permission prompt and its trust-folder dialog (synthetic, same layout)
+    run: |
+      set -e
+      cat > "$E2E_SANDBOX/bash-prompt.txt" <<'EOF'
+      ────────────────────────────────────────────────────────────────────────
+       Bash command
+
+         cargo clean -p app
+         Remove build artifacts
+
+       Do you want to proceed?
+       ❯ 1. Yes
+         2. Yes, and don't ask again for cargo clean commands in
+            /home/me/code/app
+         3. Yes, and switch to auto mode
+         4. No, and tell Claude what to do differently (esc)
+
+       Esc to cancel · Tab to add additional instructions
+      EOF
+      cat > "$E2E_SANDBOX/trust-prompt.txt" <<'EOF'
+      ╭────────────────────────────────────────────────────────────────────╮
+      │ Do you trust the files in this folder?                             │
+      │                                                                    │
+      │ /home/me/code/app                                                  │
+      │                                                                    │
+      │ ❯ 1. Yes, proceed                                                  │
+      │   2. No, exit                                                      │
+      ╰────────────────────────────────────────────────────────────────────╯
+         Enter to confirm · Esc to exit
+      EOF
+      : > "$E2E_SANDBOX/blank.txt"
+      echo ok
+    expect: ok
 
   # ---- the transcript ------------------------------------------------------------------
   - name: worker-1's SessionStart records its session; its transcript has a first exchange
@@ -140,11 +179,14 @@ steps:
       T="$(cat "$E2E_SANDBOX/tpath")"
       $OP --push --out "$E2E_SANDBOX/ps" -- $SRV --mode read-only <<EOF
       @subscribe {"subscription": "conv", "kinds": ["agent"]}
-      @sh printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"$SID","cwd":"$E2E_ROOT","prompt":"go"}' | $H prompt_submit
+      @sh printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"$SID","cwd":"$E2E_ROOT","prompt":"go"}' | $H prompt_submit; printf '%s' '{"hook_event_name":"PreToolUse","session_id":"$SID","cwd":"$E2E_ROOT","tool_name":"Bash","tool_input":{"command":"cargo clean -p app-$E2E_ID\\necho second line"}}' | $H pre_tool >/dev/null
       @await "state": "working"
       team_status {}
       @sh printf '%s' '{"hook_event_name":"Notification","session_id":"$SID","cwd":"$E2E_ROOT","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash $E2E_ID"}' | $H notification
       @await "state": "needs_input"
+      team_status {}
+      @sh cp "$E2E_SANDBOX/bash-prompt.txt" "$TTY.screen.tmp" && mv "$TTY.screen.tmp" "$TTY.screen"
+      @await "options_source": "pane"
       team_status {}
       @sh printf '%s\n' '{"type":"assistant","uuid":"a2-$E2E_ID","timestamp":"2027-01-01T10:00:05Z","sessionId":"$SID","message":{"role":"assistant","content":[{"type":"text","text":"second turn $E2E_ID"}]}}' >> "$T"
       @await "kind": "agent.transcript"
@@ -153,7 +195,7 @@ steps:
       @await "state": "idle"
       team_status {}
       EOF
-    expect: '(?s)<<< 1 ok.*<<< 3 ok.*<<< 6 ok.*<<< 9 ok.*<<< 10 ok.*<<< 12 ok.*<<< 13 ok'
+    expect: '(?s)<<< 1 ok.*<<< 3 ok.*<<< 6 ok.*<<< 9 ok.*<<< 10 ok.*<<< 12 ok.*<<< 13 ok.*<<< 15 ok.*<<< 16 ok'
     timeout: 120
   - name: agent.state working, with the agent
     run: cat "$E2E_SANDBOX/ps/3-await.txt"
@@ -166,20 +208,27 @@ steps:
     expect: '(?s)"answer_keys": \["1", "2", "3"\].*"state": "needs_input"'
   - run: cat "$E2E_SANDBOX/ps/6-await.txt"
     expect: 'permission to use Bash ${E2E_ID}'
-  - name: team_status - needs_input with text and keys
+  - name: team_status - needs_input with text, fallback keys, the tool and the command's first line (from PreToolUse)
     run: cat "$E2E_SANDBOX/ps/7-team_status.txt"
-    expect: '(?s)"needs_input": \{\s*"answer_keys": \[\s*"1",\s*"2",\s*"3"\s*\],\s*"text": "Claude needs your permission to use Bash ${E2E_ID}"'
-  - name: the transcript grew - agent.transcript pushed with the new cursor
+    expect: '(?s)"needs_input": \{\s*"answer_keys": \[\s*"1",\s*"2",\s*"3"\s*\],\s*"dialog": null,\s*"kind": "permission",\s*"options": \[\s*\{\s*"key": "1",\s*"label": "Yes"\s*\}.*"options_source": "fallback",\s*"target": "cargo clean -p app-${E2E_ID}",\s*"text": "Claude needs your permission to use Bash ${E2E_ID}",\s*"tool": "Bash"'
+    not_expect: 'echo second line'
+  - name: the board read the pane - agent.state again with the prompt's four rows
     run: cat "$E2E_SANDBOX/ps/9-await.txt"
+    expect: '(?s)"answer_keys": \["1", "2", "3", "4"\].*"options_source": "pane".*"tool": "Bash".*"state": "needs_input"'
+  - name: team_status - four options with their labels, a wrapped row read as one
+    run: cat "$E2E_SANDBOX/ps/10-team_status.txt"
+    expect: '(?s)"key": "2",\s*"label": "Yes, and don''t ask again for cargo clean commands in /home/me/code/app".*"key": "3",\s*"label": "Yes, and switch to auto mode".*"key": "4",\s*"label": "No, and tell Claude what to do differently \(esc\)".*"options_source": "pane"'
+  - name: the transcript grew - agent.transcript pushed with the new cursor
+    run: cat "$E2E_SANDBOX/ps/12-await.txt"
     expect: '(?s)"agent": "${WID}".*"from": "${TCUR}".*"kind": "agent.transcript"'
   - name: agent_transcript after the cursor - only the new line
-    run: cat "$E2E_SANDBOX/ps/10-agent_transcript.txt"
+    run: cat "$E2E_SANDBOX/ps/13-agent_transcript.txt"
     expect: '(?s)"events": \[\s*\{[^\]]*second turn ${E2E_ID}[^\]]*\}\s*\]'
     not_expect: 'please build it|building now|Finished release'
   - name: agent.state idle; team_status idle, no question
-    run: cat "$E2E_SANDBOX/ps/12-await.txt"
+    run: cat "$E2E_SANDBOX/ps/15-await.txt"
     expect: '"state": "idle"'
-  - run: cat "$E2E_SANDBOX/ps/13-team_status.txt"
+  - run: cat "$E2E_SANDBOX/ps/16-team_status.txt"
     expect: '(?s)"name": "worker-1".*"state": "idle"'
   - name: events_wait (pull) sees agent.transcript too
     run: |
@@ -191,6 +240,25 @@ steps:
       EOF
     expect: '(?s)>>> 3 events_wait\n.*"kind": "agent.transcript".*<<< 3 ok'
     timeout: 60
+
+  # ---- a startup dialog on the pane -------------------------------------------------------
+  - name: the trust-folder dialog on worker-1's pane - the board reports needs_input trust_folder, then idle once it is gone
+    run: |
+      $OP --push --out "$E2E_SANDBOX/tr" -- $SRV --mode read-only <<EOF
+      @subscribe {"subscription": "trust", "kinds": ["agent.state"]}
+      @sh cp "$E2E_SANDBOX/trust-prompt.txt" "$TTY.screen.tmp" && mv "$TTY.screen.tmp" "$TTY.screen"
+      @await "kind": "trust_folder"
+      team_status {}
+      @sh cp "$E2E_SANDBOX/blank.txt" "$TTY.screen.tmp" && mv "$TTY.screen.tmp" "$TTY.screen"
+      @await "from": "needs_input", .*"state": "idle"
+      EOF
+    expect: '(?s)<<< 1 ok.*<<< 3 ok.*<<< 4 ok.*<<< 6 ok'
+    timeout: 120
+  - name: agent.state needs_input - kind trust_folder, the question, the dialog's options
+    run: cat "$E2E_SANDBOX/tr/3-await.txt"
+    expect: '(?s)"answer_keys": \["1", "2"\], "dialog": "trust", "kind": "trust_folder", "options": \[\{"key": "1", "label": "Yes, proceed"\}, \{"key": "2", "label": "No, exit"\}\], "options_source": "pane", "text": "Do you trust the files in this folder\?"'
+  - run: cat "$E2E_SANDBOX/tr/4-team_status.txt"
+    expect: '(?s)"name": "worker-1".*"needs_input": \{.*"kind": "trust_folder".*"state": "needs_input"'
 
   # ---- the prompt queue ------------------------------------------------------------------
   - name: worker-1 works again (prompt_submit)

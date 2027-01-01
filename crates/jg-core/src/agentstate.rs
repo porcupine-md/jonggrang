@@ -15,7 +15,7 @@
 //! costs one read transaction and no write; a change writes the row and
 //! emits `agent.state` in one transaction.
 use crate::{now, tx_emit, tx_find_agent, Ctx, SqliteLedger};
-use jg_hook::harness::state::{PromptKind, Signal};
+use jg_hook::harness::state::{keys_of, PromptKind, PromptOption, Signal, OPTIONS_FALLBACK};
 use jg_proto::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,12 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              state TEXT NOT NULL,
              since INTEGER NOT NULL,
              detail TEXT NOT NULL DEFAULT '{}'
+         );
+         CREATE TABLE IF NOT EXISTS agent_tool (
+             agent TEXT PRIMARY KEY,
+             tool TEXT NOT NULL,
+             target TEXT,
+             at INTEGER NOT NULL
          );",
     )
 }
@@ -77,20 +83,71 @@ impl AgentState {
 pub struct StateDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Keys that answer a permission prompt, as the TUI shows them
-    /// (`1`/`2`/`3`, `y`/`n`). Empty for free-form questions.
+    /// Deprecated: the keys of `options`, kept for older clients.
     #[serde(default)]
     pub answer_keys: Vec<String>,
+    /// While needs_input: `permission`, `question` or `trust_folder`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The tool a permission prompt is about (`Bash`, `Edit` …), from the
+    /// agent's pending PreToolUse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// What the tool acts on: the command's first line or the file path
+    /// (redacted, capped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The answers the prompt offers: the key to press and the row's text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<PromptOption>,
+    /// `pane` (read from the agent's pane) or `fallback` (the harness's
+    /// usual keys: the pane could not be read yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_source: Option<String>,
+    /// A startup dialog found on the pane (`trust`, `bypass`, `mcp`):
+    /// the board sets and clears these, not the hooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<String>,
 }
 
 impl StateDetail {
     pub fn text(text: impl AsRef<str>) -> StateDetail {
         StateDetail {
             text: Some(clean(text.as_ref())),
-            answer_keys: Vec::new(),
+            ..StateDetail::default()
         }
     }
+
+    /// A needs_input question of `kind` with its options.
+    pub fn question(
+        kind: &str,
+        text: impl AsRef<str>,
+        options: Vec<PromptOption>,
+        source: Option<&str>,
+    ) -> StateDetail {
+        StateDetail {
+            text: Some(clean(text.as_ref())),
+            answer_keys: keys_of(&options),
+            kind: Some(kind.to_string()),
+            options_source: (!options.is_empty())
+                .then(|| source.unwrap_or(OPTIONS_FALLBACK).to_string()),
+            options,
+            ..StateDetail::default()
+        }
+    }
+
+    /// Replace the options (and the derived keys) with ones read from the pane.
+    pub fn with_pane_options(mut self, options: Vec<PromptOption>) -> StateDetail {
+        self.answer_keys = keys_of(&options);
+        self.options = options;
+        self.options_source = Some(jg_hook::harness::state::OPTIONS_PANE.to_string());
+        self
+    }
 }
+
+/// How recent the agent's last PreToolUse must be to name the tool a
+/// permission prompt is about (seconds).
+pub const PENDING_TOOL_SECS: i64 = 600;
 
 /// One agent's state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,13 +186,20 @@ pub fn next_state(
                 AgentState::Blocked,
                 note.map(StateDetail::text).unwrap_or_default(),
             ),
-            (None, Some(m)) if asks(m) => (AgentState::NeedsInput, StateDetail::text(m)),
+            (None, Some(m)) if asks(m) => (
+                AgentState::NeedsInput,
+                StateDetail {
+                    kind: Some("question".into()),
+                    ..StateDetail::text(m)
+                },
+            ),
             (None, _) => (AgentState::Idle, StateDetail::default()),
         }),
         Signal::Prompt {
             kind,
             text,
-            answer_keys,
+            tool,
+            options,
         } => {
             // Claude's "waiting for your input" also fires after a turn that
             // ended normally: only a turn that never reached Stop (the user
@@ -143,13 +207,13 @@ pub fn next_state(
             if *kind == PromptKind::Idle && cur != Some(AgentState::Working) {
                 return None;
             }
-            Some((
-                AgentState::NeedsInput,
-                StateDetail {
-                    text: Some(clean(text)),
-                    answer_keys: answer_keys.clone(),
-                },
-            ))
+            let k = match kind {
+                PromptKind::Permission => "permission",
+                PromptKind::Idle | PromptKind::Elicitation => "question",
+            };
+            let mut d = StateDetail::question(k, text, options.clone(), None);
+            d.tool = tool.clone();
+            Some((AgentState::NeedsInput, d))
         }
     }
 }
@@ -264,9 +328,29 @@ impl SqliteLedger {
         let Some((id, cur, blocked)) = probe else {
             return Ok(None);
         };
-        let Some((state, detail)) = next_state(cur.as_ref().map(|c| c.state), sig, blocked) else {
+        let Some((state, mut detail)) = next_state(cur.as_ref().map(|c| c.state), sig, blocked)
+        else {
             return Ok(None);
         };
+        if let Signal::Prompt {
+            kind: PromptKind::Permission,
+            ..
+        } = sig
+        {
+            self.fill_pending_tool(&id, &mut detail)?;
+            // The same question again (a repeated notification): keep the
+            // options the board already read from the pane.
+            if let Some(c) = cur.as_ref().filter(|c| {
+                c.state == AgentState::NeedsInput
+                    && c.detail.options_source.as_deref()
+                        == Some(jg_hook::harness::state::OPTIONS_PANE)
+                    && c.detail.tool == detail.tool
+                    && c.detail.target == detail.target
+                    && c.detail.text == detail.text
+            }) {
+                detail = detail.with_pane_options(c.detail.options.clone());
+            }
+        }
         if cur
             .as_ref()
             .is_some_and(|c| c.state == state && c.detail == detail)
@@ -276,6 +360,124 @@ impl SqliteLedger {
         self.write(|tx| {
             let cur = tx_row(tx, &id)?;
             tx_put(tx, &id, cur.as_ref(), state, detail)
+        })
+    }
+
+    /// Remember the tool call `who` is about to make (its PreToolUse), so
+    /// a permission prompt that follows can name it. One upsert.
+    pub fn record_pending_tool(&self, who: &str, tool: &str, target: Option<&str>) -> Result<()> {
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(());
+            };
+            tx.execute(
+                "INSERT INTO agent_tool (agent, tool, target, at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(agent) DO UPDATE SET tool = ?2, target = ?3, at = ?4",
+                params![a.id, tool, target, now()],
+            )
+            .ctx("record pending tool")?;
+            Ok(())
+        })
+    }
+
+    /// `who`'s last PreToolUse `(tool, target)`, when at most
+    /// [`PENDING_TOOL_SECS`] old.
+    pub fn pending_tool(&self, who: &str) -> Result<Option<(String, Option<String>)>> {
+        self.read(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            tx.query_row(
+                "SELECT tool, target FROM agent_tool WHERE agent = ?1 AND at >= ?2",
+                params![a.id, now() - PENDING_TOOL_SECS],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ctx("pending tool")
+        })
+    }
+
+    /// Fill a permission prompt's tool/target from the agent's pending
+    /// tool call. A tool named by the notification that differs from the
+    /// pending one wins, without a target.
+    fn fill_pending_tool(&self, id: &str, d: &mut StateDetail) -> Result<()> {
+        let Some((tool, target)) = self.pending_tool(id)? else {
+            return Ok(());
+        };
+        if d.tool.as_deref().is_none_or(|t| t == tool) {
+            d.tool = Some(tool);
+            d.target = target;
+        }
+        Ok(())
+    }
+
+    /// The board read `who`'s pane while it is needs_input: replace the
+    /// question's options with the ones on screen. Nothing unless the agent
+    /// is needs_input with a permission prompt or question (not a startup
+    /// dialog) and the options differ.
+    pub fn set_pane_options(
+        &self,
+        who: &str,
+        options: Vec<PromptOption>,
+    ) -> Result<Option<AgentStateRow>> {
+        if options.is_empty() {
+            return Ok(None);
+        }
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let Some(cur) = tx_row(tx, &a.id)? else {
+                return Ok(None);
+            };
+            if cur.state != AgentState::NeedsInput
+                || cur.detail.dialog.is_some()
+                || cur.detail.options == options
+            {
+                return Ok(None);
+            }
+            let detail = cur.detail.clone().with_pane_options(options);
+            tx_put(tx, &a.id, Some(&cur), AgentState::NeedsInput, detail)
+        })
+    }
+
+    /// The board found a startup dialog on `who`'s pane (`Some`), or no
+    /// longer finds the one it reported (`None`: back to idle). A dialog
+    /// does not replace a state the hooks reported after it (working, a
+    /// permission prompt …) unless that state is older than `fresh_secs`.
+    pub fn set_screen_dialog(
+        &self,
+        who: &str,
+        found: Option<StateDetail>,
+        fresh_secs: i64,
+    ) -> Result<Option<AgentStateRow>> {
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let cur = tx_row(tx, &a.id)?;
+            let shown = cur
+                .as_ref()
+                .is_some_and(|c| c.state == AgentState::NeedsInput && c.detail.dialog.is_some());
+            match found {
+                Some(d) => {
+                    let recent = cur.as_ref().is_some_and(|c| {
+                        !shown && c.state != AgentState::Idle && now() - c.since < fresh_secs
+                    });
+                    if recent {
+                        return Ok(None);
+                    }
+                    tx_put(tx, &a.id, cur.as_ref(), AgentState::NeedsInput, d)
+                }
+                None if shown => tx_put(
+                    tx,
+                    &a.id,
+                    cur.as_ref(),
+                    AgentState::Idle,
+                    StateDetail::default(),
+                ),
+                None => Ok(None),
+            }
         })
     }
 
@@ -357,7 +559,8 @@ mod tests {
         Signal::Prompt {
             kind,
             text: "Claude needs your permission to use Bash".into(),
-            answer_keys: keys.iter().map(|k| k.to_string()).collect(),
+            tool: None,
+            options: keys.iter().map(|k| PromptOption::new(*k, *k)).collect(),
         }
     }
 
@@ -396,7 +599,8 @@ mod tests {
             &Signal::Prompt {
                 kind: PromptKind::Elicitation,
                 text: format!("connect to {secret}?"),
-                answer_keys: vec![],
+                tool: None,
+                options: vec![],
             },
             None,
         )

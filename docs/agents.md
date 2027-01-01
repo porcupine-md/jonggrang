@@ -85,3 +85,39 @@ and `data`:
 
 The board's log line for each delivery reads
 `delivered queued prompt #N to <agent>`.
+
+## What an agent waits on (`needs_input`)
+
+While an agent's [state](architecture.md#agent-state) is `needs_input`,
+`team_status` (and each agent's `agent.state` event, in `detail`) tells a
+client what the question is and how to answer it:
+
+| Key | Value |
+|---|---|
+| `kind` | `permission` (a tool permission prompt), `question` (a free-form question, an MCP elicitation, a turn that ended on `?`, a startup dialog other than trust) or `trust_folder` (Claude Code's "Do you trust the files in this folder?" at startup) |
+| `text` | the question (redacted, at most 600 characters) |
+| `tool`, `target` | for a permission prompt: the tool (`Bash`, `Edit` …) and what it acts on (the command's first line, or the file path; redacted, at most 200 characters). They come from the agent's last `PreToolUse`, which Claude Code runs just before it asks. `null` when unknown |
+| `options` | `[{key, label}]`: the answers the prompt offers, as its rows show them (Claude Code's Bash prompt: `1` Yes, `2` Yes and don't ask again …, `3` Yes and switch to auto mode, `4` No …). Empty for a free-form question |
+| `options_source` | `pane` (read from the agent's pane) or `fallback` (the harness's usual keys: Claude Code's `1`/`2`/`3`, until the pane has been read) |
+| `dialog` | `trust`, `bypass` or `mcp` for a startup dialog found on the pane, else `null` |
+| `answer_keys` | deprecated: the keys of `options`, for older clients |
+
+To answer, type an option's `key` into the agent
+(`agent_prompt {answer: true}` or the pane's keys).
+
+How it is filled in:
+
+- The harness hook (Claude Code's `Notification`) reports the permission
+  prompt with the fallback keys and the pending tool call.
+- Each board round reads the pane of every agent that waits on a
+  question, that no hook has reported yet, or whose terminal is not busy.
+  The numbered menu nearest the bottom of the pane gives `options`, a row
+  wrapped over several lines read as one, the `❯` cursor ignored. The
+  state then changes again with `options_source: "pane"`: a client sees
+  the fallback first and the pane's options a round later.
+- A blocking startup dialog comes before any hook: the board finds it on
+  the pane (its menu must be the last thing there, below it at most a key
+  hint) and reports `needs_input` with `kind: "trust_folder"` (or
+  `question`) and `dialog`. Once the dialog is gone, the agent is `idle`
+  again. A state the hooks reported in the last 20 seconds is never
+  replaced by a dialog on screen.

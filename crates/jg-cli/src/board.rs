@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::time::Duration;
 
+pub mod panescan;
 pub mod promptq;
 
 /// Board order: active work first, then trouble, then the queue, then done.

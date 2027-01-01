@@ -154,6 +154,15 @@ fn typed_results_carry_the_spec_example_fields() {
     assert_eq!(a.state.as_deref(), Some("working"));
     assert_eq!(a.state_since, Some(1798786090));
     assert!(a.needs_input.is_none());
+    let n = b.agents[1].needs_input.as_ref().unwrap();
+    assert_eq!(n.kind.as_deref(), Some("permission"));
+    assert_eq!(n.tool.as_deref(), Some("Bash"));
+    assert_eq!(n.target.as_deref(), Some("cargo clean -p app"));
+    assert_eq!(n.options.len(), 4);
+    assert_eq!(n.options[3].key, "4");
+    assert!(n.options[3].label.starts_with("No"));
+    assert_eq!(n.options_source.as_deref(), Some("pane"));
+    assert_eq!(n.answer_keys, ["1", "2", "3", "4"]);
     let u = a.usage.as_ref().unwrap();
     assert_eq!((u.tokens, u.cost_usd), (64600, Some(0.42)));
 

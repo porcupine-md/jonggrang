@@ -663,7 +663,7 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
             let st = states.get(&a.id);
             let needs_input = st
                 .filter(|r| r.state == jg_core::agentstate::AgentState::NeedsInput)
-                .map(|r| json!({"text": r.detail.text, "answer_keys": r.detail.answer_keys}));
+                .map(|r| needs_input_json(&r.detail));
             json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "kind": a.kind,
                    "harness": a.kind, "model": m.model, "effort": m.effort,
                    "profile": m.profile, "focus": m.focus,
@@ -835,4 +835,14 @@ fn agent_add(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     argv.push("--json".into());
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     cli_at(op, &root, &refs)
+}
+
+/// team_status's `needs_input` for a needs_input agent: the question, its
+/// kind, the tool call it is about and the answers (`answer_keys`:
+/// deprecated, the keys of `options`).
+pub(crate) fn needs_input_json(d: &jg_core::agentstate::StateDetail) -> Value {
+    json!({"kind": d.kind.as_deref().unwrap_or("question"), "text": d.text,
+           "tool": d.tool, "target": d.target, "options": d.options,
+           "options_source": d.options_source, "dialog": d.dialog,
+           "answer_keys": d.answer_keys})
 }

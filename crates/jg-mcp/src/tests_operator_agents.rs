@@ -4,6 +4,7 @@
 use crate::operator::*;
 use crate::ToolOut;
 use jg_core::agentstate::{AgentState, StateDetail};
+use jg_hook::harness::state::PromptOption;
 use jg_proto::{AgentInfo, AgentSession, Ledger, Role};
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
@@ -223,7 +224,22 @@ fn team_status_carries_agent_state_and_the_question() {
         AgentState::NeedsInput,
         StateDetail {
             text: Some("Allow Bash: rm -rf target?".into()),
-            answer_keys: vec!["1".into(), "2".into(), "3".into()],
+            answer_keys: vec!["1".into(), "2".into(), "3".into(), "4".into()],
+            kind: Some("permission".into()),
+            tool: Some("Bash".into()),
+            target: Some("rm -rf target".into()),
+            options: [
+                "Yes",
+                "Yes, and don't ask again",
+                "Yes, and switch to auto mode",
+                "No",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| PromptOption::new((i + 1).to_string(), *l))
+            .collect(),
+            options_source: Some("pane".into()),
+            dialog: None,
         },
     )
     .unwrap();
@@ -238,7 +254,19 @@ fn team_status_carries_agent_state_and_the_question() {
     assert_eq!(a2["state"], "needs_input");
     assert!(a2["state_since"].as_i64().unwrap() > 0);
     assert_eq!(a2["needs_input"]["text"], "Allow Bash: rm -rf target?");
-    assert_eq!(a2["needs_input"]["answer_keys"], json!(["1", "2", "3"]));
+    assert_eq!(
+        a2["needs_input"]["answer_keys"],
+        json!(["1", "2", "3", "4"])
+    );
+    assert_eq!(a2["needs_input"]["kind"], "permission");
+    assert_eq!(a2["needs_input"]["tool"], "Bash");
+    assert_eq!(a2["needs_input"]["target"], "rm -rf target");
+    assert_eq!(a2["needs_input"]["options_source"], "pane");
+    assert_eq!(a2["needs_input"]["dialog"], Value::Null);
+    assert_eq!(
+        a2["needs_input"]["options"][3],
+        json!({"key": "4", "label": "No"})
+    );
     let a3 = agents.iter().find(|a| a["id"] == "a3").unwrap();
     assert_eq!(a3["needs_input"], Value::Null);
     // The state change is a ledger event: events_wait / subscribe carry it.
