@@ -135,7 +135,7 @@ steps:
     expect: 'now control'
   - name: A learns both without re-pairing
     wait: jonggrang peer list --json
-    expect: '"name":"${BN}"[^}]*"received":"control","received_projects":\["brepo","repo"\]'
+    expect: '"name":"${BN}"[^}]*"received":"control",("received_agents":false,)?"received_projects":\["brepo","repo"\]'
     timeout: 60
   - run: jonggrang peer list
     expect: '${BN}\s.*control\s+control.*there: brepo,repo'
@@ -146,7 +146,7 @@ steps:
     run: env $B jonggrang peer mode a read-only && env $B jonggrang peer scope a --project brepo
     expect: 'now read-only'
   - wait: jonggrang peer list --json
-    expect: '"name":"${BN}"[^}]*"received":"read-only","received_projects":\["brepo"\]'
+    expect: '"name":"${BN}"[^}]*"received":"read-only",("received_agents":false,)?"received_projects":\["brepo"\]'
     timeout: 60
 
   # ---- peer rename (local only) -----------------------------------------------

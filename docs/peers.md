@@ -1,9 +1,12 @@
 # Peers: jonggrang talking to jonggrang
 
-**Status: partial.** Phase 1 (pairing and `name@peer` messages) and phase 2
+**Status: complete.** Phase 1 (pairing and `name@peer` messages), phase 2
 (delegated tasks, `task_wait` across servers, `jonggrang status --peers`)
-are built and tested end to end over iroh and lite. A few pieces of the
-design are still open: see [What shipped and what is open](#what-shipped-and-what-is-open).
+and the lifecycle pieces (revoke delivered to an offline peer, outbox
+expiry, opt-in agent sharing), the board's peers view and the operator API
+are built and tested end to end over iroh and lite: see
+[What shipped](#what-shipped). What remains are design questions, not gaps:
+[Open questions](#open-questions).
 The one-way [tunnel](tunnel.md) is unchanged.
 
 `jonggrang peer` lets jonggrang on one server and jonggrang on another
@@ -16,7 +19,7 @@ back.
 ## Contents
 
 - [In one picture](#in-one-picture)
-- [What shipped and what is open](#what-shipped-and-what-is-open)
+- [What shipped](#what-shipped)
 - [Try it on one machine](#try-it-on-one-machine)
 - [Before peers: the one-way tunnel](#before-peers-the-one-way-tunnel)
 - [Goals and non-goals](#goals-and-non-goals)
@@ -52,10 +55,10 @@ drive the device, pair again the other way, or pair as peers.*
 | Tasks across servers | only by hand as an operator (`task_add`), no `task_wait`, no result back | `task_add {board: "@peer"}`, `task_wait`, result comes back |
 | Transports | iroh by default; lite for lite devices | iroh by default; lite only when configured |
 
-## What shipped and what is open
+## What shipped
 
 Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
-`peers-lite` and `peers-tasks` ([End-to-end tests](e2e.md)):
+`peers-lite`, `peers-tasks` and `peers-lifecycle` ([End-to-end tests](e2e.md)):
 
 - **Pairing** with one code and a human answer on each side: `peer invite`
   / `peer add` over iroh (ticket or `jonggrang://pair?…&peer=1` URI) and
@@ -144,7 +147,8 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   only the peers sharing one of its projects. They never pair, revoke, or
   change mode or scope ([Open questions](#open-questions)).
 
-Nothing from the first plan is still open; the questions below remain.
+Nothing from the plan is left to build; the [Open questions](#open-questions)
+are choices to make from use, not missing pieces.
 
 ## Try it on one machine
 
@@ -167,8 +171,9 @@ A daemon serves the projects of its recent projects list
 (`jonggrang projects`) that have a ledger; a peer names a project by its
 directory name. Add `--lite 127.0.0.1:7394` to both `tunnel up`s and use
 `peer invite --lite` / `peer add --lite ADDR --host ID` for the lite
-transport. The e2e scenarios `peers-iroh`, `peers-lite` and `peers-tasks`
-script all of it, delegation included.
+transport. The e2e scenarios `peers-iroh`, `peers-lite`, `peers-tasks`
+and `peers-lifecycle` script all of it, delegation, expiry and an offline
+revoke included.
 
 ## Before peers: the one-way tunnel
 
@@ -718,8 +723,6 @@ the status reached there. In short:
 
 ## Open questions
 
-Besides the open items in [What shipped and what is open](#what-shipped-and-what-is-open):
-
 Decided: a peer does **not** see the other side's agents by default; each
 side opts in per peer with `peer scope <peer> --agents on`
 ([Agent sharing](#agent-sharing)). Agent names and what they work on say
@@ -731,6 +734,8 @@ messages to `name@peer` (`link_send`, control mode), but never pair,
 revoke, or change a peer's mode or scope: those set what another server
 may do here, so they need the host's user, not a remote client
 ([Feature → API](api.md#feature--api)).
+
+Still to decide, once peers are in use:
 
 - Is `@peer` addressing enough, or do people want `@peer/project` always?
 - Should delegated task results carry a patch, so B can apply the change

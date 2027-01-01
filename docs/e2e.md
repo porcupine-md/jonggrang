@@ -167,7 +167,7 @@ SIGTERM, SIGHUP and SIGINT to `attach --remote` there (its local twin is
 pty log after the signal, that the launcher's children are gone and that
 the host's bridge for that client exited.
 
-**Peers.** `peers-iroh`, `peers-lite` and `peers-tasks` run two or three
+**Peers.** `peers-iroh`, `peers-lite`, `peers-tasks` and `peers-lifecycle` run two or three
 jonggrang homes in one sandbox: A is the sandbox; B and the others run
 under `env $B`, which points `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
 `XDG_RUNTIME_DIR` and `JG_ROOT` at `$E2E_SANDBOX/b`. Each home has its own
@@ -177,7 +177,15 @@ The scenarios script `peer invite --yes` and `peer add --grant`, send with
 {board}`, `task_get`) through `e2e/operator_mcp_client.py`, and run
 `jonggrang watch` on A so that a `task wait --on id@peer` is resumed. Key
 separation is checked by copying one home's key file into another.
-Together they take well under a minute ([Peers](peers.md)).
+`peers-lifecycle` turns agent sharing on and off (`peer scope --agents`,
+seen in the other side's `link list`), reads `peer_list` and `peer_log`
+through `jonggrang mcp --operator`, sets `peers.outbox_expiry: 5s` and
+checks that a message and a task offer to a stopped peer expire (the
+sender's `jonggrang` notice, the proxy task `blocked`), then removes the
+stopped peer and checks that the revoke reaches it when it comes back
+with nothing queued (the daemon's first retry is after 30 s). The first
+three take well under a minute each, `peers-lifecycle` about two
+([Peers](peers.md)).
 
 **Tunnel.** `tunnel` needs no remote host: both sides of `jonggrang tunnel`
 run in the sandbox with relays off. The host uses the sandbox's XDG dirs

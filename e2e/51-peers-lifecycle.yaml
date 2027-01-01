@@ -1,0 +1,185 @@
+# Peers lifecycle end to end (docs/peers.md "What shipped"): the pieces
+# added after phase 2, over iroh with relays and mDNS off, all in the
+# sandbox (never the user's real tunnel daemon, config or devices).
+#
+# Two jonggrang homes as in 49-peers-tasks: A is the sandbox (project
+# `repo`), B runs under `env $B` (project `brepo`). A gives B read-only on
+# repo; B gives A control on brepo.
+#
+# Checks, in order:
+# 1. agent sharing: A `peer scope <B> --agents on`, B's `link list` shows
+#    `x@a` rows; `--agents off` hides them again (`agents: not shared`).
+# 2. operator API: `peer_list` and `peer_log` over `jonggrang mcp
+#    --operator` on A return B.
+# 3. outbox expiry: A's `peers.outbox_expiry: 5s`, B down, x sends to
+#    `y@<B>` and the lead delegates a task to `@<B>`; both expire, x and the
+#    lead get the `jonggrang` notice and the proxy task is `blocked`.
+# 4. offline revoke: B still down, A runs `peer remove <B>` (state
+#    `removing (revoke pending)`, `revoke_retry` logged); B comes up with
+#    nothing queued for A and, by A's retry (first after 30 s), marks A
+#    `revoked by peer`; A logs `revoke_acked`.
+name: peers-lifecycle
+description: peer agent sharing on/off, operator peer_list/peer_log, outbox expiry (message and task offer) to an offline peer, revoke delivered to an offline peer when it returns
+timeout: 300
+covers:
+  - "crates/jg-tunnel/src/daemon/peers.rs"
+  - "crates/jg-tunnel/src/peer.rs"
+  - "crates/jg-link/src/peer.rs"
+  - "crates/jg-core/src/peermsg.rs"
+  - "crates/jg-core/src/peertask.rs"
+  - "crates/jg-cli/src/peer.rs"
+  - "crates/jg-cli/src/link.rs"
+  - "crates/jg-mcp/src/operator*.rs"
+  - "e2e/51-peers-lifecycle.yaml"
+requires:
+  - {run: "command -v python3", reason: "needs python3"}
+env:
+  XDG_RUNTIME_DIR: '${E2E_SANDBOX}/run'
+  B: 'XDG_CONFIG_HOME=${E2E_SANDBOX}/b/config XDG_STATE_HOME=${E2E_SANDBOX}/b/state XDG_RUNTIME_DIR=${E2E_SANDBOX}/b/run JG_ROOT=${E2E_SANDBOX}/b/brepo'
+  UP: 'jonggrang tunnel up --no-relay --no-mdns --no-ssh'
+  INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
+  MCP: 'python3 ${E2E_DIR}/operator_mcp_client.py -- jonggrang mcp'
+  OPMCP: 'python3 ${E2E_DIR}/operator_mcp_client.py --out ${E2E_SANDBOX}/op -- jonggrang mcp --operator --mode read-only'
+steps:
+  - name: two jonggrang homes and projects
+    run: |
+      set -e
+      mkdir -p "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/b/config" "$E2E_SANDBOX/b/state" "$E2E_SANDBOX/b/run" "$E2E_SANDBOX/b/brepo"
+      chmod 700 "$XDG_RUNTIME_DIR" "$E2E_SANDBOX/b/run"
+      git -C "$E2E_SANDBOX/b/brepo" init -q
+      git -C "$E2E_SANDBOX/b/brepo" -c user.name=e2e -c user.email=e2e@localhost commit -q --allow-empty -m init
+      $INIT >/dev/null && jonggrang projects add "$E2E_ROOT" >/dev/null
+      jonggrang agent register --name lead --role lead >/dev/null && jonggrang agent register --name x --role worker >/dev/null
+      cd "$E2E_SANDBOX/b/brepo" && env $B $INIT >/dev/null && env $B jonggrang projects add "$E2E_SANDBOX/b/brepo" >/dev/null
+      env $B jonggrang agent register --name y --role worker >/dev/null
+      echo ok
+    expect: ok
+  - spawn: exec $UP > "$E2E_SANDBOX/upA.log" 2>&1
+  - spawn: exec env $B $UP > "$E2E_SANDBOX/upB.log" 2>&1
+  - wait: jonggrang tunnel status && env $B jonggrang tunnel status
+    expect: '(?s)running.*running'
+
+  # ---- pairing: A gives B read-only on repo, B gives A control on brepo ---------
+  - spawn: exec jonggrang peer invite --mode read-only --project repo --yes --json > "$E2E_SANDBOX/inv.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/inv.log"
+    expect: '"ticket":"(jgt1[a-z0-9]+)"'
+    save: TICKET
+  - run: cat "$E2E_SANDBOX/inv.log"
+    expect: '"code":"([A-Z0-9-]+)"'
+    save: CODE
+  - run: env $B jonggrang peer add "$TICKET" --code "$CODE" --name a --grant control --project brepo --json
+    expect: '"name":"a"'
+    timeout: 40
+  - wait: cat "$E2E_SANDBOX/inv.log"
+    expect: '"paired":true'
+  - run: jonggrang peer list --json
+    expect: '"name":"([a-z0-9_-]+)"'
+    save: BN
+
+  # ---- 1. agent sharing --------------------------------------------------------
+  - name: A's agents are not shared by default
+    run: env $B jonggrang link list
+    expect: 'not shared'
+    not_expect: 'x@a'
+  - run: jonggrang peer scope "$BN" --agents on
+    expect: '(?i)agents'
+  - name: B's link list shows A's agents as name@a rows
+    wait: env $B jonggrang link list
+    expect: '(?s)x@a.*lead@a|lead@a.*x@a'
+    timeout: 60
+  - run: jonggrang peer scope "$BN" --agents off
+    expect: '(?i)agents'
+  - name: off hides them again
+    wait: env $B jonggrang link list
+    expect: 'not shared'
+    not_expect: 'x@a'
+    timeout: 60
+
+  # ---- 2. operator API --------------------------------------------------------
+  - name: peer_list and peer_log over the operator MCP
+    run: >-
+      mkdir -p "$E2E_SANDBOX/op" &&
+      printf '%s\n' 'peer_list {"project": "repo"}' 'peer_log {"limit": 20}' | $OPMCP
+    expect: '(?s)>>> 1 peer_list\n.*<<< 1 ok.*>>> 2 peer_log\n.*<<< 2 ok'
+  - name: peer_list returns B with the mode it gives A and this project's counts
+    run: cat "$E2E_SANDBOX/op/1-peer_list.txt"
+    expect: '(?s)"messages": \{.*"name": "${BN}"'
+  - run: cat "$E2E_SANDBOX/op/1-peer_list.txt"
+    expect: '"received": "control"'
+  - name: peer_log returns B's pairing and link events
+    run: cat "$E2E_SANDBOX/op/2-peer_log.txt"
+    expect: '(?s)"event": "pair".*"name": "${BN}"|"name": "${BN}".*"event": "pair"'
+
+  # ---- 3. outbox expiry to an offline peer -------------------------------------
+  - name: A's outbox expires after 5 s
+    run: |
+      set -e
+      f="$E2E_ROOT/jonggrang.yaml"; touch "$f"
+      ! grep -q '^peers:' "$f"
+      printf '\npeers:\n  outbox_expiry: 5s\n' >> "$f"
+      echo ok
+    expect: ok
+  - run: env $B jonggrang tunnel down
+    expect: stopped
+  - wait: env $B jonggrang tunnel status
+    expect: 'not running'
+  - name: x sends to y on the offline B
+    run: jonggrang link send "y@$BN" "lost-${E2E_ID}"
+    as: x
+    expect: 'queued for'
+  - name: the lead delegates a task to the offline B
+    run: >-
+      echo 'task_add {"id": "gone", "board": "@${BN}", "title": "Gone", "goal": "g", "paths": ["gone.txt"], "accept": "true"}' | $MCP
+    as: lead
+    expect: '(?s)gone@${BN}.*<<< 1 ok'
+  - name: x is told its message expired
+    wait: jonggrang link inbox
+    as: x
+    expect: '(?s)From "jonggrang".*expired'
+    timeout: 120
+  - name: the delegated task's proxy is blocked
+    wait: jonggrang task get "gone@${BN}" --json
+    expect: '"status":\s*"blocked"'
+    timeout: 60
+  - run: jonggrang task get "gone@${BN}"
+    expect: 'offer expired'
+  - name: the lead got the notice too
+    run: jonggrang link inbox
+    as: lead
+    expect: '(?s)From "jonggrang".*gone.*expired'
+  - name: nothing is queued for B any more; the rows count as expired
+    run: jonggrang link list --json
+    expect: '"expired":\s*[1-9][0-9]*,[^}]*"peer":\s*"${BN}",[^}]*"queued":\s*0,'
+
+  # ---- 4. a revoke reaches the offline B ---------------------------------------
+  - name: B still down, A removes it
+    run: jonggrang peer remove "$BN"
+    expect: 'removed peer ${BN}'
+  - run: jonggrang peer list
+    expect: '${BN}\s.*removing \(revoke pending\)'
+  - name: A tried and failed to deliver it
+    wait: jonggrang peer log
+    expect: 'revoke_retry.*${BN}|${BN}.*revoke_retry'
+    timeout: 40
+  - name: B, still down, does not know yet and has nothing queued for A
+    run: env $B jonggrang peer list --json
+    expect: '"name":"a"[^}]*"state":"active"'
+  - run: env $B jonggrang link list --json
+    expect: '"peer":\s*"a",[^}]*"queued":\s*0,'
+  - name: B comes back with nothing queued for A
+    spawn: exec env $B $UP > "$E2E_SANDBOX/upB2.log" 2>&1
+  - name: A's retry delivers the revoke; B marks A revoked by peer
+    wait: env $B jonggrang peer list --json
+    expect: '"name":"a"[^}]*"queued":0[^}]*"state":"revoked by peer"'
+    timeout: 150
+  - name: A logs the ack and drops the row
+    wait: jonggrang peer log
+    expect: 'revoke_acked'
+    timeout: 30
+  - run: jonggrang peer list
+    not_expect: 'revoke pending'
+  - run: jonggrang tunnel down && env $B jonggrang tunnel down
+    expect: stopped
+teardown:
+  - run: jonggrang tunnel down; true
+  - run: env XDG_CONFIG_HOME=${E2E_SANDBOX}/b/config XDG_RUNTIME_DIR=${E2E_SANDBOX}/b/run jonggrang tunnel down; true

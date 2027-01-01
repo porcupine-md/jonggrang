@@ -517,7 +517,7 @@ address ([Tunnel](tunnel.md)). The client-facing wire is
 - **Peers** (`jonggrang peer`): two-way server-to-server links on a `peer`
   stream kind, reusing these keys, transports and pairing: `name@peer`
   messages with store and forward, delegated tasks and `status --peers`
-  ([Peers](peers.md), partial: open items listed there).
+  ([Peers](peers.md)).
 
 ## SDKs
 
