@@ -699,7 +699,7 @@ then watch the team with `team_status` and `events_wait`.
 | | `task_revert` | `task`: revert a done task's commit (`task revert --yes`); `dry_run` only shows it. **confirm** in control mode, unless `dry_run` |
 | | `task_import` | `plan`: import a plan YAML file inside the project (`task import`); `dry_run`. A file outside the project is refused |
 | | `memory_search`, `memory_get` | `query` and/or `path` (`limit`); `id`: one node (`memory search`, `memory show`) |
-| | `team_get` | the team config (`team show`); `global` for the global file |
+| | `team_get` | the team config (`team show`); `global` for the global file; `team.ask.allow_jonggrang_tools` is always present (default `true`), and read-only here: change it in jonggrang.yaml locally ([Config](config.md#ask-mode)) |
 | | `team_set` | `lead`, `worker` (list), `workers`, `reviewer`, `profile` (list), `max_agents`, `layout`, `global` (`team set`); **confirm** in control mode |
 | | `layout` | `tab`, `preset`: apply a named layout to a team tab; `board`, `save` (writes jonggrang.yaml) (`layout <tab> <preset>`) |
 | | `board_hide`, `board_show` | take the board pane out of the layout and put it back (`board hide` / `show`) |
@@ -760,14 +760,17 @@ For a client that shows agents live (the desktop app):
   operator stream): they carry the agent and the new cursor, never the text.
 - `team_status` agents carry `state` (working, needs_input, idle, blocked,
   failed), `state_since` and, while waiting on a question, `needs_input:
-  {kind, text, tool, target, options, options_source, dialog, answer_keys}`:
+  {kind, text, tool, target, options, options_source, dialog, answer_keys,
+  pending}`:
   `kind` permission, question or trust_folder (Claude Code's startup
   trust dialog, found on the pane); `tool`/`target` the tool call a
   permission prompt is about (`Bash` and the command's first line, `Edit`
   and the path); `options` `[{key, label}]` as the prompt's rows show them
   (Claude Code's Bash prompt has four), with `options_source` `pane`, or
-  `fallback` until the board has read the pane; `answer_keys` is
-  deprecated (the keys of `options`). Each change is an `agent.state`
+  `fallback` until the board has read the pane; `pending` how many tool
+  calls wait on a permission answer (parallel tool calls stack their
+  prompts, shown one at a time; `null` when the hooks name no tool call
+  ids); `answer_keys` is deprecated (the keys of `options`). Each change is an `agent.state`
   event. Details: [Agents](agents.md#what-an-agent-waits-on-needs_input).
 - `team_status` agents also carry `last_tool {name, input_summary, at,
   added, removed}`: the agent's latest tool call from its hooks (PreToolUse

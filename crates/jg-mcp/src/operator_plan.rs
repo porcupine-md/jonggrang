@@ -265,7 +265,7 @@ fn run(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
             if flag(args, "global")? {
                 a.push("--global".into());
             }
-            a
+            return cli_at(op, &root, a).map(|out| with_team_ask(&out));
         }
         "team_set" => team_set(op, args)?,
         "layout" => {
@@ -308,6 +308,27 @@ fn run(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
         _ => return Err(format!("unknown tool: {name}")),
     };
     cli_at(op, &root, argv)
+}
+
+/// `team.ask` as the team applies it: `jonggrang team show` leaves the
+/// `ask:` block out while it is the default, so fill in the default
+/// (`allow_jonggrang_tools: true`, as jg-cli's `AskConfig`) for clients.
+/// Output that is not a JSON object with a `team` object is returned as is.
+fn with_team_ask(out: &str) -> String {
+    let Ok(mut doc) = serde_json::from_str::<Value>(out) else {
+        return out.to_string();
+    };
+    let Some(team) = doc.get_mut("team").and_then(Value::as_object_mut) else {
+        return out.to_string();
+    };
+    let ask = team
+        .entry("ask")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(ask) = ask.as_object_mut() {
+        ask.entry("allow_jonggrang_tools")
+            .or_insert(Value::Bool(true));
+    }
+    doc.to_string()
 }
 
 fn team_set(op: &Operator, args: &Map<String, Value>) -> Result<Vec<String>, String> {

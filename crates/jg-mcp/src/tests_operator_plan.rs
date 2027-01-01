@@ -693,3 +693,24 @@ fn events_subscribe_needs_the_opt_in_and_pushes_notifications() {
         "{r:?}"
     );
 }
+
+#[test]
+fn team_get_always_shows_team_ask() {
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    // `team show` leaves the default `ask:` block out; one that sets it keeps it.
+    let default = json!({"path": "/x/jonggrang.yaml", "scope": "project", "exists": true,
+                         "team": {"agents": [], "max_agents": 6}, "answers": {}});
+    let off = json!({"team": {"ask": {"allow_jonggrang_tools": false}}});
+    for (doc, want) in [(default, true), (off, false)] {
+        let out = doc.to_string();
+        let run = |_: &[String]| -> ToolOut { Ok(out.clone()) };
+        let op = Operator::new(cfg(Mode::ReadOnly, vec![p.clone()]), &run);
+        let v: Value = serde_json::from_str(&op.call("team_get", &Map::new()).unwrap()).unwrap();
+        assert_eq!(v["team"]["ask"]["allow_jonggrang_tools"], want, "{v}");
+    }
+    // Output without a team object passes through untouched.
+    let run = |_: &[String]| -> ToolOut { Ok("not json".into()) };
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![p.clone()]), &run);
+    assert_eq!(op.call("team_get", &Map::new()).unwrap(), "not json");
+}

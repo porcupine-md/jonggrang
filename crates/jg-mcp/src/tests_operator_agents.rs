@@ -240,7 +240,7 @@ fn team_status_carries_agent_state_and_the_question() {
             .collect(),
             options_source: Some("pane".into()),
             dialog: None,
-            pending: None,
+            pending: Some(2),
         },
     )
     .unwrap();
@@ -264,6 +264,8 @@ fn team_status_carries_agent_state_and_the_question() {
     assert_eq!(a2["needs_input"]["target"], "rm -rf target");
     assert_eq!(a2["needs_input"]["options_source"], "pane");
     assert_eq!(a2["needs_input"]["dialog"], Value::Null);
+    // Two parallel tool calls stacked their permission prompts.
+    assert_eq!(a2["needs_input"]["pending"], 2);
     assert_eq!(
         a2["needs_input"]["options"][3],
         json!({"key": "4", "label": "No"})

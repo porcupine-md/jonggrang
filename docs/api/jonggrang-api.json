@@ -212,9 +212,9 @@
         "source": "ledger"
       },
       {
-        "fields": "project, seq, at, agent, data: {state, from, since, detail: {text?, kind?, tool?, target?, options?, options_source?, dialog?, answer_keys}, last_tool: {name, input_summary, at, added, removed} | null, model, launch_model, permission_mode}",
+        "fields": "project, seq, at, agent, data: {state, from, since, detail: {text?, kind?, tool?, target?, options?, options_source?, dialog?, answer_keys, pending?}, last_tool: {name, input_summary, at, added, removed} | null, model, launch_model, permission_mode}",
         "kind": "agent.state",
-        "notes": "An agent's state changed (working, needs_input, idle, blocked, failed), from its harness hooks or from the board's pane scan; team_status shows the same state. from is null for the first report. detail carries the needs_input fields team_status shows: kind (permission, question or trust_folder), tool and target of the pending tool call, options [{key, label}] with options_source pane or fallback, dialog (a blocking startup dialog on the pane: trust, bypass or mcp); answer_keys is deprecated, derived from options. A pane-scan update (options read from the pane, or a startup dialog appearing or clearing) is also an agent.state event, not only hook reports. last_tool is the agent's activity line as team_status shows it (null before any tool call); a tool call alone also emits agent.state with from equal to state, at most one per agent per second (team_status always has the latest, and the next event carries it). model, launch_model and permission_mode are as team_status shows them; a change of the live model (after /model) or of the permission mode also emits agent.state with from equal to state.",
+        "notes": "An agent's state changed (working, needs_input, idle, blocked, failed), from its harness hooks or from the board's pane scan; team_status shows the same state. from is null for the first report. detail carries the needs_input fields team_status shows: kind (permission, question or trust_folder), tool and target of the pending tool call, options [{key, label}] with options_source pane or fallback, dialog (a blocking startup dialog on the pane: trust, bypass or mcp), pending (how many tool calls wait on a permission answer when parallel calls stack their prompts; absent when the hooks name no tool call ids); answer_keys is deprecated, derived from options. A pane-scan update (options read from the pane, or a startup dialog appearing or clearing) is also an agent.state event, not only hook reports. last_tool is the agent's activity line as team_status shows it (null before any tool call); a tool call alone also emits agent.state with from equal to state, at most one per agent per second (team_status always has the latest, and the next event carries it). model, launch_model and permission_mode are as team_status shows them; a change of the live model (after /model) or of the permission mode also emits agent.state with from equal to state.",
         "source": "ledger"
       },
       {
@@ -338,6 +338,12 @@
         "docs": "teams.md",
         "feature": "Team config, layout, board, compact mode",
         "local_only": ""
+      },
+      {
+        "api": "team_get (team.ask)",
+        "docs": "config.md",
+        "feature": "--ask mode: pre-allowed jonggrang tools",
+        "local_only": "not settable remotely: it decides what agents run without a human's yes; edit jonggrang.yaml locally"
       },
       {
         "api": "branch",
@@ -1030,7 +1036,7 @@
         "name": "team_status",
         "result": {
           "content": "json",
-          "description": "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps, claimed_at: unix seconds of its newest claim or null, commit: the task commit its last passed gate made or null, files: how many files it touched, 0 when none), agents (id, name, role, kind and harness (both the harness), model: the model it runs now (Claude: the newest assistant turn's model id in its transcript, so it follows /model; else its launch model), launch_model: the model it was started with (null: the harness default), permission_mode: the harness's permission mode as its hooks report it (Claude Code: default, acceptEdits, plan, bypassPermissions …; null when the harness reports none), effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %: of the live model's window, so it changes after /model), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input while state is needs_input, else null: `{kind, text, tool, target, options, options_source, dialog, answer_keys}`: kind permission, question or trust_folder; text the question; tool (Bash, Edit …) and target (the command's first line or the file path, redacted, capped) of the tool call a permission prompt is about, else null; options `[{key, label}]` the answers the prompt offers (the key to press and the row's text; empty for a free-form question); options_source pane (read from the agent's pane) or fallback (the harness's usual keys, until the board reads the pane), null without options; dialog trust, bypass or mcp for a startup dialog found on the pane, else null; answer_keys deprecated: the keys of options, last_tool: its activity line, the latest tool call its hooks reported (PreToolUse and PostToolUse), or null before any: `{name, input_summary, at, added, removed}`: name the harness's tool name (Edit, Bash, apply_patch, edit …), input_summary the tool's main argument as agent_transcript summarises it (a path, the command's first line, a pattern …; redacted, capped at 200 bytes), at unix seconds, added and removed the lines an edit-like tool (Edit, MultiEdit, Write, apply_patch …) adds and removes, counted from the hook payload (a whole-file write counts its lines as added, 0 removed), null for other tools, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.",
+          "description": "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps, claimed_at: unix seconds of its newest claim or null, commit: the task commit its last passed gate made or null, files: how many files it touched, 0 when none), agents (id, name, role, kind and harness (both the harness), model: the model it runs now (Claude: the newest assistant turn's model id in its transcript, so it follows /model; else its launch model), launch_model: the model it was started with (null: the harness default), permission_mode: the harness's permission mode as its hooks report it (Claude Code: default, acceptEdits, plan, bypassPermissions …; null when the harness reports none), effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %: of the live model's window, so it changes after /model), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input while state is needs_input, else null: `{kind, text, tool, target, options, options_source, dialog, answer_keys, pending}`: kind permission, question or trust_folder; text the question; tool (Bash, Edit …) and target (the command's first line or the file path, redacted, capped) of the tool call a permission prompt is about, else null; options `[{key, label}]` the answers the prompt offers (the key to press and the row's text; empty for a free-form question); options_source pane (read from the agent's pane) or fallback (the harness's usual keys, until the board reads the pane), null without options; dialog trust, bypass or mcp for a startup dialog found on the pane, else null; answer_keys deprecated: the keys of options; pending how many tool calls wait on a permission answer (parallel tool calls stack their prompts and the harness shows them one at a time), null when the hooks name no tool call ids, last_tool: its activity line, the latest tool call its hooks reported (PreToolUse and PostToolUse), or null before any: `{name, input_summary, at, added, removed}`: name the harness's tool name (Edit, Bash, apply_patch, edit …), input_summary the tool's main argument as agent_transcript summarises it (a path, the command's first line, a pattern …; redacted, capped at 200 bytes), at unix seconds, added and removed the lines an edit-like tool (Edit, MultiEdit, Write, apply_patch …) adds and removes, counted from the hook payload (a whole-file write counts its lines as added, 0 removed), null for other tools, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.",
           "example": {
             "agents": [
               {
@@ -1119,6 +1125,7 @@
                     }
                   ],
                   "options_source": "pane",
+                  "pending": 2,
                   "target": "cargo clean -p app",
                   "text": "Claude needs your permission to use Bash",
                   "tool": "Bash"
@@ -2061,7 +2068,7 @@
         "name": "team_get",
         "result": {
           "content": "json",
-          "description": "The `jonggrang team show --json` document: path, scope (project or global), exists, the resolved `team` (the jonggrang.yaml structure) and the wizard `answers` (lead, workers, reviewer as KIND[:MODEL][@EFFORT], profiles, max_agents, layout, board, files, changes, git, reuse_gone, placement).",
+          "description": "The `jonggrang team show --json` document: path, scope (project or global), exists, the resolved `team` (the jonggrang.yaml structure; team.ask is always present: `{allow_jonggrang_tools}`, whether `up --ask` agents run jonggrang's own MCP tools without a permission prompt, default true) and the wizard `answers` (lead, workers, reviewer as KIND[:MODEL][@EFFORT], profiles, max_agents, layout, board, files, changes, git, reuse_gone, placement).",
           "example": {
             "answers": {
               "layout": "main-top",
@@ -2082,6 +2089,9 @@
                   "tab": "team"
                 }
               ],
+              "ask": {
+                "allow_jonggrang_tools": true
+              },
               "max_agents": 6
             }
           }

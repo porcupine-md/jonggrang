@@ -866,5 +866,5 @@ pub(crate) fn needs_input_json(d: &jg_core::agentstate::StateDetail) -> Value {
     json!({"kind": d.kind.as_deref().unwrap_or("question"), "text": d.text,
            "tool": d.tool, "target": d.target, "options": d.options,
            "options_source": d.options_source, "dialog": d.dialog,
-           "answer_keys": d.answer_keys})
+           "answer_keys": d.answer_keys, "pending": d.pending})
 }
