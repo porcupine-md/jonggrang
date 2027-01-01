@@ -86,8 +86,9 @@ class SyncOperator(SyncTools):
         project: Optional[str] = None,
         pane: Optional[str] = None,
         timeout: int = 30,
+        session: Optional[str] = None,
     ) -> Iterator[Dict[str, Any]]:
-        it = self._op.events(cursor, kinds, project, pane, timeout).__aiter__()
+        it = self._op.events(cursor, kinds, project, pane, timeout, session).__aiter__()
         while True:
             try:
                 yield self._run(it.__anext__())

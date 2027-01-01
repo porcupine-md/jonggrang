@@ -276,11 +276,14 @@ class Operator(AsyncTools):
         project: Optional[str] = None,
         pane: Optional[str] = None,
         timeout: int = 30,
+        session: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Yields host events forever by long-polling ``events_wait``. After a
         ``reset`` (the cursor was unknown) a ``{"kind": "reset"}`` marker is
         yielded first: refresh what you show. :attr:`cursor` keeps the last
-        cursor, to resume after a reconnect."""
+        cursor, to resume after a reconnect. ``session`` watches that candi
+        session (in scope) instead of the operator's own; ``pane`` may be
+        qualified (``<session>/<pane>``)."""
         self.cursor = cursor
         while True:
             args: Dict[str, Any] = {"timeout": timeout}
@@ -290,6 +293,8 @@ class Operator(AsyncTools):
                 args["kinds"] = list(kinds)
             if pane:
                 args["pane"] = pane
+            if session:
+                args["session"] = session
             proj = project if project is not None else self._project
             if proj is not None:
                 args["project"] = proj

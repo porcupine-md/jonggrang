@@ -107,6 +107,40 @@ its operator streams this way ([tunnel](tunnel.md)).
   session is kept when allowed, else the first allowed is used. The candi
   tools act only on that session.
 
+### Panes in other sessions
+
+One operator connection can reach the panes of every candi session in its
+scope, so an app that shows every project on a machine needs only one.
+
+- **Sessions in scope**: the operator's own session, the sessions that run
+  a project in its scope (the same rules as `projects_list`: `--project`
+  and the allowed sessions), and the sessions the operator config allows
+  (`operator.sessions` / `--allow-session`). Other candi sessions of the
+  user (e.g. `default`) appear only when allowed. Anything else is refused:
+  `session X is outside this operator's scope`.
+- **Qualified ids.** Every pane carries `session` and `qualified_id`
+  (`<session>/<pane>`, e.g. `jg-api/w1:p1`; pane ids repeat across
+  sessions). `id` stays bare in the operator's own session and is the
+  qualified id in any other. Every pane tool (`pane_read`, `pane_send`,
+  `pane_keys`, `pane_split`, `pane_close`, `pane_focus`, `pane_zoom`,
+  `split_resize`) takes either form; a bare id means the own session, as
+  before.
+- **`session` / `project`.** `pane_list`, `pane_read`, `pane_send` and
+  `pane_keys` also take `session`, or `project` (the session that runs it),
+  instead of a qualified id. `pane_list` without them lists the own session;
+  `all_sessions: true` lists every session in scope (the own one first) and
+  names a session it could not reach in `unreachable: [{session, error}]`.
+- **Events.** `events_wait` and `events/subscribe` take `session` (or a
+  qualified `pane`, or a single `project`) to watch that session's candi
+  events instead of the own one's. Those events carry `session` and
+  qualified pane ids. A cursor from another session starts over
+  (`reset: true`).
+- **Pane stream.** The [pane stream](protocol.md#pane-stream) takes a
+  qualified id as its `pane`.
+- **Lazy.** The server connects to another session's candi socket on the
+  first call that needs it and keeps the connection; a failed call drops
+  it, and the next one dials again.
+
 ## Connect an MCP client
 
 Any MCP client that can start a stdio server works: the command is
@@ -628,7 +662,7 @@ then watch the team with `team_status` and `events_wait`.
 | | `tab_rename`, `tab_move` | `label`: a new label; `position`: the tab's new place among its workspace's tabs (1 = first). No confirm |
 | | `layout_get` | `tab`: its split tree (`{type: split, direction, ratio, children}` down to `{type: pane, pane}`; `ratio` is the first child's share), the pane ids in order, `focused_pane`, `zoomed` (the zoomed pane or null) and, for a team's agents tab, its `preset` (`{layout, board}`) |
 | | `split_resize` | `pane` and `ratio` (its share of the split that holds it, 0.1 to 0.9) or `delta` (grow, or shrink when negative): returns the new layout. No confirm |
-| | `pane_list` | panes in scope: id, workspace, tab, title, cwd, kind (`agent`, `board`, `shell`), and `agent`: a team agent's id, name, role, harness, status and project (an agent candi detected outside a team: name, harness, status). `team_status` names each agent's `pane` the other way round |
+| | `pane_list` | panes of the own session, or of `session` / `project`, or `all_sessions: true` ([Panes in other sessions](#panes-in-other-sessions)): id, `session`, `qualified_id`, workspace, tab, title, cwd, kind (`agent`, `board`, `shell`), and `agent`: a team agent's id, name, role, harness, status and project (an agent candi detected outside a team: name, harness, status). `team_status` names each agent's `pane` the other way round |
 | | `pane_read` | `pane`: recent output with scrollback (`lines`, default 200), or `screen: true`. `offset` skips the newest lines to page back (`offset` 0 `lines` 200, then `offset` 200 …; `offset` + `lines` at most 2000; a short page is the top of the history). `ansi: true` keeps colours and attributes as ANSI escapes |
 | | `pane_send`, `pane_keys` | text (Enter unless `enter: false`) or key names; an agent's pane takes them, a shell pane needs a **confirm**. Key names: `enter`, `esc`, `tab`, `backspace`, `space`, arrows `up`/`down`/`left`/`right`, `f1`…`f12`, any single character, and punctuation names (`plus`, `minus`, `slash`, …), after modifiers `ctrl`, `shift`, `alt`, `cmd`, `hyper` joined with `+` (`ctrl+c`, `shift+tab`). The full list with aliases is `key_names` on `pane_keys` in [the API reference](api.md#pane_keys) |
 | | `pane_split`, `pane_focus`, `pane_zoom` | a new shell beside a pane; focus; zoom `toggle`/`on`/`off` |
@@ -743,7 +777,9 @@ starts now.
   without calling `team_status` again.
 - Filters: `project` and/or `projects` (a list: events of any of them),
   `kinds` (kinds or prefixes, e.g. `["task",
-  "pane.agent_status_changed"]`), `pane`, and `output` (a regular
+  "pane.agent_status_changed"]`), `pane` (bare or `<session>/<pane>`),
+  `session` (watch that candi session's events instead of the own one's;
+  see [Panes in other sessions](#panes-in-other-sessions)), and `output` (a regular
   expression; needs `pane`): waits until that pane's output matches
   (`pane.output_matched`, through candi's `pane.wait_for_output`).
 
@@ -765,7 +801,7 @@ carries `capabilities.experimental["jonggrang/events"] = {"push": true}`
 and two more JSON-RPC methods work:
 
 - `events/subscribe` `{subscription?, cursor?, project?, projects?,
-  kinds?, pane?}` → `{subscription, cursor, reset?}`. `subscription` is
+  kinds?, pane?, session?}` → `{subscription, cursor, reset?}`. `subscription` is
   the client's id for it (the server assigns `s1`, `s2`, … when absent).
   With a cursor the events since it come first; an unknown cursor starts
   now with `reset: true`. At most 8 subscriptions per connection.

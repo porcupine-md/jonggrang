@@ -35,19 +35,20 @@ pub fn serve<W: Write>(
     scrollback: Option<u32>,
     out: &mut W,
 ) -> std::io::Result<()> {
-    if let Err(why) = check_scope(op, pane) {
-        return write_frame(out, TAG_ERROR, why.as_bytes());
-    }
+    let (session, pane) = match check_scope(op, pane) {
+        Ok(t) => t,
+        Err(why) => return write_frame(out, TAG_ERROR, why.as_bytes()),
+    };
     #[cfg(unix)]
     {
-        let sock = match jg_runtime::Candi::for_session(&op.cfg.session) {
+        let sock = match jg_runtime::Candi::for_session(&session) {
             Ok(c) => c.socket_path().to_path_buf(),
             Err(e) => return write_frame(out, TAG_ERROR, e.to_string().as_bytes()),
         };
         let stream = match std::os::unix::net::UnixStream::connect(&sock) {
             Ok(s) => s,
             Err(e) => {
-                let why = format!("cannot reach candi session {}: {e}", op.cfg.session);
+                let why = format!("cannot reach candi session {session}: {e}");
                 return write_frame(out, TAG_ERROR, why.as_bytes());
             }
         };
@@ -63,15 +64,20 @@ pub fn serve<W: Write>(
     }
     #[cfg(not(unix))]
     {
-        let _ = scrollback;
+        let _ = (scrollback, session, pane);
         write_frame(out, TAG_ERROR, b"pane streams need a unix host")
     }
 }
 
-/// Is `pane` one the operator may see?
-pub(crate) fn check_scope(op: &Operator, pane: &str) -> Result<(), String> {
-    let sp = Space::load(op)?;
-    sp.pane(op, pane).map(|_| ())
+/// Is `pane` (bare: in the operator's own session; or qualified
+/// `<session>/<pane>`) one the operator may see? Its session and bare id.
+pub(crate) fn check_scope(op: &Operator, pane: &str) -> Result<(String, String), String> {
+    let (qualified, bare) = crate::operator_candi::split_pane_id(pane);
+    let session = qualified.unwrap_or(&op.cfg.session).to_string();
+    crate::operator_candi::session_in_scope(op, &session)?;
+    let sp = Space::load_in(op, &session)?;
+    sp.pane(op, bare)?;
+    Ok((session, bare.to_string()))
 }
 
 /// candi's `pane.subscribe` reply and event lines → frames. Ends at the

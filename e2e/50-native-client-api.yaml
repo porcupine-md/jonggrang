@@ -27,7 +27,11 @@
 # diff; error codes of refused calls (read-only write, unknown tool,
 # unknown JSON-RPC method, a tool not in read-only); session_create,
 # session_rename, session_kill on a sandbox session; peer_list,
-# tunnel_devices, disk_status; `tunnel down` leaves nothing behind and the
+# tunnel_devices, disk_status; cross-session panes: a second project
+# (`other`) runs in a second sandbox session jg-e2e-<id>-x, and the same
+# connection lists (session, project, all_sessions), sends, types, reads
+# and streams its pane by qualified id `<session>/<pane>`, while a session
+# outside the scope is refused; `tunnel down` leaves nothing behind and the
 # real tunnel dir is untouched.
 name: native-client-api
 description: 'The desktop client API over a sandboxed tunnel (Rust SDK, iroh full + lite read-only): grant, host_info, pane stream, pane_read, layout tree, push events + reset, webhook, mark_seen, files/git, error codes, sessions, host tools'
@@ -53,6 +57,8 @@ env:
   S: '${E2E_SESSION}'
   INIT: 'jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git'
   OSC: 'python3 ${E2E_DIR}/program_status_osc.py'
+  O: '${E2E_SANDBOX}/other'
+  X: '${E2E_SESSION}-x'
   PANES: 'python3 ${E2E_DIR}/panes_summary.py'
   REAL: '${HOME}/.config/jonggrang/tunnel'
   G: '${E2E_SANDBOX}/gate'
@@ -112,9 +118,23 @@ steps:
   - wait: jonggrang e2e screen "$P2"
     expect: '\$\s*$'
 
+  - name: a second project (other) with its team in a second sandbox session S-x; a shell tab there
+    run: |
+      set -e
+      mkdir -p "$O"
+      cd "$O" && unset JG_ROOT && git init -q && $INIT >/dev/null
+      jonggrang up -s "$X" --no-files --no-git --settle-secs 1 >/dev/null && echo up
+    expect: up
+    timeout: 120
+  - run: CANDI_SESSION="$X" jonggrang e2e api tab.create '{"cwd":"'"$O"'","label":"xs","focus":false}'
+    expect: '"pane_id": "([^"]+)"'
+    save: P4
+  - wait: CANDI_SESSION="$X" jonggrang e2e screen "$P4"
+    expect: '\$\s*$'
+
   # ---- tunnel up and the two devices -----------------------------------------------
   - name: tunnel up --no-relay --no-mdns --lite 127.0.0.1:PORT, scoped to the sandbox project
-    spawn: echo $$ > "$E2E_SANDBOX/up.pid"; exec jonggrang tunnel up --no-relay --no-mdns --no-ssh --project "$E2E_ROOT" --lite "127.0.0.1:$PORT" > "$E2E_SANDBOX/up.log" 2>&1
+    spawn: echo $$ > "$E2E_SANDBOX/up.pid"; exec jonggrang tunnel up --no-relay --no-mdns --no-ssh --project "$E2E_ROOT" --project "$O" --lite "127.0.0.1:$PORT" > "$E2E_SANDBOX/up.log" 2>&1
   - wait: jonggrang tunnel status
     expect: '(?s)running.*127\.0\.0\.1:${PORT}'
     timeout: 30
@@ -174,6 +194,43 @@ steps:
     run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list | $PANES
     expect: '(?s)${P1} tab=(\S+) kind=shell state=\w+ source=\w+ .*unseen=false.*${P2} tab=\S+ kind=shell'
     save: T1
+
+  # ---- panes of another session (other's, S-x), through the same connection ----
+  - name: pane_list by session - the pane carries session and a qualified id
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list '{"session":"'"$X"'"}'
+    expect: '(?s)"id": "${X}/${P4}",.*"qualified_id": "${X}/${P4}",\s*"session": "${X}"'
+    not_expect: '"id": "${P1}"'
+  - name: pane_list by project resolves to the session that runs it
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list '{"project":"'"$O"'"}'
+    expect: '"id": "${X}/${P4}"'
+  - name: pane_list all_sessions - own panes bare and first, then S-x's qualified
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list '{"all_sessions":true}'
+    expect: '(?s)"id": "${P1}",.*"id": "${X}/${P4}"'
+    not_expect: '"unreachable"'
+  - name: pane_list without a session stays the own session
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list
+    expect: '"id": "${P1}"'
+    not_expect: '${X}/'
+  - name: pane_send with a qualified id; pane_read by session reads it back
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_send '{"pane":"'"$X/$P4"'","text":"echo XS-$((6*7))-${E2E_ID}","enter":true}'
+    expect: 'ok'
+  - wait: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_read '{"session":"'"$X"'","pane":"'"$P4"'","lines":20}'
+    expect: 'XS-42-${E2E_ID}'
+  - name: pane_keys by project; the read-only lite device reads the qualified pane too
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_keys '{"project":"'"$O"'","pane":"'"$P4"'","keys":["e","c","h","o","space","K","enter"]}'
+  - wait: env $L "$EX/native" "$LM" "$E2E_ROOT" call pane_read '{"pane":"'"$X/$P4"'","lines":20}'
+    expect: '(?m)^K\s*$'
+  - name: the pane stream takes a qualified id
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" stream "$X/$P4" "XSstream-${E2E_ID}" "printf '\\033[1mXS%s\\033[0m\\n' stream-${E2E_ID}"
+    expect: '(?s)snapshot cols=\d+ rows=\d+ .*ready\nsent\nmatched bytes=\d+ ansi=yes'
+    timeout: 45
+  - name: a session outside the operator's scope is refused
+    run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_list '{"session":"${E2E_SESSION}-nope"}'
+    exit: 1
+    expect: 'session ${E2E_SESSION}-nope is outside this operator.s scope'
+  - run: env $C "$EX/native" "$M" "$E2E_ROOT" call pane_read '{"pane":"${E2E_SESSION}-nope/w1:p1"}'
+    exit: 1
+    expect: 'outside this operator.s scope'
 
   # ---- the pane stream over iroh and lite --------------------------------------------
   - name: over iroh, a snapshot, then the bytes a pane_send causes (ANSI kept), size unchanged
@@ -336,3 +393,5 @@ teardown:
   - run: touch "$E2E_SANDBOX/gate/d" "$E2E_SANDBOX/gate/x"; true
   - run: jonggrang tunnel down; true
   - run: jonggrang down --yes; true
+  - run: cd "$O" && unset JG_ROOT && jonggrang down --yes; true
+  - run: jonggrang runtime session stop "$X" ; true

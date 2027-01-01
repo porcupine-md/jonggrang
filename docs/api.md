@@ -232,6 +232,7 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | Branch teams | [branches.md](branches.md) | branch |  |
 | Session report | [commands.md](commands.md) | report |  |
 | candi workspaces, tabs, panes, layout | [sessions.md](sessions.md) | workspace_list, workspace_focus, workspace_close, tab_list, tab_create, tab_close, tab_focus, tab_rename, tab_move, layout_get, split_resize, pane_list, pane_read, pane_send, pane_keys, pane_split, pane_close, pane_focus, pane_zoom, layout_apply, candi_call; pane stream |  |
+| Panes of every candi session in scope (one operator connection for every project on the host) | [operator-mcp.md](operator-mcp.md) | pane_list (session, project, every session), pane_read, pane_send, pane_keys and every pane tool (session, project, qualified `<session>/<pane>` ids), events_wait / events/subscribe (session, qualified pane), pane stream (qualified id) |  |
 | Program status (OSC 7501), activity | [notifications.md](notifications.md) | pane_list (program_status), events_wait (pane.program_status_changed) |  |
 | Notifications, toasts, seen flags | [notifications.md](notifications.md) | notify, notifications, mark_seen, events_wait (host.*, notify.*); webhook |  |
 | Events and history | [operator-mcp.md](operator-mcp.md) | events_wait, events_history, events/subscribe |  |
@@ -2164,13 +2165,15 @@ Resize a pane against its sibling in the split that holds it: set its share of t
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `delta` | number |  | Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio. |
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
 | `ratio` | number |  | The pane's new share of its split, 0.1 to 0.9. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
 **Result** (json): The tab's new layout, as layout_get shows it (without label and preset). The pane's share is kept within 0.1..0.9.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"split_resize"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app"},"name":"split_resize"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"focused_pane\": \"w1:p1\",\n  \"panes\": [\n    \"w1:p1\",\n    \"w1:p2\"\n  ],\n  \"root\": {\n    \"children\": [\n      {\n        \"pane\": \"w1:p1\",\n        \"type\": \"pane\"\n      },\n      {\n        \"pane\": \"w1:p2\",\n        \"type\": \"pane\"\n      }\n    ],\n    \"direction\": \"right\",\n    \"ratio\": 0.6,\n    \"type\": \"split\"\n  },\n  \"tab\": \"w1:t1\",\n  \"workspace\": \"w1\",\n  \"zoomed\": null\n}","type":"text"}],"isError":false}}
 ```
 
@@ -2207,26 +2210,32 @@ The result text, parsed:
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 - `pass ratio or delta (one of them)`
 - `ratio must be 0.1 to 0.9, not <r>`
 - `pane <id> fills its tab: there is no split to resize`
 
 ### `pane_list`
 
-Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
+Panes of the workspaces in scope of the operator's own candi session (or of the session `session` / `project` names, or of every session in scope with all_sessions; or of one workspace): id (bare in the own session, else qualified `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
+| `all_sessions` | boolean |  | List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false. |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 | `workspace` | string |  | Workspace id or label (see workspace_list). Optional when only one is in scope. |
 
-**Result** (json): `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+**Result** (json): `{panes: [{id, session, qualified_id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`. `session`: the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique on the host; `id`: the bare candi id in the operator's own session, else the qualified id, so it always works passed back to a pane tool. With all_sessions, `unreachable: [{session, error}]` names the sessions in scope that could not be reached (absent when none).
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"pane_list"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"harness\": \"claude\",\n        \"id\": \"a1\",\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"cargo\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"pane_list"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"panes\": [\n    {\n      \"agent\": {\n        \"harness\": \"claude\",\n        \"id\": \"a1\",\n        \"name\": \"lead\",\n        \"project\": \"/home/me/code/app\",\n        \"role\": \"lead\",\n        \"status\": \"idle\"\n      },\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": true,\n      \"id\": \"w1:p1\",\n      \"kind\": \"agent\",\n      \"program_status\": {\n        \"app\": \"claude\",\n        \"seen\": true,\n        \"source\": \"agent\",\n        \"state\": \"idle\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"qualified_id\": \"jg-app/w1:p1\",\n      \"session\": \"jg-app\",\n      \"tab\": \"w1:t1\",\n      \"title\": \"lead · claude\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    },\n    {\n      \"cwd\": \"/home/me/code/app\",\n      \"focused\": false,\n      \"id\": \"w1:p2\",\n      \"kind\": \"shell\",\n      \"process\": {\n        \"cmdline\": \"cargo test\",\n        \"name\": \"cargo\",\n        \"pid\": 4242\n      },\n      \"program_status\": {\n        \"app\": \"cargo\",\n        \"seen\": true,\n        \"source\": \"process\",\n        \"state\": \"working\"\n      },\n      \"project\": \"/home/me/code/app\",\n      \"qualified_id\": \"jg-app/w1:p2\",\n      \"session\": \"jg-app\",\n      \"tab\": \"w1:t2\",\n      \"title\": \"cargo\",\n      \"unseen\": false,\n      \"workspace\": \"w1\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -2254,6 +2263,8 @@ The result text, parsed:
         "state": "idle"
       },
       "project": "/home/me/code/app",
+      "qualified_id": "jg-app/w1:p1",
+      "session": "jg-app",
       "tab": "w1:t1",
       "title": "lead · claude",
       "unseen": false,
@@ -2276,6 +2287,8 @@ The result text, parsed:
         "state": "working"
       },
       "project": "/home/me/code/app",
+      "qualified_id": "jg-app/w1:p2",
+      "session": "jg-app",
       "tab": "w1:t2",
       "title": "cargo",
       "unseen": false,
@@ -2284,6 +2297,13 @@ The result text, parsed:
   ]
 }
 ```
+
+Errors besides the [common ones](#common-errors):
+
+- `all_sessions lists every session in scope: not with session or project`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 
 ### `pane_read`
 
@@ -2297,19 +2317,24 @@ Read a pane: its recent output with scrollback (default) or only the screen, as 
 | `ansi` | boolean |  | Keep ANSI escapes (colours, attributes) instead of plain text. Default false. |
 | `lines` | integer |  | Last N lines (after skipping offset). Default 200, at most 2000. |
 | `offset` | integer |  | Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen. |
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
 | `screen` | boolean |  | Only the visible screen. Default false. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
 **Result** (text): The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"pane_read"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app"},"name":"pane_read"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"$ cargo test\n   Compiling app v0.1.0\ntest result: ok. 12 passed","type":"text"}],"isError":false}}
 ```
 
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 
 ### `pane_send`
 
@@ -2321,19 +2346,24 @@ Type text into a pane, then Enter (unless enter: false). An agent's pane takes i
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `enter` | boolean |  | Press Enter after the text. Default true. |
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 | `text` | string | yes | Text to type. |
 
 **Result** (text): `(ok)`.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","text":"run the tests"},"name":"pane_send"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app","text":"run the tests"},"name":"pane_send"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
 ```
 
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 
 ### `pane_keys`
 
@@ -2345,7 +2375,9 @@ Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: ent
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `keys` | array of string | yes | Keys in order, e.g. ["ctrl+c"]. |
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
 **Key names** (`key_names` in the spec):
 
@@ -2361,13 +2393,16 @@ A key is a named key, a single character (`a`, `7`, `?`; an uppercase letter mea
 **Result** (text): `(ok)`.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"keys":["…"],"pane":"w1:p3"},"name":"pane_keys"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"keys":["…"],"pane":"w1:p3","project":"app"},"name":"pane_keys"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
 ```
 
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 - `unsupported key <key>`
 
 ### `pane_split`
@@ -2381,12 +2416,14 @@ Split a pane: a new shell beside it.
 |---|---|---|---|
 | `cwd` | string |  | Working directory of the new shell. |
 | `direction` | string: `right`, `down` |  | Default right. |
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
 **Result** (json): candi's `pane.split` result: the new pane.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"pane_split"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app"},"name":"pane_split"}}
 ```
 
 No example: the text is the named command's `--json` document (`jonggrang <command> --help`).
@@ -2394,6 +2431,9 @@ No example: the text is the named command's `--json` document (`jonggrang <comma
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 
 ### `pane_close`
 
@@ -2404,18 +2444,23 @@ Close a pane. Closing a pane that is not an agent's (a shell, the board) needs t
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
 **Result** (text): `(ok)`.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"pane_close"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app"},"name":"pane_close"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
 ```
 
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 
 ### `pane_focus`
 
@@ -2426,18 +2471,23 @@ Focus a pane.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
 **Result** (text): `(ok)`.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"pane_focus"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app"},"name":"pane_focus"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
 ```
 
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 
 ### `pane_zoom`
 
@@ -2449,18 +2499,23 @@ Zoom a pane to fill its tab, or unzoom it.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `mode` | string: `toggle`, `on`, `off` |  | Default toggle. |
-| `pane` | string | yes | Pane id (see pane_list). |
+| `pane` | string | yes | Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). |
+| `project` | string |  | Project name or root path: the pane is in the candi session that runs it. Not with session. |
+| `session` | string |  | candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. |
 
 **Result** (text): `(ok)`.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3"},"name":"pane_zoom"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"pane":"w1:p3","project":"app"},"name":"pane_zoom"}}
 {"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"(ok)","type":"text"}],"isError":false}}
 ```
 
 Errors besides the [common ones](#common-errors):
 
 - `no pane <id> in this operator's scope (see pane_list)`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
+- `project <name> is not running in a candi session`
 
 ### `layout_apply`
 
@@ -2612,12 +2667,13 @@ Wait (long-poll) for what changed since `cursor`: candi events (workspace.create
 | `cursor` | string |  | The cursor the previous call returned. |
 | `kinds` | array of string |  | Only these kinds or kind prefixes, e.g. ["pane.agent_status_changed", "task"]. |
 | `output` | string |  | With pane: wait until the pane's recent output matches this regular expression (pane.output_matched). |
-| `pane` | string |  | Only events of this pane. |
-| `project` | string |  | Only events of this project (name or root path). |
+| `pane` | string |  | Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session). |
+| `project` | string |  | Only events of this project (name or root path); its candi events come from the session that runs it. |
 | `projects` | array of string |  | Only events of these projects (names or root paths); with project, of any of them. |
+| `session` | string |  | Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it. |
 | `timeout` | integer |  | Seconds to wait for an event. Default 30, at most 60; 0 returns at once. |
 
-**Result** (json): `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
+**Result** (json): `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the operator's own session, or from the one `session`, a qualified `pane` or a single `project` names; those of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"events_wait"}}
@@ -2654,6 +2710,8 @@ The result text, parsed:
 Errors besides the [common ones](#common-errors):
 
 - `output needs pane: the pane whose output to match`
+- `session <name> is outside this operator's scope (no project in scope runs there)`
+- `pane <id> is in session <a>, not in session <b>`
 
 ### `events_history`
 

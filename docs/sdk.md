@@ -105,7 +105,15 @@ while let Some(ev) = events.next().await {
   Calls may run at the same time on one stream.
 - **Events.** `op.events(filter)` is an async `Stream` of event objects
   until you drop it. `EventFilter` has `project`, `projects` (a list),
-  `kinds`, `pane`, `output` and `timeout`.
+  `kinds`, `pane`, `session`, `output` and `timeout`.
+- **Other candi sessions.** One operator reaches the panes of every
+  session in its scope ([Panes in other sessions](operator-mcp.md#panes-in-other-sessions)).
+  `PaneListArgs` has `session`, `project` and `all_sessions`; each
+  `PaneInfo` carries `session` and `qualified_id` (`<session>/<pane>`), and
+  its `id` is qualified outside the operator's own session. Pass that id to
+  `pane_read`, `pane_send`, `pane_keys` or `pane_stream` as it is.
+  `EventFilter.session` (TypeScript `events({session})`, Python
+  `events(session=...)`) watches another session's candi events.
   - **Push or long-poll.** `initialize` offers the push extension
     (`capabilities.experimental["jonggrang/events"] = {}`). When the
     server's answer advertises `{"push": true}` (`op.pushes_events()`),

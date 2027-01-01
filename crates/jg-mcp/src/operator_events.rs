@@ -88,6 +88,8 @@ pub(crate) struct PaneSnap {
 /// One look at the session.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Snap {
+    /// The candi session looked at ("" before the first look: the own one).
+    session: String,
     /// id → (label, focused)
     ws: BTreeMap<String, (String, bool)>,
     /// id → (workspace, label, focused)
@@ -105,6 +107,18 @@ pub(crate) struct Snap {
     /// (project root, agent id) → (end of the transcript's complete lines,
     /// harness), for `agent.transcript`.
     transcripts: BTreeMap<(PathBuf, String), (u64, String)>,
+}
+
+impl Snap {
+    /// Was this a look at candi session `session`?
+    pub(crate) fn watches(&self, op: &Operator, session: &str) -> bool {
+        let mine = if self.session.is_empty() {
+            op.cfg.session.as_str()
+        } else {
+            self.session.as_str()
+        };
+        mine == session
+    }
 }
 
 #[cfg(test)]
@@ -157,10 +171,11 @@ pub(crate) fn def() -> Value {
         json!({
             "cursor": {"type": "string", "description": "The cursor the previous call returned."},
             "timeout": {"type": "integer", "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once."},
-            "project": {"type": "string", "description": "Only events of this project (name or root path)."},
+            "project": {"type": "string", "description": "Only events of this project (name or root path); its candi events come from the session that runs it."},
             "projects": {"type": "array", "items": {"type": "string"}, "description": "Only events of these projects (names or root paths); with project, of any of them."},
             "kinds": {"type": "array", "items": {"type": "string"}, "description": "Only these kinds or kind prefixes, e.g. [\"pane.agent_status_changed\", \"task\"]."},
-            "pane": {"type": "string", "description": "Only events of this pane."},
+            "pane": {"type": "string", "description": "Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session)."},
+            "session": {"type": "string", "description": "Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it."},
             "output": {"type": "string", "description": "With pane: wait until the pane's recent output matches this regular expression (pane.output_matched)."}
         }),
         &[],
@@ -205,8 +220,14 @@ impl PaneExtras {
     }
 
     pub(crate) fn load(op: &Operator, panes: &[Value]) -> PaneExtras {
+        let own = op.cfg.session.clone();
+        PaneExtras::load_in(op, &own, panes)
+    }
+
+    /// [`PaneExtras::load`] for candi session `session`.
+    pub(crate) fn load_in(op: &Operator, session: &str, panes: &[Value]) -> PaneExtras {
         let mut records = HashMap::new();
-        if let Ok(r) = op.candi("pane.program_status", json!({})) {
+        if let Ok(r) = op.candi_in(session, "pane.program_status", json!({})) {
             for p in r
                 .get("panes")
                 .and_then(Value::as_array)
@@ -220,7 +241,7 @@ impl PaneExtras {
         let mut procs = HashMap::new();
         for p in panes {
             let id = s(p, "pane_id");
-            if let Ok(r) = op.candi("pane.process_info", json!({"pane_id": id})) {
+            if let Ok(r) = op.candi_in(session, "pane.process_info", json!({"pane_id": id})) {
                 if let Some(info) = r.get("process_info").filter(|i| i.is_object()) {
                     procs.insert(id.to_string(), info.clone());
                 }
@@ -347,7 +368,7 @@ pub(crate) fn host_log(op: &Operator) -> Option<PathBuf> {
     if let Some(p) = HOST_LOG_OVERRIDE.with(|o| o.borrow().clone()) {
         return Some(p);
     }
-    if op.candi.is_some() {
+    if op.candi.is_some() || op.candi_for.is_some() {
         return None;
     }
     crate::operator_confirm::session_dir(&op.cfg.session).map(|d| d.join(HOST_LOG))
@@ -464,15 +485,18 @@ fn host_events(path: &std::path::Path, from: u64, upto: u64) -> Vec<Value> {
         .collect()
 }
 
-/// Snapshot now. `prev` gives the ledger seqs to read on from; `output`:
-/// also hash each pane's visible screen (for `pane.output`).
-pub(crate) fn snapshot_with(
+/// Snapshot candi session `session` (in scope) now. `prev` gives the
+/// ledger seqs to read on from; `output`: also hash each pane's visible
+/// screen (for `pane.output`).
+pub(crate) fn snapshot_in(
     op: &Operator,
+    session: &str,
     prev: Option<&Snap>,
     output: bool,
 ) -> Result<Snap, String> {
-    let sp = Space::load(op)?;
+    let sp = Space::load_in(op, session)?;
     let mut snap = Snap {
+        session: session.to_string(),
         project_of: sp.project_of.clone(),
         ..Snap::default()
     };
@@ -491,7 +515,7 @@ pub(crate) fn snapshot_with(
             .entry(s(&t, "workspace_id").into())
             .or_default()
             .push(id.into());
-        if let Ok(l) = op.candi("layout.export", json!({"tab_id": id})) {
+        if let Ok(l) = sp.call(op, "layout.export", json!({"tab_id": id})) {
             let l = l.get("layout").cloned().unwrap_or(l);
             snap.layouts.insert(id.into(), hash(&l.to_string()));
         }
@@ -505,11 +529,12 @@ pub(crate) fn snapshot_with(
         );
     }
     let panes = sp.panes(op)?;
-    let extras = PaneExtras::load(op, &panes);
+    let extras = PaneExtras::load_in(op, session, &panes);
     for p in &panes {
         let id = s(p, "pane_id");
         let output = if output {
-            op.candi(
+            sp.call(
+                op,
                 "pane.read",
                 json!({"pane_id": id, "source": "visible", "format": "text", "strip_ansi": true}),
             )
@@ -912,18 +937,80 @@ pub(crate) struct Filter {
     /// Project roots (empty: every project in scope).
     projects: Vec<String>,
     kinds: Vec<String>,
+    /// The bare candi pane id.
     pane: Option<String>,
+    /// The candi session watched (None: the operator's own).
+    session: Option<String>,
 }
 
 impl Filter {
     /// The filter `args` names: `project` and/or `projects` (each resolved
     /// in scope), `kinds`, `pane`.
     pub(crate) fn from_args(op: &Operator, args: &Map<String, Value>) -> Result<Filter, String> {
+        use crate::operator_candi as oc;
+        let projects = projects_arg(op, args)?;
+        let raw = opt_str(args, "pane")?.filter(|p| !p.trim().is_empty());
+        let (qualified, pane) = match &raw {
+            Some(r) => {
+                let (q, p) = oc::split_pane_id(r.trim());
+                (q.map(str::to_string), Some(p.to_string()))
+            }
+            None => (None, None),
+        };
+        let named = opt_str(args, "session")?.filter(|s| !s.trim().is_empty());
+        let session = match (qualified, named) {
+            (Some(q), Some(n)) if q != n.trim() => {
+                return Err(format!(
+                    "pane {} is in session {q}, not in session {}",
+                    raw.unwrap_or_default(),
+                    n.trim()
+                ))
+            }
+            (Some(q), _) => Some(q),
+            (None, Some(n)) => Some(n.trim().to_string()),
+            // One project: watch the session that runs it (when it runs).
+            (None, None) if projects.len() == 1 && str_list(args, "projects")?.len() <= 1 => {
+                opt_str(args, "project")?
+                    .or_else(|| str_list(args, "projects").ok()?.into_iter().next())
+                    .and_then(|p| oc::project_session(op, &p).ok())
+            }
+            _ => None,
+        }
+        .filter(|s| *s != op.cfg.session);
+        if let Some(s) = &session {
+            oc::session_in_scope(op, s)?;
+        }
         Ok(Filter {
-            projects: projects_arg(op, args)?,
+            projects,
             kinds: str_list(args, "kinds")?,
-            pane: opt_str(args, "pane")?.filter(|p| !p.trim().is_empty()),
+            pane,
+            session,
         })
+    }
+
+    /// The candi session this filter watches.
+    pub(crate) fn session<'a>(&'a self, op: &'a Operator) -> &'a str {
+        self.session.as_deref().unwrap_or(&op.cfg.session)
+    }
+
+    /// Give candi events of another session its name, and their pane a
+    /// qualified id (`<session>/<pane>`).
+    fn mark(&self, e: &mut Value) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let kind = s(e, "kind");
+        if !["workspace.", "tab.", "pane.", "layout."]
+            .iter()
+            .any(|k| kind.starts_with(k))
+        {
+            return;
+        }
+        let pane = s(e, "pane").to_string();
+        e["session"] = json!(session);
+        if !pane.is_empty() {
+            e["pane"] = json!(format!("{session}/{pane}"));
+        }
     }
 
     /// Would an event of `kind` pass the kinds filter?
@@ -976,7 +1063,7 @@ pub(crate) fn collect(
     filter: &Filter,
     want_output: bool,
 ) -> Result<(Snap, Vec<Value>), String> {
-    let mut now = snapshot_with(op, Some(base), want_output)?;
+    let mut now = snapshot_in(op, filter.session(op), Some(base), want_output)?;
     let mut events: Vec<Value> = diff(base, &now);
     events.extend(board_events(base, &now));
     events.extend(transcript_events(base, &now));
@@ -1011,6 +1098,7 @@ pub(crate) fn collect(
         &mut events,
         Instant::now(),
     );
+    events.iter_mut().for_each(|e| filter.mark(e));
     Ok((now, events))
 }
 
@@ -1025,15 +1113,20 @@ fn strip_host(mut e: Value) -> Value {
 
 /// A snapshot of now to start a wait or subscription from; with
 /// `want_output` every pane's screen is hashed.
-fn baseline(op: &Operator, known: Option<Snap>, want_output: bool) -> Result<Snap, String> {
+fn baseline(
+    op: &Operator,
+    session: &str,
+    known: Option<Snap>,
+    want_output: bool,
+) -> Result<Snap, String> {
     let mut base = match known {
         Some(b) => b,
-        None => snapshot_with(op, None, want_output)?,
+        None => snapshot_in(op, session, None, want_output)?,
     };
     if want_output && base.panes.values().any(|p| p.output.is_none()) {
         // The cursor came from a call that did not read screens: take
         // today's screens as the baseline.
-        let now = snapshot_with(op, Some(&base), true)?;
+        let now = snapshot_in(op, session, Some(&base), true)?;
         for (id, p) in base.panes.iter_mut() {
             if p.output.is_none() {
                 p.output = now.panes.get(id).and_then(|n| n.output);
@@ -1056,18 +1149,24 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     let start = Instant::now();
     let deadline = start + Duration::from_secs(timeout);
     let cursor = opt_str(args, "cursor")?.filter(|c| !c.trim().is_empty());
-    let known = cursor.as_deref().and_then(|c| op.events.borrow().get(c));
+    let known = cursor
+        .as_deref()
+        .and_then(|c| op.events.borrow().get(c))
+        .filter(|k| k.watches(op, filter.session(op)));
     let reset = cursor.is_some() && known.is_none();
     let want_output = filter.wants_output();
-    let base = baseline(op, known, want_output)?;
+    let base = baseline(op, filter.session(op), known, want_output)?;
     let mut matched = vec![];
     if let Some(re) = output {
         let pane = filter
             .pane
             .clone()
             .ok_or("output needs pane: the pane whose output to match")?;
-        Space::load(op)?.pane(op, &pane)?;
-        let r = op.candi(
+        let sp = Space::load_in(op, filter.session(op))?;
+        sp.pane(op, &pane)?;
+        let pane_out = sp.client_id(&pane);
+        let r = sp.call(
+            op,
             "pane.wait_for_output",
             json!({"pane_id": pane, "source": "recent", "match": {"type": "regex", "value": re},
                    "timeout_ms": timeout * 1000, "strip_ansi": true}),
@@ -1078,8 +1177,9 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
                 .or_else(|| r.pointer("/result/matched_line"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            matched
-                .push(json!({"kind": "pane.output_matched", "pane": pane, "matched_line": line}));
+            matched.push(
+                json!({"kind": "pane.output_matched", "pane": pane_out, "matched_line": line}),
+            );
         }
     }
     loop {
@@ -1143,7 +1243,7 @@ fn bad(msg: impl Into<String>) -> RpcErr {
 }
 
 /// `events/subscribe {subscription?, cursor?, project?, projects?, kinds?,
-/// pane?}` → `{subscription, cursor, reset?}`.
+/// pane?, session?}` → `{subscription, cursor, reset?}`.
 pub(crate) fn subscribe(op: &Operator, params: &Value) -> Result<Value, RpcErr> {
     if !op.subs.borrow().push {
         return Err((
@@ -1179,11 +1279,15 @@ pub(crate) fn subscribe(op: &Operator, params: &Value) -> Result<Value, RpcErr> 
     let cursor = opt_str(args, "cursor")
         .map_err(bad)?
         .filter(|c| !c.trim().is_empty());
-    let known = cursor.as_deref().and_then(|c| op.events.borrow().get(c));
+    let known = cursor
+        .as_deref()
+        .and_then(|c| op.events.borrow().get(c))
+        .filter(|k| k.watches(op, filter.session(op)));
     let reset = cursor.is_some() && known.is_none();
     let want_output = filter.wants_output();
     let from_cursor = known.is_some();
-    let base = baseline(op, known, want_output).map_err(|e| (crate::INVALID_PARAMS, e))?;
+    let base = baseline(op, filter.session(op), known, want_output)
+        .map_err(|e| (crate::INVALID_PARAMS, e))?;
     let cursor = match cursor.filter(|_| from_cursor) {
         Some(c) => c,
         None => op.events.borrow_mut().store(base.clone()),

@@ -1065,6 +1065,10 @@ pub struct PaneList {
     /// The panes.
     #[serde(default)]
     pub panes: Vec<PaneInfo>,
+    /// With `all_sessions`: the sessions in scope that could not be
+    /// reached, `{session, error}` each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<Value>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1074,9 +1078,16 @@ pub struct PaneList {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneInfo {
-    /// Its id, e.g. `w1:p1`.
+    /// Its id as pane tools take it: bare (`w1:p1`) in the operator's own
+    /// candi session, else qualified (`jg-api/w1:p1`).
     #[serde(default)]
     pub id: String,
+    /// The candi session it lives in.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// `<session>/<pane>`: unique on the host.
+    #[serde(default)]
+    pub qualified_id: Option<String>,
     /// Its workspace.
     #[serde(default)]
     pub workspace: Option<String>,

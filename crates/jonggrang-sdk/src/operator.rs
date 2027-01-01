@@ -199,9 +199,14 @@ pub struct EventFilter {
     /// Only these kinds or kind prefixes, e.g. `["task", "pane.agent_status_changed"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
-    /// Only events of this pane.
+    /// Only events of this pane: bare, or qualified `<session>/<pane>`
+    /// (then that session's candi events).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// Watch this candi session's events instead of the operator's own
+    /// (in scope); its events carry `session` and qualified pane ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// With `pane`: wait until its output matches this regular expression
     /// (long-poll only: a filter with `output` never uses push).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -41,6 +41,7 @@ const STATUSES: [&str; 5] = ["idle", "working", "blocked", "done", "unknown"];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Debug, Clone)]
 pub struct Candi {
     pub socket: PathBuf,
 }

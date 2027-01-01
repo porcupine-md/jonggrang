@@ -334,6 +334,12 @@
         "local_only": ""
       },
       {
+        "api": "pane_list (session, project, every session), pane_read, pane_send, pane_keys and every pane tool (session, project, qualified `<session>/<pane>` ids), events_wait / events/subscribe (session, qualified pane), pane stream (qualified id)",
+        "docs": "operator-mcp.md",
+        "feature": "Panes of every candi session in scope (one operator connection for every project on the host)",
+        "local_only": ""
+      },
+      {
         "api": "pane_list (program_status), events_wait (pane.program_status_changed)",
         "docs": "notifications.md",
         "feature": "Program status (OSC 7501), activity",
@@ -2715,6 +2721,9 @@
         "description": "Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).",
         "errors": [
           "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session",
           "pass ratio or delta (one of them)",
           "ratio must be 0.1 to 0.9, not <r>",
           "pane <id> fills its tab: there is no split to resize"
@@ -2728,12 +2737,20 @@
               "type": "number"
             },
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
               "type": "string"
             },
             "ratio": {
               "description": "The pane's new share of its split, 0.1 to 0.9.",
               "type": "number"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "type": "string"
             }
           },
           "required": [
@@ -2780,12 +2797,29 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).",
-        "errors": [],
+        "description": "Panes of the workspaces in scope of the operator's own candi session (or of the session `session` / `project` names, or of every session in scope with all_sessions; or of one workspace): id (bare in the own session, else qualified `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).",
+        "errors": [
+          "all_sessions lists every session in scope: not with session or project",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session"
+        ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "all_sessions": {
+              "description": "List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false.",
+              "type": "boolean"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "type": "string"
+            },
             "workspace": {
               "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
               "type": "string"
@@ -2802,7 +2836,7 @@
         "name": "pane_list",
         "result": {
           "content": "json",
-          "description": "`{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.",
+          "description": "`{panes: [{id, session, qualified_id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`. `session`: the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique on the host; `id`: the bare candi id in the operator's own session, else the qualified id, so it always works passed back to a pane tool. With all_sessions, `unreachable: [{session, error}]` names the sessions in scope that could not be reached (absent when none).",
           "example": {
             "panes": [
               {
@@ -2825,6 +2859,8 @@
                   "state": "idle"
                 },
                 "project": "/home/me/code/app",
+                "qualified_id": "jg-app/w1:p1",
+                "session": "jg-app",
                 "tab": "w1:t1",
                 "title": "lead · claude",
                 "unseen": false,
@@ -2847,6 +2883,8 @@
                   "state": "working"
                 },
                 "project": "/home/me/code/app",
+                "qualified_id": "jg-app/w1:p2",
+                "session": "jg-app",
                 "tab": "w1:t2",
                 "title": "cargo",
                 "unseen": false,
@@ -2862,7 +2900,10 @@
         },
         "description": "Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.",
         "errors": [
-          "no pane <id> in this operator's scope (see pane_list)"
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
@@ -2881,12 +2922,20 @@
               "type": "integer"
             },
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
               "type": "string"
             },
             "screen": {
               "description": "Only the visible screen. Default false.",
               "type": "boolean"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "type": "string"
             }
           },
           "required": [
@@ -2913,7 +2962,10 @@
         },
         "description": "Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.",
         "errors": [
-          "no pane <id> in this operator's scope (see pane_list)"
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
@@ -2924,7 +2976,15 @@
               "type": "boolean"
             },
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             },
             "text": {
@@ -2957,6 +3017,9 @@
         "description": "Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.",
         "errors": [
           "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session",
           "unsupported key <key>"
         ],
         "group": "candi",
@@ -2971,7 +3034,15 @@
               "type": "array"
             },
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3137,7 +3208,10 @@
         },
         "description": "Split a pane: a new shell beside it.",
         "errors": [
-          "no pane <id> in this operator's scope (see pane_list)"
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
@@ -3156,7 +3230,15 @@
               "type": "string"
             },
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3183,14 +3265,25 @@
         },
         "description": "Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.",
         "errors": [
-          "no pane <id> in this operator's scope (see pane_list)"
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3216,14 +3309,25 @@
         },
         "description": "Focus a pane.",
         "errors": [
-          "no pane <id> in this operator's scope (see pane_list)"
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3249,7 +3353,10 @@
         },
         "description": "Zoom a pane to fill its tab, or unzoom it.",
         "errors": [
-          "no pane <id> in this operator's scope (see pane_list)"
+          "no pane <id> in this operator's scope (see pane_list)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
@@ -3265,7 +3372,15 @@
               "type": "string"
             },
             "pane": {
-              "description": "Pane id (see pane_list).",
+              "description": "Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: the pane is in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3493,7 +3608,9 @@
         },
         "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
         "errors": [
-          "output needs pane: the pane whose output to match"
+          "output needs pane: the pane whose output to match",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "pane <id> is in session <a>, not in session <b>"
         ],
         "group": "watching",
         "inputSchema": {
@@ -3515,11 +3632,11 @@
               "type": "string"
             },
             "pane": {
-              "description": "Only events of this pane.",
+              "description": "Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session).",
               "type": "string"
             },
             "project": {
-              "description": "Only events of this project (name or root path).",
+              "description": "Only events of this project (name or root path); its candi events come from the session that runs it.",
               "type": "string"
             },
             "projects": {
@@ -3528,6 +3645,10 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "session": {
+              "description": "Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.",
+              "type": "string"
             },
             "timeout": {
               "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once.",
@@ -3545,7 +3666,7 @@
         "name": "events_wait",
         "result": {
           "content": "json",
-          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.",
+          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the operator's own session, or from the one `session`, a qualified `pane` or a single `project` names; those of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).",
           "example": {
             "cursor": "c2",
             "events": [

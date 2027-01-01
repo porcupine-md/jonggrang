@@ -928,6 +928,7 @@ int jg_op_split_resize(jg_client *c, const jg_split_resize_args *a, const char *
         jg_jw_raw(&w, num);
         w.need_comma = 1;
     }
+    jg_jw_kstr(&w, "project", a->project);
     if (a->ratio || a->has_ratio) {
         char num[32];
         snprintf(num, sizeof num, "%.6g", a->ratio);
@@ -935,6 +936,7 @@ int jg_op_split_resize(jg_client *c, const jg_split_resize_args *a, const char *
         jg_jw_raw(&w, num);
         w.need_comma = 1;
     }
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -945,6 +947,12 @@ int jg_op_pane_list(jg_client *c, const jg_pane_list_args *a, const char **text,
     jg_call_begin(c, &w, "pane_list");
     jg_jw_open(&w, '{');
     if (a) {
+        if (a->all_sessions) {
+            jg_jw_key(&w, "all_sessions");
+            jg_jw_bool(&w, a->all_sessions > 0);
+        }
+        jg_jw_kstr(&w, "project", a->project);
+        jg_jw_kstr(&w, "session", a->session);
         jg_jw_kstr(&w, "workspace", a->workspace);
     }
     jg_jw_close(&w, '}');
@@ -970,10 +978,12 @@ int jg_op_pane_read(jg_client *c, const jg_pane_read_args *a, const char **text,
     if (a->offset || a->has_offset) {
         jg_jw_kint(&w, "offset", a->offset);
     }
+    jg_jw_kstr(&w, "project", a->project);
     if (a->screen) {
         jg_jw_key(&w, "screen");
         jg_jw_bool(&w, a->screen > 0);
     }
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -992,6 +1002,8 @@ int jg_op_pane_send(jg_client *c, const jg_pane_send_args *a, const char **text,
         jg_jw_key(&w, "enter");
         jg_jw_bool(&w, a->enter > 0);
     }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 150000u, text, len);
 }
@@ -1006,6 +1018,8 @@ int jg_op_pane_keys(jg_client *c, const jg_pane_keys_args *a, const char **text,
     jg_jw_open(&w, '{');
     strs(&w, "keys", a->keys);
     jg_jw_kstr(&w, "pane", a->pane);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 150000u, text, len);
 }
@@ -1021,6 +1035,8 @@ int jg_op_pane_split(jg_client *c, const jg_pane_split_args *a, const char **tex
     jg_jw_kstr(&w, "pane", a->pane);
     jg_jw_kstr(&w, "cwd", a->cwd);
     jg_jw_kstr(&w, "direction", a->direction);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -1034,6 +1050,8 @@ int jg_op_pane_close(jg_client *c, const jg_pane_close_args *a, const char **tex
     jg_call_begin(c, &w, "pane_close");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "pane", a->pane);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 150000u, text, len);
 }
@@ -1047,6 +1065,8 @@ int jg_op_pane_focus(jg_client *c, const jg_pane_focus_args *a, const char **tex
     jg_call_begin(c, &w, "pane_focus");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "pane", a->pane);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -1061,6 +1081,8 @@ int jg_op_pane_zoom(jg_client *c, const jg_pane_zoom_args *a, const char **text,
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "pane", a->pane);
     jg_jw_kstr(&w, "mode", a->mode);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -1148,6 +1170,7 @@ int jg_op_events_wait(jg_client *c, const jg_events_wait_args *a, const char **t
         jg_jw_kstr(&w, "pane", a->pane);
         jg_jw_kstr(&w, "project", a->project);
         strs(&w, "projects", a->projects);
+        jg_jw_kstr(&w, "session", a->session);
         if (a->timeout || a->has_timeout) {
             jg_jw_kint(&w, "timeout", a->timeout);
         }

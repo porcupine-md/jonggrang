@@ -432,71 +432,90 @@ int jg_op_layout_get(jg_client *c, const jg_layout_get_args *a, const char **tex
 
 /* split_resize: Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta). Modes: control, full. */
 typedef struct {
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     double delta; /* Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio. Sent when nonzero or has_delta is set. */
     int has_delta;
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
     double ratio; /* The pane's new share of its split, 0.1 to 0.9. Sent when nonzero or has_ratio is set. */
     int has_ratio;
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_split_resize_args;
 int jg_op_split_resize(jg_client *c, const jg_split_resize_args *a, const char **text, size_t *len);
 
-/* pane_list: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process). Modes: read-only, control, full. */
+/* pane_list: Panes of the workspaces in scope of the operator's own candi session (or of the session `session` / `project` names, or of every session in scope with all_sessions; or of one workspace): id (bare in the own session, else qualified `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process). Modes: read-only, control, full. */
 typedef struct {
+    int all_sessions; /* List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
 } jg_pane_list_args;
 int jg_op_pane_list(jg_client *c, const jg_pane_list_args *a, const char **text, size_t *len);
 
 /* pane_read: Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset. Modes: read-only, control, full. */
 typedef struct {
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     int ansi; /* Keep ANSI escapes (colours, attributes) instead of plain text. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
     long long lines; /* Last N lines (after skipping offset). Default 200, at most 2000. Sent when nonzero or has_lines is set. */
     int has_lines;
     long long offset; /* Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen. Sent when nonzero or has_offset is set. */
     int has_offset;
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
     int screen; /* Only the visible screen. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_read_args;
 int jg_op_pane_read(jg_client *c, const jg_pane_read_args *a, const char **text, size_t *len);
 
 /* pane_send: Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). */
 typedef struct {
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *text; /* Text to type. Required. */
     int enter; /* Press Enter after the text. Default true. 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_send_args;
 int jg_op_pane_send(jg_client *c, const jg_pane_send_args *a, const char **text, size_t *len);
 
 /* pane_keys: Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). */
 typedef struct {
     const char *const *keys; /* Keys in order, e.g. ["ctrl+c"]. Required. NULL-terminated. */
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_keys_args;
 int jg_op_pane_keys(jg_client *c, const jg_pane_keys_args *a, const char **text, size_t *len);
 
 /* pane_split: Split a pane: a new shell beside it. Modes: control, full. */
 typedef struct {
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *cwd; /* Working directory of the new shell. */
     const char *direction; /* Default right. One of: right, down. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_split_args;
 int jg_op_pane_split(jg_client *c, const jg_pane_split_args *a, const char **text, size_t *len);
 
 /* pane_close: Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode. Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (closes a shell pane or the board). */
 typedef struct {
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_close_args;
 int jg_op_pane_close(jg_client *c, const jg_pane_close_args *a, const char **text, size_t *len);
 
 /* pane_focus: Focus a pane. Modes: control, full. */
 typedef struct {
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_focus_args;
 int jg_op_pane_focus(jg_client *c, const jg_pane_focus_args *a, const char **text, size_t *len);
 
 /* pane_zoom: Zoom a pane to fill its tab, or unzoom it. Modes: control, full. */
 typedef struct {
-    const char *pane; /* Pane id (see pane_list). Required. */
+    const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *mode; /* Default toggle. One of: toggle, on, off. */
+    const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_zoom_args;
 int jg_op_pane_zoom(jg_client *c, const jg_pane_zoom_args *a, const char **text, size_t *len);
 
@@ -540,9 +559,10 @@ typedef struct {
     const char *cursor; /* The cursor the previous call returned. */
     const char *const *kinds; /* Only these kinds or kind prefixes, e.g. ["pane.agent_status_changed", "task"]. NULL-terminated. */
     const char *output; /* With pane: wait until the pane's recent output matches this regular expression (pane.output_matched). */
-    const char *pane; /* Only events of this pane. */
-    const char *project; /* Only events of this project (name or root path). */
+    const char *pane; /* Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session). */
+    const char *project; /* Only events of this project (name or root path); its candi events come from the session that runs it. */
     const char *const *projects; /* Only events of these projects (names or root paths); with project, of any of them. NULL-terminated. */
+    const char *session; /* Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it. */
     long long timeout; /* Seconds to wait for an event. Default 30, at most 60; 0 returns at once. Sent when nonzero or has_timeout is set. */
     int has_timeout;
 } jg_events_wait_args;

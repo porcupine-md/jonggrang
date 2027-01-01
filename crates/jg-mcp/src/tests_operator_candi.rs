@@ -1109,3 +1109,279 @@ fn panes_and_team_status_link_agents_both_ways() {
         .unwrap();
     assert_eq!(a2["pane"], "w1:p2");
 }
+
+/// Pane tools across candi sessions: the own session (SESSION, project
+/// alpha in w1), a second session running project beta (its pane ids
+/// repeat: w1:p1 …) and a third one no project in scope runs (like the
+/// user's `default`). Every session is an in-memory fake.
+mod cross_session {
+    use super::*;
+
+    const OTHER: &str = "scratch-op-other";
+    const STRAY: &str = "scratch-op-stray";
+
+    fn project_in(d: &Path, name: &str, session: &str) -> PathBuf {
+        let root = project(d, name, "w1");
+        std::fs::write(
+            root.join(".jonggrang/runtime.json"),
+            json!({"session": session, "workspace": "w1", "board_pane": "w1:pB"}).to_string(),
+        )
+        .unwrap();
+        root
+    }
+
+    struct World {
+        _d: tempfile::TempDir,
+        alpha: PathBuf,
+        beta: PathBuf,
+        own: Fake,
+        other: Fake,
+        stray: Fake,
+    }
+
+    impl World {
+        fn new() -> World {
+            let d = tempfile::tempdir().unwrap();
+            let alpha = project_in(d.path(), "alpha", SESSION);
+            let beta = project_in(d.path(), "beta", OTHER);
+            World {
+                _d: d,
+                alpha,
+                beta,
+                own: Fake::new(),
+                other: Fake::new(),
+                stray: Fake::new(),
+            }
+        }
+
+        fn candi(&self, session: &str, method: &str, params: Value) -> Result<Value, String> {
+            let fake = match session {
+                SESSION => &self.own,
+                OTHER => &self.other,
+                STRAY => &self.stray,
+                s => return Err(format!("candi is not running (session {s})")),
+            };
+            if method == "pane.read" {
+                let p = params["pane_id"].as_str().unwrap_or("");
+                return Ok(json!({"read": {"text": format!("screen of {session}/{p}")}}));
+            }
+            fake.call(method, params)
+        }
+
+        fn cli(&self, argv: &[String]) -> ToolOut {
+            if argv == ["projects", "--json"] {
+                let row = |p: &Path, s: &str| {
+                    json!({"name": p.file_name().unwrap().to_str().unwrap(),
+                           "path": p.display().to_string(), "running": true, "session": s})
+                };
+                return Ok(
+                    json!({"projects": [row(&self.alpha, SESSION), row(&self.beta, OTHER)]})
+                        .to_string(),
+                );
+            }
+            Ok("(ok)".into())
+        }
+    }
+
+    fn panes(out: &str) -> Vec<Value> {
+        let v: Value = serde_json::from_str(out).unwrap();
+        v["panes"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn pane_list_per_session_and_all_sessions() {
+        let w = World::new();
+        let (c, r) = (
+            |s: &str, m: &str, p: Value| w.candi(s, m, p),
+            |a: &[String]| w.cli(a),
+        );
+        let op = Operator::new(cfg(Mode::Full, vec![]), &r).with_session_candi(&c);
+
+        // Default: the own session, bare ids, as before.
+        let own = panes(&op.call("pane_list", &Map::new()).unwrap());
+        assert_eq!(own.len(), 6);
+        assert_eq!(own[0]["id"], "w1:p1");
+        assert_eq!(own[0]["session"], SESSION);
+        assert_eq!(own[0]["qualified_id"], format!("{SESSION}/w1:p1"));
+
+        // By session or by project: the other session, qualified ids.
+        for a in [json!({"session": OTHER}), json!({"project": "beta"})] {
+            let p = panes(&op.call("pane_list", &args(a.clone())).unwrap());
+            assert_eq!(p[0]["id"], format!("{OTHER}/w1:p1"), "{a}");
+            assert_eq!(p[0]["session"], OTHER);
+            assert_eq!(p[0]["project"], w.beta.display().to_string());
+        }
+
+        // all_sessions: the own session first, then beta's; no stray one.
+        let all = panes(
+            &op.call("pane_list", &args(json!({"all_sessions": true})))
+                .unwrap(),
+        );
+        let q: Vec<&str> = all
+            .iter()
+            .map(|p| p["qualified_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(q.len(), 12);
+        assert_eq!(q[0], format!("{SESSION}/w1:p1"));
+        assert!(q.contains(&format!("{OTHER}/w1:p1").as_str()));
+        assert!(!q.iter().any(|x| x.starts_with(STRAY)), "{q:?}");
+        let mut uniq = q.clone();
+        uniq.dedup();
+        assert_eq!(uniq.len(), q.len());
+        let e = op
+            .call(
+                "pane_list",
+                &args(json!({"all_sessions": true, "session": OTHER})),
+            )
+            .unwrap_err();
+        assert!(e.contains("not with session"), "{e}");
+    }
+
+    #[test]
+    fn read_send_keys_reach_the_named_session_only() {
+        let w = World::new();
+        let (c, r) = (
+            |s: &str, m: &str, p: Value| w.candi(s, m, p),
+            |a: &[String]| w.cli(a),
+        );
+        let op = Operator::new(cfg(Mode::Full, vec![]), &r).with_session_candi(&c);
+        let q = format!("{OTHER}/w1:p1");
+        assert_eq!(
+            op.call("pane_read", &args(json!({"pane": q}))).unwrap(),
+            format!("screen of {OTHER}/w1:p1")
+        );
+        assert_eq!(
+            op.call(
+                "pane_read",
+                &args(json!({"pane": "w1:p1", "project": "beta"}))
+            )
+            .unwrap(),
+            format!("screen of {OTHER}/w1:p1")
+        );
+        // Bare: the own session, as today.
+        assert_eq!(
+            op.call("pane_read", &args(json!({"pane": "w1:p1"})))
+                .unwrap(),
+            format!("screen of {SESSION}/w1:p1")
+        );
+
+        op.call("pane_send", &args(json!({"pane": q, "text": "go"})))
+            .unwrap();
+        op.call(
+            "pane_keys",
+            &args(json!({"pane": "w1:p1", "session": OTHER, "keys": ["ctrl+c"]})),
+        )
+        .unwrap();
+        assert_eq!(w.other.methods(), ["pane.send_input", "pane.send_keys"]);
+        assert_eq!(w.other.calls.borrow()[0].1["pane_id"], "w1:p1");
+        assert!(w.own.methods().is_empty(), "{:?}", w.own.methods());
+
+        let e = op
+            .call("pane_read", &args(json!({"pane": q, "session": SESSION})))
+            .unwrap_err();
+        assert!(e.contains("is in session"), "{e}");
+        let e = op
+            .call(
+                "pane_read",
+                &args(json!({"pane": format!("{OTHER}/w1:p7")})),
+            )
+            .unwrap_err();
+        assert!(
+            e.contains(&format!("no pane {OTHER}/w1:p7 in this operator's scope")),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn sessions_outside_the_scope_are_refused() {
+        let w = World::new();
+        let (c, r) = (
+            |s: &str, m: &str, p: Value| w.candi(s, m, p),
+            |a: &[String]| w.cli(a),
+        );
+        // A session no project in scope runs: refused for every pane tool.
+        let op = Operator::new(cfg(Mode::Full, vec![]), &r).with_session_candi(&c);
+        let stray = format!("{STRAY}/w1:p1");
+        for (tool, a) in [
+            ("pane_list", json!({"session": STRAY})),
+            ("pane_read", json!({"pane": stray})),
+            ("pane_send", json!({"pane": stray, "text": "hi"})),
+            (
+                "pane_keys",
+                json!({"pane": "w1:p1", "session": STRAY, "keys": ["esc"]}),
+            ),
+            ("pane_focus", json!({"pane": stray})),
+            ("events_wait", json!({"timeout": 0, "session": STRAY})),
+        ] {
+            let e = op.call(tool, &args(a)).unwrap_err();
+            assert!(e.contains("outside this operator's scope"), "{tool}: {e}");
+            assert_eq!(error_code(&e), "out_of_scope", "{e}");
+        }
+        assert!(w.stray.methods().is_empty());
+
+        // A project allowlist: beta (and its session) are out of scope.
+        let scoped =
+            Operator::new(cfg(Mode::Full, vec![w.alpha.clone()]), &r).with_session_candi(&c);
+        let e = scoped
+            .call(
+                "pane_send",
+                &args(json!({"pane": format!("{OTHER}/w1:p1"), "text": "x"})),
+            )
+            .unwrap_err();
+        assert!(e.contains("outside this operator's scope"), "{e}");
+        let all = panes(
+            &scoped
+                .call("pane_list", &args(json!({"all_sessions": true})))
+                .unwrap(),
+        );
+        assert!(all.iter().all(|p| p["session"] == SESSION), "{all:?}");
+        assert!(w.other.methods().is_empty());
+
+        // The operator config names the stray session: allowed.
+        let mut allowed = cfg(Mode::Full, vec![]);
+        allowed.sessions = vec![SESSION.into(), OTHER.into(), STRAY.into()];
+        let op = Operator::new(allowed, &r).with_session_candi(&c);
+        assert_eq!(
+            op.call("pane_read", &args(json!({"pane": stray}))).unwrap(),
+            format!("screen of {STRAY}/w1:p1")
+        );
+    }
+
+    #[test]
+    fn events_and_pane_stream_follow_the_session() {
+        let w = World::new();
+        let (c, r) = (
+            |s: &str, m: &str, p: Value| w.candi(s, m, p),
+            |a: &[String]| w.cli(a),
+        );
+        let op = Operator::new(cfg(Mode::ReadOnly, vec![]), &r).with_session_candi(&c);
+        let wait = |a: Value| -> Value {
+            serde_json::from_str(&op.call("events_wait", &args(a)).unwrap()).unwrap()
+        };
+        let first = wait(json!({"timeout": 0, "session": OTHER}));
+        let cur = first["cursor"].as_str().unwrap().to_string();
+        w.other.panes.borrow_mut()[0]["agent_status"] = json!("working");
+        let got = wait(json!({"timeout": 0, "session": OTHER, "cursor": cur}));
+        let e = &got["events"][0];
+        assert_eq!(e["kind"], "pane.agent_status_changed", "{got}");
+        assert_eq!(e["session"], OTHER);
+        assert_eq!(e["pane"], format!("{OTHER}/w1:p1"));
+        // A qualified pane filter watches its session.
+        let cur = got["cursor"].as_str().unwrap().to_string();
+        w.other.panes.borrow_mut()[0]["agent_status"] = json!("idle");
+        let got = wait(json!({"timeout": 0, "cursor": cur, "pane": format!("{OTHER}/w1:p1")}));
+        assert_eq!(got["events"][0]["pane"], format!("{OTHER}/w1:p1"), "{got}");
+        // A cursor of another session starts over.
+        let own = wait(json!({"timeout": 0, "cursor": cur}));
+        assert_eq!(own["reset"], json!(true));
+
+        // The pane stream's scope check takes a qualified id.
+        use crate::operator_pane_stream::check_scope;
+        assert_eq!(
+            check_scope(&op, &format!("{OTHER}/w1:p1")).unwrap(),
+            (OTHER.to_string(), "w1:p1".to_string())
+        );
+        let e = check_scope(&op, &format!("{STRAY}/w1:p1")).unwrap_err();
+        assert!(e.contains("outside this operator's scope"), "{e}");
+    }
+}

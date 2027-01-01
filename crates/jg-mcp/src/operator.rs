@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-pub use crate::operator_candi::{candi_confirm, CandiFn, PaneKind, Target};
+pub use crate::operator_candi::{candi_confirm, CandiFn, PaneKind, SessionCandiFn, Target};
 pub use crate::operator_confirm::{Ask, Broker, ConfirmFn, Verdict};
 pub use crate::operator_events::{EventsState, Subs};
 
@@ -683,6 +683,11 @@ pub struct Operator<'a> {
     pub cli: Cli<'a>,
     /// candi's socket API; `None`: the live session [`OperatorConfig::session`].
     pub candi: Option<CandiFn<'a>>,
+    /// candi of any session by name (tests); `None`: the live sockets.
+    pub candi_for: Option<SessionCandiFn<'a>>,
+    /// Live candi handles of the sessions reached so far (connected on
+    /// demand, dropped when a call fails).
+    pub(crate) sockets: RefCell<std::collections::HashMap<String, jg_runtime::Candi>>,
     /// How often `events_wait` looks again.
     pub poll: std::time::Duration,
     /// The project the current call resolved, for the log.
@@ -726,6 +731,8 @@ impl<'a> Operator<'a> {
             cfg,
             cli,
             candi: None,
+            candi_for: None,
+            sockets: RefCell::new(Default::default()),
             poll: std::time::Duration::from_millis(500),
             touched: RefCell::new(None),
             events: RefCell::new(EventsState::default()),
@@ -779,6 +786,63 @@ impl<'a> Operator<'a> {
         self
     }
 
+    /// Use `f` for every session's candi (tests): `f(session, method, params)`.
+    /// The operator's own session still uses [`Operator::with_candi`] when set.
+    pub fn with_session_candi(mut self, f: SessionCandiFn<'a>) -> Self {
+        self.candi_for = Some(f);
+        self
+    }
+
+    /// One candi socket API call in candi session `session` (the caller
+    /// checked it is in scope). The own session is [`Operator::candi`].
+    pub fn candi_in(&self, session: &str, method: &str, params: Value) -> Result<Value, String> {
+        if session == self.cfg.session {
+            return self.candi(method, params);
+        }
+        self.candi_session_raw(session, method, params)
+            .map_err(|e| self.unsupported(session, method, e))
+    }
+
+    fn candi_session_raw(
+        &self,
+        session: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        if let Some(f) = self.candi_for {
+            return f(session, method, params);
+        }
+        let cached = self.sockets.borrow().get(session).cloned();
+        let c = match cached {
+            Some(c) => c,
+            None => {
+                let c = jg_runtime::Candi::for_session(session).map_err(|e| e.to_string())?;
+                self.sockets
+                    .borrow_mut()
+                    .insert(session.to_string(), c.clone());
+                c
+            }
+        };
+        c.call(method, params).map_err(|e| {
+            self.sockets.borrow_mut().remove(session);
+            e.to_string()
+        })
+    }
+
+    fn unsupported(&self, session: &str, method: &str, e: String) -> String {
+        if !unsupported_method(&e, method) {
+            return e;
+        }
+        let version = self
+            .candi_session_raw(session, "ping", serde_json::json!({}))
+            .ok()
+            .and_then(|v| v.get("version").and_then(Value::as_str).map(String::from))
+            .unwrap_or_else(|| "unknown version".to_string());
+        format!(
+            "unsupported: this host's candi ({version}) lacks {method}; upgrade jonggrang on the host"
+        )
+    }
+
     /// One candi socket API call, in the operator's session only.
     /// A method the host's (older) candi does not know comes back as
     /// `unsupported: …` ([`unsupported_method`]).
@@ -799,9 +863,13 @@ impl<'a> Operator<'a> {
     }
 
     fn candi_raw(&self, method: &str, params: Value) -> Result<Value, String> {
-        match self.candi {
-            Some(f) => f(method, params),
-            None => crate::operator_candi::live(&self.cfg.session, method, params),
+        match (self.candi, self.candi_for) {
+            (Some(f), _) => f(method, params),
+            (None, Some(f)) => f(&self.cfg.session, method, params),
+            (None, None) => {
+                let own = self.cfg.session.clone();
+                self.candi_session_raw(&own, method, params)
+            }
         }
     }
 

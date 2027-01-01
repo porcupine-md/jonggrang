@@ -82,8 +82,10 @@ export interface EventsOptions {
   kinds?: string[];
   /** Only this project's events (default: the operator's `withProject`). */
   project?: string;
-  /** Only this pane's events. */
+  /** Only this pane's events: bare, or qualified `<session>/<pane>` (then that session's candi events). */
   pane?: string;
+  /** Watch this candi session (in scope) instead of the operator's own; its events carry `session` and qualified pane ids. */
+  session?: string;
   /** Long-poll length per call in seconds (default 30, at most 60). */
   timeout?: number;
   /** Ends the iteration. */
@@ -347,6 +349,7 @@ export class Operator extends ToolMethods {
       if (opts.kinds) args.kinds = opts.kinds;
       if (opts.project !== undefined) args.project = opts.project;
       if (opts.pane !== undefined) args.pane = opts.pane;
+      if (opts.session !== undefined) args.session = opts.session;
       let r: { cursor?: string; events?: OperatorEvent[]; reset?: boolean };
       try {
         r = (await this.eventsWait(args, { timeoutMs: (timeout + 30) * 1000, signal: opts.signal })) as typeof r;

@@ -2446,14 +2446,20 @@ impl Tool for LayoutGetArgs {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SplitResizeArgs {
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
     /// Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta: Option<f64>,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The pane's new share of its split, 0.1 to 0.9.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ratio: Option<f64>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl SplitResizeArgs {
@@ -2469,9 +2475,19 @@ impl SplitResizeArgs {
         self.delta = Some(delta);
         self
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
     /// Sets `ratio`: The pane's new share of its split, 0.1 to 0.9.
     pub fn ratio(mut self, ratio: f64) -> Self {
         self.ratio = Some(ratio);
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
         self
     }
 }
@@ -2479,6 +2495,9 @@ impl SplitResizeArgs {
 impl Tool for SplitResizeArgs {
     const NAME: &'static str = "split_resize";
     type Output = LayoutInfo;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_json(Self::NAME, text)
     }
@@ -2489,16 +2508,33 @@ impl Call<'_, SplitResizeArgs> {
     pub fn delta(self, delta: f64) -> Self {
         self.map(|p| p.delta(delta))
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
     /// Sets `ratio`: The pane's new share of its split, 0.1 to 0.9.
     pub fn ratio(self, ratio: f64) -> Self {
         self.map(|p| p.ratio(ratio))
     }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
 }
 
-/// The arguments of `pane_list` (candi): Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
+/// The arguments of `pane_list` (candi): Panes of the workspaces in scope of the operator's own candi session (or of the session `session` / `project` names, or of every session in scope with all_sessions; or of one workspace): id (bare in the own session, else qualified `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneListArgs {
+    /// List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_sessions: Option<bool>,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Workspace id or label (see workspace_list). Optional when only one is in scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -2511,6 +2547,21 @@ impl PaneListArgs {
             ..Default::default()
         }
     }
+    /// Sets `all_sessions`: List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false.
+    pub fn all_sessions(mut self, all_sessions: bool) -> Self {
+        self.all_sessions = Some(all_sessions);
+        self
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
     /// Sets `workspace`: Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub fn workspace(mut self, workspace: impl Into<String>) -> Self {
         self.workspace = Some(workspace.into());
@@ -2521,12 +2572,27 @@ impl PaneListArgs {
 impl Tool for PaneListArgs {
     const NAME: &'static str = "pane_list";
     type Output = PaneList;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_json(Self::NAME, text)
     }
 }
 
 impl Call<'_, PaneListArgs> {
+    /// Sets `all_sessions`: List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false.
+    pub fn all_sessions(self, all_sessions: bool) -> Self {
+        self.map(|p| p.all_sessions(all_sessions))
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
     /// Sets `workspace`: Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub fn workspace(self, workspace: impl Into<String>) -> Self {
         self.map(|p| p.workspace(workspace))
@@ -2537,7 +2603,7 @@ impl Call<'_, PaneListArgs> {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneReadArgs {
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
     /// Keep ANSI escapes (colours, attributes) instead of plain text. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2548,9 +2614,15 @@ pub struct PaneReadArgs {
     /// Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, … offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<u64>,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// Only the visible screen. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<bool>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl PaneReadArgs {
@@ -2576,9 +2648,19 @@ impl PaneReadArgs {
         self.offset = Some(offset);
         self
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
     /// Sets `screen`: Only the visible screen. Default false.
     pub fn screen(mut self, screen: bool) -> Self {
         self.screen = Some(screen);
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
         self
     }
 }
@@ -2586,6 +2668,9 @@ impl PaneReadArgs {
 impl Tool for PaneReadArgs {
     const NAME: &'static str = "pane_read";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
     }
@@ -2604,9 +2689,17 @@ impl Call<'_, PaneReadArgs> {
     pub fn offset(self, offset: u64) -> Self {
         self.map(|p| p.offset(offset))
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
     /// Sets `screen`: Only the visible screen. Default false.
     pub fn screen(self, screen: bool) -> Self {
         self.map(|p| p.screen(screen))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2614,13 +2707,19 @@ impl Call<'_, PaneReadArgs> {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneSendArgs {
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
     /// Text to type.
     pub text: String,
     /// Press Enter after the text. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enter: Option<bool>,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl PaneSendArgs {
@@ -2637,11 +2736,24 @@ impl PaneSendArgs {
         self.enter = Some(enter);
         self
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
 }
 
 impl Tool for PaneSendArgs {
     const NAME: &'static str = "pane_send";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
     }
@@ -2652,6 +2764,14 @@ impl Call<'_, PaneSendArgs> {
     pub fn enter(self, enter: bool) -> Self {
         self.map(|p| p.enter(enter))
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
 }
 
 /// The arguments of `pane_keys` (candi): Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
@@ -2660,8 +2780,14 @@ impl Call<'_, PaneSendArgs> {
 pub struct PaneKeysArgs {
     /// Keys in order, e.g. \["ctrl+c"\].
     pub keys: Vec<String>,
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl PaneKeysArgs {
@@ -2670,15 +2796,40 @@ impl PaneKeysArgs {
         PaneKeysArgs {
             keys: keys.into_iter().map(Into::into).collect(),
             pane: pane.into(),
+            ..Default::default()
         }
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for PaneKeysArgs {
     const NAME: &'static str = "pane_keys";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, PaneKeysArgs> {
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2686,7 +2837,7 @@ impl Tool for PaneKeysArgs {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneSplitArgs {
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
     /// Working directory of the new shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2694,6 +2845,12 @@ pub struct PaneSplitArgs {
     /// Default right.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<SplitDirection>,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl PaneSplitArgs {
@@ -2714,11 +2871,24 @@ impl PaneSplitArgs {
         self.direction = Some(direction);
         self
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
 }
 
 impl Tool for PaneSplitArgs {
     const NAME: &'static str = "pane_split";
     type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_value(text)
     }
@@ -2733,28 +2903,69 @@ impl Call<'_, PaneSplitArgs> {
     pub fn direction(self, direction: SplitDirection) -> Self {
         self.map(|p| p.direction(direction))
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
 }
 
 /// The arguments of `pane_close` (candi): Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneCloseArgs {
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl PaneCloseArgs {
     /// The required arguments; set optional ones with the setters.
     pub fn new(pane: impl Into<String>) -> Self {
-        PaneCloseArgs { pane: pane.into() }
+        PaneCloseArgs {
+            pane: pane.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for PaneCloseArgs {
     const NAME: &'static str = "pane_close";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, PaneCloseArgs> {
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2762,22 +2973,55 @@ impl Tool for PaneCloseArgs {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneFocusArgs {
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl PaneFocusArgs {
     /// The required arguments; set optional ones with the setters.
     pub fn new(pane: impl Into<String>) -> Self {
-        PaneFocusArgs { pane: pane.into() }
+        PaneFocusArgs {
+            pane: pane.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for PaneFocusArgs {
     const NAME: &'static str = "pane_focus";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, PaneFocusArgs> {
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2785,11 +3029,17 @@ impl Tool for PaneFocusArgs {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct PaneZoomArgs {
-    /// Pane id (see pane_list).
+    /// Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
     pub pane: String,
     /// Default toggle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ZoomMode>,
+    /// Project name or root path: the pane is in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl PaneZoomArgs {
@@ -2805,11 +3055,24 @@ impl PaneZoomArgs {
         self.mode = Some(mode);
         self
     }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
 }
 
 impl Tool for PaneZoomArgs {
     const NAME: &'static str = "pane_zoom";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
     }
@@ -2819,6 +3082,14 @@ impl Call<'_, PaneZoomArgs> {
     /// Sets `mode`: Default toggle.
     pub fn mode(self, mode: ZoomMode) -> Self {
         self.map(|p| p.mode(mode))
+    }
+    /// Sets `project`: Project name or root path: the pane is in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -3068,15 +3339,18 @@ pub struct EventsWaitArgs {
     /// With pane: wait until the pane's recent output matches this regular expression (pane.output_matched).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
-    /// Only events of this pane.
+    /// Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
-    /// Only events of this project (name or root path).
+    /// Only events of this project (name or root path); its candi events come from the session that runs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// Only events of these projects (names or root paths); with project, of any of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<Vec<String>>,
+    /// Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
@@ -3104,12 +3378,12 @@ impl EventsWaitArgs {
         self.output = Some(output.into());
         self
     }
-    /// Sets `pane`: Only events of this pane.
+    /// Sets `pane`: Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session).
     pub fn pane(mut self, pane: impl Into<String>) -> Self {
         self.pane = Some(pane.into());
         self
     }
-    /// Sets `project`: Only events of this project (name or root path).
+    /// Sets `project`: Only events of this project (name or root path); its candi events come from the session that runs it.
     pub fn project(mut self, project: impl Into<String>) -> Self {
         self.project = Some(project.into());
         self
@@ -3117,6 +3391,11 @@ impl EventsWaitArgs {
     /// Sets `projects`: Only events of these projects (names or root paths); with project, of any of them.
     pub fn projects(mut self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.projects = Some(projects.into_iter().map(Into::into).collect());
+        self
+    }
+    /// Sets `session`: Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
         self
     }
     /// Sets `timeout`: Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
@@ -3150,17 +3429,21 @@ impl Call<'_, EventsWaitArgs> {
     pub fn output(self, output: impl Into<String>) -> Self {
         self.map(|p| p.output(output))
     }
-    /// Sets `pane`: Only events of this pane.
+    /// Sets `pane`: Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session).
     pub fn pane(self, pane: impl Into<String>) -> Self {
         self.map(|p| p.pane(pane))
     }
-    /// Sets `project`: Only events of this project (name or root path).
+    /// Sets `project`: Only events of this project (name or root path); its candi events come from the session that runs it.
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
     /// Sets `projects`: Only events of these projects (names or root paths); with project, of any of them.
     pub fn projects(self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.map(|p| p.projects(projects))
+    }
+    /// Sets `session`: Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
     /// Sets `timeout`: Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
     pub fn timeout(self, timeout: u64) -> Self {
@@ -5195,28 +5478,28 @@ impl<'a> Tools<'a> {
 
     /// `split_resize`: Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).
     ///
-    /// Modes: control, full. Optional: `delta`, `ratio`.
+    /// Modes: control, full. Optional: `delta`, `project`, `ratio`, `session`.
     pub fn split_resize(&self, pane: impl Into<String>) -> Call<'a, SplitResizeArgs> {
         Call::new(self.op, SplitResizeArgs::new(pane))
     }
 
-    /// `pane_list`: Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
+    /// `pane_list`: Panes of the workspaces in scope of the operator's own candi session (or of the session `session` / `project` names, or of every session in scope with all_sessions; or of one workspace): id (bare in the own session, else qualified `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
     ///
-    /// Modes: read-only, control, full. Optional: `workspace`.
+    /// Modes: read-only, control, full. Optional: `all_sessions`, `project`, `session`, `workspace`.
     pub fn pane_list(&self) -> Call<'a, PaneListArgs> {
         Call::new(self.op, PaneListArgs::new())
     }
 
     /// `pane_read`: Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.
     ///
-    /// Modes: read-only, control, full. Optional: `ansi`, `lines`, `offset`, `screen`.
+    /// Modes: read-only, control, full. Optional: `ansi`, `lines`, `offset`, `project`, `screen`, `session`.
     pub fn pane_read(&self, pane: impl Into<String>) -> Call<'a, PaneReadArgs> {
         Call::new(self.op, PaneReadArgs::new(pane))
     }
 
     /// `pane_send`: Type text into a pane, then Enter (unless enter: false). An agent's pane takes it in control mode; a shell pane needs the user's confirm.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). Optional: `enter`.
+    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). Optional: `enter`, `project`, `session`.
     pub fn pane_send(
         &self,
         pane: impl Into<String>,
@@ -5227,7 +5510,7 @@ impl<'a> Tools<'a> {
 
     /// `pane_keys`: Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys: enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus, comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent, ampersand, backtick; also any single character and f1 to f12, after modifiers ctrl, shift, alt, cmd, hyper joined with + (the spec's key_names has aliases and rules). Same confirm rule as pane_send.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board).
+    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (input to a shell pane or the board). Optional: `project`, `session`.
     pub fn pane_keys(
         &self,
         keys: impl IntoIterator<Item = impl Into<String>>,
@@ -5238,28 +5521,28 @@ impl<'a> Tools<'a> {
 
     /// `pane_split`: Split a pane: a new shell beside it.
     ///
-    /// Modes: control, full. Optional: `cwd`, `direction`.
+    /// Modes: control, full. Optional: `cwd`, `direction`, `project`, `session`.
     pub fn pane_split(&self, pane: impl Into<String>) -> Call<'a, PaneSplitArgs> {
         Call::new(self.op, PaneSplitArgs::new(pane))
     }
 
     /// `pane_close`: Close a pane. Closing a pane that is not an agent's (a shell, the board) needs the user's confirm in control mode.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (closes a shell pane or the board).
+    /// Modes: control, full. Control mode: the host user confirms it when the pane is not an agent's (closes a shell pane or the board). Optional: `project`, `session`.
     pub fn pane_close(&self, pane: impl Into<String>) -> Call<'a, PaneCloseArgs> {
         Call::new(self.op, PaneCloseArgs::new(pane))
     }
 
     /// `pane_focus`: Focus a pane.
     ///
-    /// Modes: control, full.
+    /// Modes: control, full. Optional: `project`, `session`.
     pub fn pane_focus(&self, pane: impl Into<String>) -> Call<'a, PaneFocusArgs> {
         Call::new(self.op, PaneFocusArgs::new(pane))
     }
 
     /// `pane_zoom`: Zoom a pane to fill its tab, or unzoom it.
     ///
-    /// Modes: control, full. Optional: `mode`.
+    /// Modes: control, full. Optional: `mode`, `project`, `session`.
     pub fn pane_zoom(&self, pane: impl Into<String>) -> Call<'a, PaneZoomArgs> {
         Call::new(self.op, PaneZoomArgs::new(pane))
     }
@@ -5296,7 +5579,7 @@ impl<'a> Tools<'a> {
 
     /// `events_wait`: Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
     ///
-    /// Modes: read-only, control, full. Optional: `cursor`, `kinds`, `output`, `pane`, `project`, `projects`, `timeout`.
+    /// Modes: read-only, control, full. Optional: `cursor`, `kinds`, `output`, `pane`, `project`, `projects`, `session`, `timeout`.
     pub fn events_wait(&self) -> Call<'a, EventsWaitArgs> {
         Call::new(self.op, EventsWaitArgs::new())
     }
@@ -5938,7 +6221,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["delta", "pane", "ratio"],
+        args: &["delta", "pane", "project", "ratio", "session"],
         required: &["pane"],
         output: "LayoutInfo",
     },
@@ -5947,7 +6230,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &["workspace"],
+        args: &["all_sessions", "project", "session", "workspace"],
         required: &[],
         output: "PaneList",
     },
@@ -5956,7 +6239,9 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &["ansi", "lines", "offset", "pane", "screen"],
+        args: &[
+            "ansi", "lines", "offset", "pane", "project", "screen", "session",
+        ],
         required: &["pane"],
         output: "String",
     },
@@ -5965,7 +6250,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "conditional",
-        args: &["enter", "pane", "text"],
+        args: &["enter", "pane", "project", "session", "text"],
         required: &["pane", "text"],
         output: "String",
     },
@@ -5974,7 +6259,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "conditional",
-        args: &["keys", "pane"],
+        args: &["keys", "pane", "project", "session"],
         required: &["keys", "pane"],
         output: "String",
     },
@@ -5983,7 +6268,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["cwd", "direction", "pane"],
+        args: &["cwd", "direction", "pane", "project", "session"],
         required: &["pane"],
         output: "Value",
     },
@@ -5992,7 +6277,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "conditional",
-        args: &["pane"],
+        args: &["pane", "project", "session"],
         required: &["pane"],
         output: "String",
     },
@@ -6001,7 +6286,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["pane"],
+        args: &["pane", "project", "session"],
         required: &["pane"],
         output: "String",
     },
@@ -6010,7 +6295,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["mode", "pane"],
+        args: &["mode", "pane", "project", "session"],
         required: &["pane"],
         output: "String",
     },
@@ -6056,7 +6341,7 @@ pub static TOOLS: &[ToolInfo] = &[
         modes: &["read-only", "control", "full"],
         confirm: "never",
         args: &[
-            "cursor", "kinds", "output", "pane", "project", "projects", "timeout",
+            "cursor", "kinds", "output", "pane", "project", "projects", "session", "timeout",
         ],
         required: &[],
         output: "EventsPage",

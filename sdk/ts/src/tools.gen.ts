@@ -150,15 +150,15 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   tab_rename: { json: false, modes: ["control","full"], project: false },
   tab_move: { json: false, modes: ["control","full"], project: false },
   layout_get: { json: true, modes: ["read-only","control","full"], project: false },
-  split_resize: { json: true, modes: ["control","full"], project: false },
-  pane_list: { json: true, modes: ["read-only","control","full"], project: false },
-  pane_read: { json: false, modes: ["read-only","control","full"], project: false },
-  pane_send: { json: false, modes: ["control","full"], project: false },
-  pane_keys: { json: false, modes: ["control","full"], project: false },
-  pane_split: { json: true, modes: ["control","full"], project: false },
-  pane_close: { json: false, modes: ["control","full"], project: false },
-  pane_focus: { json: false, modes: ["control","full"], project: false },
-  pane_zoom: { json: false, modes: ["control","full"], project: false },
+  split_resize: { json: true, modes: ["control","full"], project: true },
+  pane_list: { json: true, modes: ["read-only","control","full"], project: true },
+  pane_read: { json: false, modes: ["read-only","control","full"], project: true },
+  pane_send: { json: false, modes: ["control","full"], project: true },
+  pane_keys: { json: false, modes: ["control","full"], project: true },
+  pane_split: { json: true, modes: ["control","full"], project: true },
+  pane_close: { json: false, modes: ["control","full"], project: true },
+  pane_focus: { json: false, modes: ["control","full"], project: true },
+  pane_zoom: { json: false, modes: ["control","full"], project: true },
   layout_apply: { json: true, modes: ["control","full"], project: true },
   notify: { json: false, modes: ["control","full"], project: false },
   notifications: { json: true, modes: ["read-only","control","full"], project: false },
@@ -928,19 +928,39 @@ export interface SplitResizeArgs {
    */
   delta?: number;
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
   /**
    * The pane's new share of its split, 0.1 to 0.9.
    */
   ratio?: number;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
 }
 
 /**
  * Arguments of `pane_list`.
  */
 export interface PaneListArgs {
+  /**
+   * List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false.
+   */
+  all_sessions?: boolean;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
   /**
    * Workspace id or label (see workspace_list). Optional when only one is in scope.
    */
@@ -964,13 +984,21 @@ export interface PaneReadArgs {
    */
   offset?: number;
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
   /**
    * Only the visible screen. Default false.
    */
   screen?: boolean;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
 }
 
 /**
@@ -982,9 +1010,17 @@ export interface PaneSendArgs {
    */
   enter?: boolean;
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
   /**
    * Text to type.
    */
@@ -1000,9 +1036,17 @@ export interface PaneKeysArgs {
    */
   keys: string[];
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
 }
 
 /**
@@ -1018,9 +1062,17 @@ export interface PaneSplitArgs {
    */
   direction?: "right" | "down";
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
 }
 
 /**
@@ -1028,9 +1080,17 @@ export interface PaneSplitArgs {
  */
 export interface PaneCloseArgs {
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
 }
 
 /**
@@ -1038,9 +1098,17 @@ export interface PaneCloseArgs {
  */
 export interface PaneFocusArgs {
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
 }
 
 /**
@@ -1052,9 +1120,17 @@ export interface PaneZoomArgs {
    */
   mode?: "toggle" | "on" | "off";
   /**
-   * Pane id (see pane_list).
+   * Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).
    */
   pane: string;
+  /**
+   * Project name or root path: the pane is in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   */
+  session?: string;
 }
 
 /**
@@ -1146,17 +1222,21 @@ export interface EventsWaitArgs {
    */
   output?: string;
   /**
-   * Only events of this pane.
+   * Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session).
    */
   pane?: string;
   /**
-   * Only events of this project (name or root path).
+   * Only events of this project (name or root path); its candi events come from the session that runs it.
    */
   project?: string;
   /**
    * Only events of these projects (names or root paths); with project, of any of them.
    */
   projects?: string[];
+  /**
+   * Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+   */
+  session?: string;
   /**
    * Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
    */
@@ -2131,10 +2211,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
+   * Panes of the workspaces in scope of the operator's own candi session (or of the session `session` / `project` names, or of every session in scope with all_sessions; or of one workspace): id (bare in the own session, else qualified `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind (agent, board, shell), the agent's name, role and status, its project, program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record, agent status, or the foreground process), unseen (an agent that finished or a done/error record nobody has looked at; mark_seen clears it) and the foreground program other than the shell (process).
    *
    * Tool `pane_list`; modes: read-only, control, full.
-   * @returns `{panes: [{id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+   * @returns `{panes: [{id, session, qualified_id, workspace, tab, title, cwd, focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind agent): a team agent has id, name, role, harness, status and project; an agent candi detected outside a team has only name, harness and status. `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working, blocked, done or error; kind permission, question or auth when blocked; progress 0..100; seen false for a done/error nobody looked at), `agent` (the detected agent's status) or `process` (`working` while a program other than the shell runs in the foreground, else `idle`; `unknown` without process info). `process`: the foreground program other than the shell, `{pid, name, cmdline}`. `session`: the candi session the pane lives in; `qualified_id`: `<session>/<pane>`, unique on the host; `id`: the bare candi id in the operator's own session, else the qualified id, so it always works passed back to a pane tool. With all_sessions, `unreachable: [{session, error}]` names the sessions in scope that could not be reached (absent when none).
    */
   paneList(args?: PaneListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("pane_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -2254,7 +2334,7 @@ export abstract class ToolMethods {
    * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
    *
    * Tool `events_wait`; modes: read-only, control, full.
-   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over.
+   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the operator's own session, or from the one `session`, a qualified `pane` or a single `project` names; those of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).
    */
   eventsWait(args?: EventsWaitArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("events_wait", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

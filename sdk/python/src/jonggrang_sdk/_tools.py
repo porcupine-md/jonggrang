@@ -32,7 +32,7 @@ TOOLS: Dict[str, Any] = {
     'diff': (False, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
     'disk_status': (True, True, {'gates_only': 'gates_only', 'older_than': 'older_than', 'project': 'project'}),
     'events_history': (True, True, {'kinds': 'kinds', 'n': 'n', 'project': 'project', 'projects': 'projects'}),
-    'events_wait': (True, True, {'cursor': 'cursor', 'kinds': 'kinds', 'output': 'output', 'pane': 'pane', 'project': 'project', 'projects': 'projects', 'timeout': 'timeout'}),
+    'events_wait': (True, True, {'cursor': 'cursor', 'kinds': 'kinds', 'output': 'output', 'pane': 'pane', 'project': 'project', 'projects': 'projects', 'session': 'session', 'timeout': 'timeout'}),
     'files_list': (True, True, {'depth': 'depth', 'include_hidden': 'include_hidden', 'limit': 'limit', 'offset': 'offset', 'path': 'path', 'project': 'project'}),
     'files_read': (False, True, {'max_bytes': 'max_bytes', 'path': 'path', 'project': 'project'}),
     'gate_log': (True, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
@@ -57,14 +57,14 @@ TOOLS: Dict[str, Any] = {
     'memory_search': (True, True, {'limit': 'limit', 'path': 'path', 'project': 'project', 'query': 'query'}),
     'notifications': (True, False, {'n': 'n', 'unseen_only': 'unseen_only'}),
     'notify': (False, False, {'body': 'body', 'title': 'title'}),
-    'pane_close': (False, False, {'pane': 'pane'}),
-    'pane_focus': (False, False, {'pane': 'pane'}),
-    'pane_keys': (False, False, {'keys': 'keys', 'pane': 'pane'}),
-    'pane_list': (True, False, {'workspace': 'workspace'}),
-    'pane_read': (False, False, {'ansi': 'ansi', 'lines': 'lines', 'offset': 'offset', 'pane': 'pane', 'screen': 'screen'}),
-    'pane_send': (False, False, {'enter': 'enter', 'pane': 'pane', 'text': 'text'}),
-    'pane_split': (True, False, {'cwd': 'cwd', 'direction': 'direction', 'pane': 'pane'}),
-    'pane_zoom': (False, False, {'mode': 'mode', 'pane': 'pane'}),
+    'pane_close': (False, True, {'pane': 'pane', 'project': 'project', 'session': 'session'}),
+    'pane_focus': (False, True, {'pane': 'pane', 'project': 'project', 'session': 'session'}),
+    'pane_keys': (False, True, {'keys': 'keys', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
+    'pane_list': (True, True, {'all_sessions': 'all_sessions', 'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
+    'pane_read': (False, True, {'ansi': 'ansi', 'lines': 'lines', 'offset': 'offset', 'pane': 'pane', 'project': 'project', 'screen': 'screen', 'session': 'session'}),
+    'pane_send': (False, True, {'enter': 'enter', 'pane': 'pane', 'project': 'project', 'session': 'session', 'text': 'text'}),
+    'pane_split': (True, True, {'cwd': 'cwd', 'direction': 'direction', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
+    'pane_zoom': (False, True, {'mode': 'mode', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'peer_list': (True, True, {'project': 'project'}),
     'peer_log': (True, False, {'limit': 'limit', 'offset': 'offset'}),
     'peer_status': (True, True, {'project': 'project'}),
@@ -82,7 +82,7 @@ TOOLS: Dict[str, Any] = {
     'session_move': (True, True, {'project': 'project', 'target': 'target'}),
     'session_rename': (True, False, {'name': 'name', 'session': 'session'}),
     'settings_get': (True, True, {'project': 'project'}),
-    'split_resize': (True, False, {'delta': 'delta', 'pane': 'pane', 'ratio': 'ratio'}),
+    'split_resize': (True, True, {'delta': 'delta', 'pane': 'pane', 'project': 'project', 'ratio': 'ratio', 'session': 'session'}),
     'tab_close': (False, False, {'tab': 'tab'}),
     'tab_create': (True, False, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'workspace': 'workspace'}),
     'tab_focus': (False, False, {'tab': 'tab'}),
@@ -306,6 +306,7 @@ class EventsWaitParams(_EventsWaitParamsRequired, total=False):
     pane: str
     project: str
     projects: List[str]
+    session: str
     timeout: int
 
 
@@ -562,6 +563,8 @@ class _PaneCloseParamsRequired(TypedDict):
 
 class PaneCloseParams(_PaneCloseParamsRequired, total=False):
     """Parameters of ``pane_close``."""
+    project: str
+    session: str
 
 
 class _PaneFocusParamsRequired(TypedDict):
@@ -570,6 +573,8 @@ class _PaneFocusParamsRequired(TypedDict):
 
 class PaneFocusParams(_PaneFocusParamsRequired, total=False):
     """Parameters of ``pane_focus``."""
+    project: str
+    session: str
 
 
 class _PaneKeysParamsRequired(TypedDict):
@@ -579,6 +584,8 @@ class _PaneKeysParamsRequired(TypedDict):
 
 class PaneKeysParams(_PaneKeysParamsRequired, total=False):
     """Parameters of ``pane_keys``."""
+    project: str
+    session: str
 
 
 class _PaneListParamsRequired(TypedDict):
@@ -587,6 +594,9 @@ class _PaneListParamsRequired(TypedDict):
 
 class PaneListParams(_PaneListParamsRequired, total=False):
     """Parameters of ``pane_list``."""
+    all_sessions: bool
+    project: str
+    session: str
     workspace: str
 
 
@@ -599,7 +609,9 @@ class PaneReadParams(_PaneReadParamsRequired, total=False):
     ansi: bool
     lines: int
     offset: int
+    project: str
     screen: bool
+    session: str
 
 
 class _PaneSendParamsRequired(TypedDict):
@@ -610,6 +622,8 @@ class _PaneSendParamsRequired(TypedDict):
 class PaneSendParams(_PaneSendParamsRequired, total=False):
     """Parameters of ``pane_send``."""
     enter: bool
+    project: str
+    session: str
 
 
 class _PaneSplitParamsRequired(TypedDict):
@@ -620,6 +634,8 @@ class PaneSplitParams(_PaneSplitParamsRequired, total=False):
     """Parameters of ``pane_split``."""
     cwd: str
     direction: Literal["right", "down"]
+    project: str
+    session: str
 
 
 class _PaneZoomParamsRequired(TypedDict):
@@ -629,6 +645,8 @@ class _PaneZoomParamsRequired(TypedDict):
 class PaneZoomParams(_PaneZoomParamsRequired, total=False):
     """Parameters of ``pane_zoom``."""
     mode: Literal["toggle", "on", "off"]
+    project: str
+    session: str
 
 
 class _PeerListParamsRequired(TypedDict):
@@ -790,7 +808,9 @@ class _SplitResizeParamsRequired(TypedDict):
 class SplitResizeParams(_SplitResizeParamsRequired, total=False):
     """Parameters of ``split_resize``."""
     delta: float
+    project: str
     ratio: float
+    session: str
 
 
 class _TabCloseParamsRequired(TypedDict):
@@ -1362,7 +1382,7 @@ class AsyncTools:
         """
         return await self._tool('events_history', {'kinds': kinds, 'n': n, 'project': project, 'projects': projects}, True, True)
 
-    async def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, projects: Optional[List[str]] = None, timeout: Optional[int] = None) -> Any:
+    async def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, projects: Optional[List[str]] = None, session: Optional[str] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
         (workspace.created/closed/focused/renamed,
         tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree;
@@ -1384,10 +1404,15 @@ class AsyncTools:
                 "task"].
             output: With pane: wait until the pane's recent output matches this regular
                 expression (pane.output_matched).
-            pane: Only events of this pane.
-            project: Only events of this project (name or root path).
+            pane: Only events of this pane: bare, or qualified with its session (`jg-
+                api/w1:p1`: watches that session).
+            project: Only events of this project (name or root path); its candi events
+                come from the session that runs it.
             projects: Only events of these projects (names or root paths); with project,
                 of any of them.
+            session: Watch the candi events of this session (in scope) instead of the
+                operator's own; they then carry `session` and qualified pane ids.
+                Default: the own session, or with one project the session that runs it.
             timeout: Seconds to wait for an event. Default 30, at most 60; 0 returns at
                 once.
 
@@ -1397,12 +1422,18 @@ class AsyncTools:
         and the ids involved; host events (host.notify, host.seen, host.confirm_pending,
         host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
-        when set. `reset: true` when the cursor was unknown and the wait started over.
+        when set. `reset: true` when the cursor was unknown and the wait started over
+        (also when it came from a wait on another candi session). candi events come from
+        the operator's own session, or from the one `session`, a qualified `pane` or a
+        single `project` names; those of another session also carry `session`, and their
+        `pane` is qualified (`<session>/<pane>`).
 
         Modes: read-only, control, full.
-        Errors: output needs pane: the pane whose output to match
+        Errors: output needs pane: the pane whose output to match; session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>
         """
-        return await self._tool('events_wait', {'cursor': cursor, 'kinds': kinds, 'output': output, 'pane': pane, 'project': project, 'projects': projects, 'timeout': timeout}, True, True)
+        return await self._tool('events_wait', {'cursor': cursor, 'kinds': kinds, 'output': output, 'pane': pane, 'project': project, 'projects': projects, 'session': session, 'timeout': timeout}, True, True)
 
     async def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
         """List a folder of a project: entries (folders first) with type, size, mtime and
@@ -1901,35 +1932,55 @@ class AsyncTools:
         """
         return await self._tool('notify', {'body': body, 'title': title}, False, False)
 
-    async def pane_close(self, pane: str) -> str:
+    async def pane_close(self, pane: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a pane. Closing a pane that is not an agent's (a shell, the board) needs
         the user's confirm in control mode.
 
         Args:
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return await self._tool('pane_close', {'pane': pane}, False, False)
+        return await self._tool('pane_close', {'pane': pane, 'project': project, 'session': session}, False, True)
 
-    async def pane_focus(self, pane: str) -> str:
+    async def pane_focus(self, pane: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a pane.
 
         Args:
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return await self._tool('pane_focus', {'pane': pane}, False, False)
+        return await self._tool('pane_focus', {'pane': pane, 'project': project, 'session': session}, False, True)
 
-    async def pane_keys(self, pane: str, keys: List[str]) -> str:
+    async def pane_keys(self, pane: str, keys: List[str], *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys:
         enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus,
         comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent,
@@ -1939,48 +1990,77 @@ class AsyncTools:
 
         Args:
             keys: Keys in order, e.g. ["ctrl+c"].
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list); unsupported key
-        <key>
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; unsupported key <key>
         """
-        return await self._tool('pane_keys', {'keys': keys, 'pane': pane}, False, False)
+        return await self._tool('pane_keys', {'keys': keys, 'pane': pane, 'project': project, 'session': session}, False, True)
 
-    async def pane_list(self, *, workspace: Optional[str] = None) -> Any:
-        """Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd,
-        kind (agent, board, shell), the agent's name, role and status, its project,
+    async def pane_list(self, *, all_sessions: Optional[bool] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+        """Panes of the workspaces in scope of the operator's own candi session (or of the
+        session `session` / `project` names, or of every session in scope with
+        all_sessions; or of one workspace): id (bare in the own session, else qualified
+        `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind
+        (agent, board, shell), the agent's name, role and status, its project,
         program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record,
         agent status, or the foreground process), unseen (an agent that finished or a
         done/error record nobody has looked at; mark_seen clears it) and the foreground
         program other than the shell (process).
 
         Args:
+            all_sessions: List the panes of every candi session in scope (the own one
+                first). A session that cannot be reached is named in `unreachable`. Not
+                with session or project. Default false.
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
-        Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
-        agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent
-        finished, or it holds an OSC 7501 done/error record, and nobody has looked at it
-        yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind
-        agent): a team agent has id, name, role, harness, status and project; an agent
-        candi detected outside a team has only name, harness and status.
-        `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?,
-        app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working,
-        blocked, done or error; kind permission, question or auth when blocked; progress
-        0..100; seen false for a done/error nobody looked at), `agent` (the detected
-        agent's status) or `process` (`working` while a program other than the shell
-        runs in the foreground, else `idle`; `unknown` without process info). `process`:
-        the foreground program other than the shell, `{pid, name, cmdline}`.
+        Returns: `{panes: [{id, session, qualified_id, workspace, tab, title, cwd,
+        focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`:
+        the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody
+        has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`;
+        `agent` (kind agent): a team agent has id, name, role, harness, status and
+        project; an agent candi detected outside a team has only name, harness and
+        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
+        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
+        idle, working, blocked, done or error; kind permission, question or auth when
+        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
+        (the detected agent's status) or `process` (`working` while a program other than
+        the shell runs in the foreground, else `idle`; `unknown` without process info).
+        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+        `session`: the candi session the pane lives in; `qualified_id`:
+        `<session>/<pane>`, unique on the host; `id`: the bare candi id in the
+        operator's own session, else the qualified id, so it always works passed back to
+        a pane tool. With all_sessions, `unreachable: [{session, error}]` names the
+        sessions in scope that could not be reached (absent when none).
 
         Modes: read-only, control, full.
+        Errors: all_sessions lists every session in scope: not with session or project;
+        session <name> is outside this operator's scope (no project in scope runs
+        there); pane <id> is in session <a>, not in session <b>; project <name> is not
+        running in a candi session
         """
-        return await self._tool('pane_list', {'workspace': workspace}, True, False)
+        return await self._tool('pane_list', {'all_sessions': all_sessions, 'project': project, 'session': session, 'workspace': workspace}, True, True)
 
-    async def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, screen: Optional[bool] = None) -> str:
+    async def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, project: Optional[str] = None, screen: Optional[bool] = None, session: Optional[str] = None) -> str:
         """Read a pane: its recent output with scrollback (default) or only the screen, as
         plain text or with ANSI escapes. Page back through the history with offset.
 
@@ -1992,8 +2072,15 @@ class AsyncTools:
                 lines 200, then offset 200 lines 200, … offset + lines is at most 2000;
                 fewer lines than asked means the top of the history. Default 0. Not with
                 screen.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
             screen: Only the visible screen. Default false.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: The pane's last `lines` lines of output with scrollback, after skipping
         the newest `offset` lines (or only the visible screen with `screen: true`),
@@ -2001,55 +2088,88 @@ class AsyncTools:
         than asked: the top of the history.
 
         Modes: read-only, control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return await self._tool('pane_read', {'ansi': ansi, 'lines': lines, 'offset': offset, 'pane': pane, 'screen': screen}, False, False)
+        return await self._tool('pane_read', {'ansi': ansi, 'lines': lines, 'offset': offset, 'pane': pane, 'project': project, 'screen': screen, 'session': session}, False, True)
 
-    async def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None) -> str:
+    async def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Type text into a pane, then Enter (unless enter: false). An agent's pane takes
         it in control mode; a shell pane needs the user's confirm.
 
         Args:
             enter: Press Enter after the text. Default true.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
             text: Text to type.
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return await self._tool('pane_send', {'enter': enter, 'pane': pane, 'text': text}, False, False)
+        return await self._tool('pane_send', {'enter': enter, 'pane': pane, 'project': project, 'session': session, 'text': text}, False, True)
 
-    async def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None) -> Any:
+    async def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Split a pane: a new shell beside it.
 
         Args:
             cwd: Working directory of the new shell.
             direction: Default right.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: candi's `pane.split` result: the new pane.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return await self._tool('pane_split', {'cwd': cwd, 'direction': direction, 'pane': pane}, True, False)
+        return await self._tool('pane_split', {'cwd': cwd, 'direction': direction, 'pane': pane, 'project': project, 'session': session}, True, True)
 
-    async def pane_zoom(self, pane: str, *, mode: Optional[Literal["toggle", "on", "off"]] = None) -> str:
+    async def pane_zoom(self, pane: str, *, mode: Optional[Literal["toggle", "on", "off"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Zoom a pane to fill its tab, or unzoom it.
 
         Args:
             mode: Default toggle.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return await self._tool('pane_zoom', {'mode': mode, 'pane': pane}, False, False)
+        return await self._tool('pane_zoom', {'mode': mode, 'pane': pane, 'project': project, 'session': session}, False, True)
 
     async def peer_list(self, *, project: Optional[str] = None) -> Any:
         """The servers paired with this one as peers (`jonggrang peer list --json`): name,
@@ -2357,25 +2477,34 @@ class AsyncTools:
         """
         return await self._tool('settings_get', {'project': project}, True, True)
 
-    async def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
+    async def split_resize(self, pane: str, *, delta: Optional[float] = None, project: Optional[str] = None, ratio: Optional[float] = None, session: Optional[str] = None) -> Any:
         """Resize a pane against its sibling in the split that holds it: set its share of
         that split (ratio) or grow / shrink it (delta).
 
         Args:
             delta: Add this to the pane's share (negative shrinks it), e.g. 0.1. Not
                 with ratio.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
             ratio: The pane's new share of its split, 0.1 to 0.9.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: The tab's new layout, as layout_get shows it (without label and
         preset). The pane's share is kept within 0.1..0.9.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list); pass ratio or
-        delta (one of them); ratio must be 0.1 to 0.9, not <r>; pane <id> fills its tab:
-        there is no split to resize
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; pass ratio or delta (one of them); ratio must be 0.1 to 0.9, not <r>;
+        pane <id> fills its tab: there is no split to resize
         """
-        return await self._tool('split_resize', {'delta': delta, 'pane': pane, 'ratio': ratio}, True, False)
+        return await self._tool('split_resize', {'delta': delta, 'pane': pane, 'project': project, 'ratio': ratio, 'session': session}, True, True)
 
     async def tab_close(self, tab: str) -> str:
         """Close a tab and its panes. Needs the user's confirm in control mode when it
@@ -3128,7 +3257,7 @@ class SyncTools:
         """
         return self._run(self._op.events_history(kinds=kinds, n=n, project=project, projects=projects))
 
-    def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, projects: Optional[List[str]] = None, timeout: Optional[int] = None) -> Any:
+    def events_wait(self, *, cursor: Optional[str] = None, kinds: Optional[List[str]] = None, output: Optional[str] = None, pane: Optional[str] = None, project: Optional[str] = None, projects: Optional[List[str]] = None, session: Optional[str] = None, timeout: Optional[int] = None) -> Any:
         """Wait (long-poll) for what changed since `cursor`: candi events
         (workspace.created/closed/focused/renamed,
         tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree;
@@ -3150,10 +3279,15 @@ class SyncTools:
                 "task"].
             output: With pane: wait until the pane's recent output matches this regular
                 expression (pane.output_matched).
-            pane: Only events of this pane.
-            project: Only events of this project (name or root path).
+            pane: Only events of this pane: bare, or qualified with its session (`jg-
+                api/w1:p1`: watches that session).
+            project: Only events of this project (name or root path); its candi events
+                come from the session that runs it.
             projects: Only events of these projects (names or root paths); with project,
                 of any of them.
+            session: Watch the candi events of this session (in scope) instead of the
+                operator's own; they then carry `session` and qualified pane ids.
+                Default: the own session, or with one project the session that runs it.
             timeout: Seconds to wait for an event. Default 30, at most 60; 0 returns at
                 once.
 
@@ -3163,12 +3297,18 @@ class SyncTools:
         and the ids involved; host events (host.notify, host.seen, host.confirm_pending,
         host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*,
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
-        when set. `reset: true` when the cursor was unknown and the wait started over.
+        when set. `reset: true` when the cursor was unknown and the wait started over
+        (also when it came from a wait on another candi session). candi events come from
+        the operator's own session, or from the one `session`, a qualified `pane` or a
+        single `project` names; those of another session also carry `session`, and their
+        `pane` is qualified (`<session>/<pane>`).
 
         Modes: read-only, control, full.
-        Errors: output needs pane: the pane whose output to match
+        Errors: output needs pane: the pane whose output to match; session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>
         """
-        return self._run(self._op.events_wait(cursor=cursor, kinds=kinds, output=output, pane=pane, project=project, projects=projects, timeout=timeout))
+        return self._run(self._op.events_wait(cursor=cursor, kinds=kinds, output=output, pane=pane, project=project, projects=projects, session=session, timeout=timeout))
 
     def files_list(self, *, depth: Optional[int] = None, include_hidden: Optional[bool] = None, limit: Optional[int] = None, offset: Optional[int] = None, path: Optional[str] = None, project: Optional[str] = None) -> Any:
         """List a folder of a project: entries (folders first) with type, size, mtime and
@@ -3667,35 +3807,55 @@ class SyncTools:
         """
         return self._run(self._op.notify(body=body, title=title))
 
-    def pane_close(self, pane: str) -> str:
+    def pane_close(self, pane: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a pane. Closing a pane that is not an agent's (a shell, the board) needs
         the user's confirm in control mode.
 
         Args:
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.pane_close(pane=pane))
+        return self._run(self._op.pane_close(pane=pane, project=project, session=session))
 
-    def pane_focus(self, pane: str) -> str:
+    def pane_focus(self, pane: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a pane.
 
         Args:
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.pane_focus(pane=pane))
+        return self._run(self._op.pane_focus(pane=pane, project=project, session=session))
 
-    def pane_keys(self, pane: str, keys: List[str]) -> str:
+    def pane_keys(self, pane: str, keys: List[str], *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Send keys to a pane, e.g. ctrl+c, esc, enter, up, shift+tab, f5. Named keys:
         enter, esc, tab, backspace, space, up, down, left, right, menu, plus, minus,
         comma, period, slash, backslash, quote, double_quote, semicolon, colon, percent,
@@ -3705,48 +3865,77 @@ class SyncTools:
 
         Args:
             keys: Keys in order, e.g. ["ctrl+c"].
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list); unsupported key
-        <key>
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; unsupported key <key>
         """
-        return self._run(self._op.pane_keys(keys=keys, pane=pane))
+        return self._run(self._op.pane_keys(keys=keys, pane=pane, project=project, session=session))
 
-    def pane_list(self, *, workspace: Optional[str] = None) -> Any:
-        """Panes of the workspaces in scope (or of one): id, workspace, tab, title, cwd,
-        kind (agent, board, shell), the agent's name, role and status, its project,
+    def pane_list(self, *, all_sessions: Optional[bool] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+        """Panes of the workspaces in scope of the operator's own candi session (or of the
+        session `session` / `project` names, or of every session in scope with
+        all_sessions; or of one workspace): id (bare in the own session, else qualified
+        `<session>/<pane>`), session, qualified_id, workspace, tab, title, cwd, kind
+        (agent, board, shell), the agent's name, role and status, its project,
         program_status (state, kind, msg, progress, app, seen, source: OSC 7501 record,
         agent status, or the foreground process), unseen (an agent that finished or a
         done/error record nobody has looked at; mark_seen clears it) and the foreground
         program other than the shell (process).
 
         Args:
+            all_sessions: List the panes of every candi session in scope (the own one
+                first). A session that cannot be reached is named in `unreachable`. Not
+                with session or project. Default false.
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
-        Returns: `{panes: [{id, workspace, tab, title, cwd, focused, kind, project,
-        agent?, program_status, unseen, process?}]}`; `unseen`: the pane's agent
-        finished, or it holds an OSC 7501 done/error record, and nobody has looked at it
-        yet (mark_seen clears it); kind is `agent`, `board` or `shell`; `agent` (kind
-        agent): a team agent has id, name, role, harness, status and project; an agent
-        candi detected outside a team has only name, harness and status.
-        `program_status` (every pane): `{state, seen, source, kind?, msg?, progress?,
-        app?}` — source `osc7501` (the pane's OSC 7501 root record: state idle, working,
-        blocked, done or error; kind permission, question or auth when blocked; progress
-        0..100; seen false for a done/error nobody looked at), `agent` (the detected
-        agent's status) or `process` (`working` while a program other than the shell
-        runs in the foreground, else `idle`; `unknown` without process info). `process`:
-        the foreground program other than the shell, `{pid, name, cmdline}`.
+        Returns: `{panes: [{id, session, qualified_id, workspace, tab, title, cwd,
+        focused, kind, project, agent?, program_status, unseen, process?}]}`; `unseen`:
+        the pane's agent finished, or it holds an OSC 7501 done/error record, and nobody
+        has looked at it yet (mark_seen clears it); kind is `agent`, `board` or `shell`;
+        `agent` (kind agent): a team agent has id, name, role, harness, status and
+        project; an agent candi detected outside a team has only name, harness and
+        status. `program_status` (every pane): `{state, seen, source, kind?, msg?,
+        progress?, app?}` — source `osc7501` (the pane's OSC 7501 root record: state
+        idle, working, blocked, done or error; kind permission, question or auth when
+        blocked; progress 0..100; seen false for a done/error nobody looked at), `agent`
+        (the detected agent's status) or `process` (`working` while a program other than
+        the shell runs in the foreground, else `idle`; `unknown` without process info).
+        `process`: the foreground program other than the shell, `{pid, name, cmdline}`.
+        `session`: the candi session the pane lives in; `qualified_id`:
+        `<session>/<pane>`, unique on the host; `id`: the bare candi id in the
+        operator's own session, else the qualified id, so it always works passed back to
+        a pane tool. With all_sessions, `unreachable: [{session, error}]` names the
+        sessions in scope that could not be reached (absent when none).
 
         Modes: read-only, control, full.
+        Errors: all_sessions lists every session in scope: not with session or project;
+        session <name> is outside this operator's scope (no project in scope runs
+        there); pane <id> is in session <a>, not in session <b>; project <name> is not
+        running in a candi session
         """
-        return self._run(self._op.pane_list(workspace=workspace))
+        return self._run(self._op.pane_list(all_sessions=all_sessions, project=project, session=session, workspace=workspace))
 
-    def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, screen: Optional[bool] = None) -> str:
+    def pane_read(self, pane: str, *, ansi: Optional[bool] = None, lines: Optional[int] = None, offset: Optional[int] = None, project: Optional[str] = None, screen: Optional[bool] = None, session: Optional[str] = None) -> str:
         """Read a pane: its recent output with scrollback (default) or only the screen, as
         plain text or with ANSI escapes. Page back through the history with offset.
 
@@ -3758,8 +3947,15 @@ class SyncTools:
                 lines 200, then offset 200 lines 200, … offset + lines is at most 2000;
                 fewer lines than asked means the top of the history. Default 0. Not with
                 screen.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
             screen: Only the visible screen. Default false.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: The pane's last `lines` lines of output with scrollback, after skipping
         the newest `offset` lines (or only the visible screen with `screen: true`),
@@ -3767,55 +3963,88 @@ class SyncTools:
         than asked: the top of the history.
 
         Modes: read-only, control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.pane_read(ansi=ansi, lines=lines, offset=offset, pane=pane, screen=screen))
+        return self._run(self._op.pane_read(ansi=ansi, lines=lines, offset=offset, pane=pane, project=project, screen=screen, session=session))
 
-    def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None) -> str:
+    def pane_send(self, pane: str, text: str, *, enter: Optional[bool] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Type text into a pane, then Enter (unless enter: false). An agent's pane takes
         it in control mode; a shell pane needs the user's confirm.
 
         Args:
             enter: Press Enter after the text. Default true.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
             text: Text to type.
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.pane_send(enter=enter, pane=pane, text=text))
+        return self._run(self._op.pane_send(enter=enter, pane=pane, project=project, session=session, text=text))
 
-    def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None) -> Any:
+    def pane_split(self, pane: str, *, cwd: Optional[str] = None, direction: Optional[Literal["right", "down"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Split a pane: a new shell beside it.
 
         Args:
             cwd: Working directory of the new shell.
             direction: Default right.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: candi's `pane.split` result: the new pane.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.pane_split(cwd=cwd, direction=direction, pane=pane))
+        return self._run(self._op.pane_split(cwd=cwd, direction=direction, pane=pane, project=project, session=session))
 
-    def pane_zoom(self, pane: str, *, mode: Optional[Literal["toggle", "on", "off"]] = None) -> str:
+    def pane_zoom(self, pane: str, *, mode: Optional[Literal["toggle", "on", "off"]] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Zoom a pane to fill its tab, or unzoom it.
 
         Args:
             mode: Default toggle.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list)
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.pane_zoom(mode=mode, pane=pane))
+        return self._run(self._op.pane_zoom(mode=mode, pane=pane, project=project, session=session))
 
     def peer_list(self, *, project: Optional[str] = None) -> Any:
         """The servers paired with this one as peers (`jonggrang peer list --json`): name,
@@ -4123,25 +4352,34 @@ class SyncTools:
         """
         return self._run(self._op.settings_get(project=project))
 
-    def split_resize(self, pane: str, *, delta: Optional[float] = None, ratio: Optional[float] = None) -> Any:
+    def split_resize(self, pane: str, *, delta: Optional[float] = None, project: Optional[str] = None, ratio: Optional[float] = None, session: Optional[str] = None) -> Any:
         """Resize a pane against its sibling in the split that holds it: set its share of
         that split (ratio) or grow / shrink it (delta).
 
         Args:
             delta: Add this to the pane's share (negative shrinks it), e.g. 0.1. Not
                 with ratio.
-            pane: Pane id (see pane_list).
+            pane: Pane id (see pane_list): bare (`w1:p1`, in the operator's own session,
+                or in the one `session` / `project` names) or qualified with its session
+                (`jg-api/w1:p1`).
+            project: Project name or root path: the pane is in the candi session that
+                runs it. Not with session.
             ratio: The pane's new share of its split, 0.1 to 0.9.
+            session: candi session of the pane (see pane_list's `session`). Default: the
+                operator's own. Sessions in scope: the own one, those running a project
+                in scope and those the operator config allows.
 
         Returns: The tab's new layout, as layout_get shows it (without label and
         preset). The pane's share is kept within 0.1..0.9.
 
         Modes: control, full.
-        Errors: no pane <id> in this operator's scope (see pane_list); pass ratio or
-        delta (one of them); ratio must be 0.1 to 0.9, not <r>; pane <id> fills its tab:
-        there is no split to resize
+        Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
+        outside this operator's scope (no project in scope runs there); pane <id> is in
+        session <a>, not in session <b>; project <name> is not running in a candi
+        session; pass ratio or delta (one of them); ratio must be 0.1 to 0.9, not <r>;
+        pane <id> fills its tab: there is no split to resize
         """
-        return self._run(self._op.split_resize(delta=delta, pane=pane, ratio=ratio))
+        return self._run(self._op.split_resize(delta=delta, pane=pane, project=project, ratio=ratio, session=session))
 
     def tab_close(self, tab: str) -> str:
         """Close a tab and its panes. Needs the user's confirm in control mode when it
