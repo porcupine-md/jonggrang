@@ -630,7 +630,9 @@ the operator (control mode and up):
 3. `pane_write {pane, data, encoding}` sends raw bytes to the pty, exactly
    as given: `encoding` is `base64` (default) or `utf8`, at most 64 KiB
    (decoded) per call. `\r` is Enter, `\u0003` is ctrl+c, escape
-   sequences pass as is.
+   sequences pass as is. `data` is passed byte-exact, never trimmed: a
+   lone `"\r"`, `" "`, `"\t"` or `"\u001b"` (utf8) or `"DQ=="` (base64)
+   is sent as is; only a missing or empty `data` is refused.
 4. `pane_resize {pane, cols, rows}` sizes the pane's pty. Candi stops
    sizing that pane from its own layout until the pane closes.
 5. `pane_close {pane}` closes it.

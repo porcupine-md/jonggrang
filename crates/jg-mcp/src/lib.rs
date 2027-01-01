@@ -1406,6 +1406,18 @@ pub(crate) fn req_str(args: &Map<String, Value>, key: &str) -> std::result::Resu
     }
 }
 
+/// A required string carried byte-exact (terminal input): refused only when
+/// missing or empty, never trimmed, so `"\r"`, `" "` or `"\t"` pass.
+pub(crate) fn req_raw_str(
+    args: &Map<String, Value>,
+    key: &str,
+) -> std::result::Result<String, String> {
+    match opt_str(args, key)? {
+        Some(s) if !s.is_empty() => Ok(s),
+        _ => Err(format!("missing required argument `{key}`")),
+    }
+}
+
 pub(crate) fn str_list(
     args: &Map<String, Value>,
     key: &str,

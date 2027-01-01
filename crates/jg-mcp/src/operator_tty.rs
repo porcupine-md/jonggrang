@@ -14,7 +14,7 @@
 use crate::operator::Operator;
 use crate::operator_candi::{pane_in_scope, project_session, PaneKind, Space};
 use crate::operator_tools::{projects_in_scope, resolve};
-use crate::{opt_str, pretty, req_str, tool, ToolOut};
+use crate::{opt_str, pretty, tool, ToolOut};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -270,7 +270,7 @@ fn open_shell(op: &Operator, args: &Map<String, Value>) -> ToolOut {
 }
 
 fn write(op: &Operator, args: &Map<String, Value>) -> ToolOut {
-    let data = req_str(args, "data")?;
+    let data = crate::req_raw_str(args, "data")?;
     let enc = opt_str(args, "encoding")?.unwrap_or_else(|| "base64".into());
     let bytes = match enc.as_str() {
         "base64" => crate::operator_pane_stream::b64_decode(data.trim())

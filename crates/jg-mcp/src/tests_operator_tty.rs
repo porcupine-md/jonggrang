@@ -206,6 +206,45 @@ fn operator_tty_open_shell_owns_the_pane_write_resize_close_need_no_confirm() {
 }
 
 #[test]
+fn operator_tty_pane_write_passes_whitespace_byte_exact() {
+    with_op(None, |op, fake, asks, _| {
+        let pane = open(op);
+        let sent = |data: &str, enc: &str| -> Vec<u8> {
+            op.call(
+                "pane_write",
+                &args(json!({"pane": pane, "data": data, "encoding": enc})),
+            )
+            .unwrap_or_else(|e| panic!("{data:?} ({enc}): {e}"));
+            let w = fake.last("pane.write").unwrap();
+            crate::operator_pane_stream::b64_decode(w["data_b64"].as_str().unwrap()).unwrap()
+        };
+        // A lone Enter, a space, a tab and ESC go through untouched.
+        for raw in ["\r", " ", "\t", "\u{1b}", " \r\n "] {
+            assert_eq!(sent(raw, "utf8"), raw.as_bytes(), "{raw:?}");
+        }
+        assert_eq!(sent("DQ==", "base64"), b"\r");
+        assert_eq!(sent("IA==", "base64"), b" ");
+        // Only a missing or empty `data` is refused.
+        for a in [
+            json!({"pane": pane, "data": "", "encoding": "utf8"}),
+            json!({"pane": pane, "data": ""}),
+            json!({"pane": pane, "encoding": "utf8"}),
+        ] {
+            let e = op.call("pane_write", &args(a.clone())).unwrap_err();
+            assert!(e.contains("missing required argument `data`"), "{a}: {e}");
+        }
+        // pane_send types its text as given too: a lone space, no Enter.
+        op.call(
+            "pane_send",
+            &args(json!({"pane": pane, "text": " ", "enter": false})),
+        )
+        .unwrap();
+        assert_eq!(fake.last("pane.send_text").unwrap()["text"], " ");
+        assert_eq!(*asks.borrow(), 0);
+    });
+}
+
+#[test]
 fn operator_tty_user_shell_pane_still_needs_confirm_and_refuses_resize() {
     with_op(None, |op, fake, asks, _| {
         let b64 = crate::operator_pane_stream::b64_encode(b"echo hi\r");

@@ -127,6 +127,20 @@ def has_output(m):
 wait_for(has_output, 30, "pane data after pane_write")
 print("ok write no confirm, stream shows", want.decode())
 
+# A command typed without Enter, then a lone utf8 "\r" as its own write: the
+# whitespace-only data must go through byte-exact and run the command.
+err, text = call("pane_write", {"pane": pane, "data": "echo LONE-CR-$((2+3))-%s" % mark, "encoding": "utf8"})
+if err:
+    fail("pane_write command without Enter: " + text)
+time.sleep(0.5)
+err, text = call("pane_write", {"pane": pane, "data": "\r", "encoding": "utf8"})
+if err:
+    fail("pane_write lone \\r (utf8): " + text)
+want = ("LONE-CR-5-%s" % mark).encode()  # only the run prints 5
+buf = b""
+wait_for(has_output, 30, "pane output after a lone \\r")
+print("ok lone CR runs", want.decode())
+
 err, text = call("pane_resize", {"pane": pane, "cols": 100, "rows": 30})
 if err or '"cols": 100' not in text or '"rows": 30' not in text:
     fail("pane_resize owned: " + text)
