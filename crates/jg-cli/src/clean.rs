@@ -1038,9 +1038,10 @@ mod tests {
     fn fake_cargo(root: &Path) -> (std::process::Child, bool) {
         let bin = root.join("bin/cargo");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(&bin, "#!/bin/sh\nwhile :; do sleep 0.1; done\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Exec'd by name (comm must be `cargo`, so not `/bin/sh <file>`):
+        // written from a sh child so no sibling test's fork holds a write fd
+        // to it (ETXTBSY).
+        jg_core::testexec::write_executable(&bin, "#!/bin/sh\nwhile :; do sleep 0.1; done\n");
         let child = std::process::Command::new(&bin)
             .current_dir(root)
             .spawn()

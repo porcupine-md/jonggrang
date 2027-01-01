@@ -66,6 +66,18 @@ impl Sandbox {
             std::os::unix::fs::symlink(&real, base.join(d).join("candi")).unwrap();
         }
         let bin = pin_binary(&bin, &id, &base);
+        // Written once, before anything runs it: rewriting it per call (as
+        // host() once did) truncated it while the daemon was exec'ing it,
+        // which failed that exec at random (ETXTBSY, or a half-written
+        // script). write_executable writes from a sh child and renames it
+        // in, so no write fd lives in this process either.
+        let script = format!(
+            "#!/bin/sh\nXDG_CONFIG_HOME='{c}' XDG_STATE_HOME='{s}' exec '{b}' \"$@\"\n",
+            c = base.join("config").display(),
+            s = base.join("state").display(),
+            b = bin.display(),
+        );
+        jg_core::testexec::write_executable(&base.join("host-jonggrang"), script);
         Sandbox {
             base,
             bin,
@@ -75,17 +87,7 @@ impl Sandbox {
 
     /// The host's `jonggrang`: the built binary in the sandbox dirs.
     pub(super) fn host_exe(&self) -> PathBuf {
-        let p = self.base.join("host-jonggrang");
-        let script = format!(
-            "#!/bin/sh\nXDG_CONFIG_HOME='{c}' XDG_STATE_HOME='{s}' exec '{b}' \"$@\"\n",
-            c = self.base.join("config").display(),
-            s = self.base.join("state").display(),
-            b = self.bin.display(),
-        );
-        std::fs::write(&p, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
+        self.base.join("host-jonggrang")
     }
 
     pub(super) fn client_dir(&self) -> TunnelDir {
@@ -152,10 +154,11 @@ fn pin_binary(bin: &std::path::Path, id: &str, fallback: &std::path::Path) -> Pa
                     return to;
                 }
             }
+            // From a sh child: a copy written in this process could be
+            // exec'd while a sibling test's fork still holds its write fd.
             let to = fallback.join("jonggrang");
-            if std::fs::copy(bin, &to).is_ok() {
-                return to;
-            }
+            jg_core::testexec::copy_executable(bin, &to);
+            return to;
         }
         assert!(
             start.elapsed() < Duration::from_secs(120),
