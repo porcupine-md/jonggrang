@@ -102,6 +102,8 @@ fn read_only_lists_only_read_tools() {
             "git_branches",
             "git_diff",
             "peer_list",
+            "peer_log",
+            "link_list",
             "peer_status",
             "tunnel_status",
             "autostart_status",

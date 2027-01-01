@@ -841,6 +841,21 @@ exist.
   Projects outside the operator's scope are left out. Pairing, revoke,
   mode, forwarding, autostart enable/disable and clean itself stay local:
   the [Feature → API](api.md#feature--api) table says why.
+- [Peers](peers.md) from an operator client: `peer_list` (every mode) has
+  each peer's modes, scope, agent sharing, transport, online, queued and
+  state (`removing (revoke pending)` included); with `project` it adds
+  that project's message counts (`queued`, `delivered`, `refused`,
+  `expired`) and the agents the peer shares with us. `peer_log {limit,
+  offset}` pages through `jonggrang peer log`. `link_list {project}` is
+  the project's link bus roster: its agents, then one row per peer with its
+  counts and its shared `<agent>@peer` rows. `link_send {to, message}`
+  (control and full) queues a message from the user to `name@peer` or
+  `name@peer/project`; local agents are reached with `agent_prompt`. A
+  project-scoped operator sees only the peers that share one of its
+  projects (either way), in all four tools, and `link_send` refuses any
+  other peer. Operator clients stay operator clients: they never pair,
+  revoke, or change a peer's mode or scope
+  ([Peers: Open questions](peers.md#open-questions)).
 
 ## The log
 

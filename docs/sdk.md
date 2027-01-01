@@ -332,6 +332,13 @@ waits for the host user's confirm announces itself there before it
 returns. `op.api().host_info()` describes the host; the `host` group
 (`peer_list`, `tunnel_status`, `autostart_status`, `disk_status`,
 `settings_get` …) reads its peers, tunnel, autostart, disk use and settings.
+Peers: `peer_list` (with `project`: message counts and shared agents),
+`peer_log`, `link_list` and, in control mode, `link_send` to `name@peer`
+are generated methods in every SDK (Rust
+`op.api().peer_list().project("app")`, TypeScript `peerList`, Python
+`peer_list`, C `jg_op_peer_list`). A client reads peer state and messages peers' agents;
+it never pairs, revokes or changes a peer's mode or scope
+([Peers](peers.md#open-questions)).
 
 The TypeScript and Python SDKs have the same pieces:
 

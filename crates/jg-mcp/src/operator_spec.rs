@@ -428,8 +428,17 @@ fn host_docs() -> Vec<ToolDoc> {
     };
     vec![
         d("peer_list",
-          "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.",
-          r#"[{"name": "box", "id": "ab12…", "granted": "read-only", "received": "control", "projects": ["app"], "received_projects": ["api"], "agents": false, "received_agents": true, "transport": "iroh", "online": "iroh", "queued": 0, "daemon": true, "state": "active", "added": 1798723244, "expires": null}]"#),
+          "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state: active, expired, revoked by peer or removing (revoke pending) (such a row also has revoke: pending and removed), added, expires). With `project`, each row also has messages {queued, delivered, refused, expired} (that project's counts with the peer) and shared_agents (the `<agent>@peer` rows {address, role, status, task} it shares, or a string saying why none). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them (so no removing row).",
+          r#"[{"name": "box", "id": "ab12…", "granted": "read-only", "received": "control", "projects": ["app"], "received_projects": ["api"], "agents": false, "received_agents": true, "transport": "iroh", "online": "iroh", "queued": 0, "daemon": true, "state": "active", "added": 1798723244, "expires": null, "messages": {"queued": 0, "delivered": 4, "refused": 0, "expired": 1}, "shared_agents": [{"address": "worker-1@box", "role": "worker", "status": "working", "task": "t3"}]}]"#),
+        d("peer_log",
+          "The `jonggrang peer log --json` events, oldest first: {ts, event (pair, connect, disconnect, message, refuse, revoke, mode …), device (the peer id), name (the peer), kind: peer, mode?, reason?}. limit (default 50, at most 500) events, before the newest offset. A scoped operator gets only the events of the peers peer_list shows it.",
+          r#"[{"ts": 1798723244, "event": "connect", "device": "ab12…", "name": "box", "kind": "peer"}]"#),
+        d("link_list",
+          "`{project, rows}`: `rows` as `jonggrang link list --json` prints it: agent rows {name, kind, role, status, task, context_used …}, then peer rows {peer, id (first 10 characters), status (paired, expired or revoked, removed), address, queued, delivered, refused, expired (this project's message counts), agents: the `<agent>@peer` rows it shares or \"not shared\"}. A scoped operator sees only the peers peer_list shows it (and removed rows, which are this project's own counts).",
+          r#"{"project": "/home/me/code/app", "rows": [{"name": "worker-1", "kind": "claude", "role": "worker", "status": "working", "task": "t3"}, {"peer": "box", "id": "ab12cd34ef", "status": "paired", "address": "<agent>@box", "queued": 0, "delivered": 4, "refused": 0, "expired": 1, "agents": "not shared"}]}"#),
+        d("link_send",
+          "The queued outbox row as `jonggrang link send --json` prints it (id: the envelope ULID, peer: its host id, peer_name, sender, recipient (`*`: each agent there), project (empty: its only project in scope), body (secrets redacted), at, seq, status: queued, reason, kind: msg). The tunnel daemon delivers it when the peer is reachable; after peers.outbox_expiry (default 7d) undelivered it expires. Refused: an address that is not name@peer, a peer not in this operator's peer_list, an expired or revoked peer.",
+          r#"{"id": "01JH…", "peer": "ab12…", "peer_name": "box", "sender": "human", "recipient": "worker-1", "project": "", "body": "please rebase on main", "at": 1798723244, "seq": 0, "status": "queued", "reason": "", "kind": "msg"}"#),
         d("peer_status",
           "`{project, peers}`: `peers` as `jonggrang status --peers --json` prints it: per peer its board (tasks, approvals; agents only if shared) within the scope it gives us, the proxy tasks delegated to it, or offline with when it was last seen and what is queued.",
           r#"{"project": "/home/me/code/app", "peers": []}"#),
@@ -471,14 +480,15 @@ pub const FEATURES: &[(&str, &str, &str, &str)] = &[
     ("Events and history", "operator-mcp.md", "events_wait, events_history, events/subscribe", ""),
     ("Files and git", "files-and-git.md", "diff, files_read, files_list, grep, git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, git_branch_switch", ""),
     ("Host info", "operator-mcp.md", "host_info", ""),
-    ("Peers (server-to-server)", "peers.md", "peer_list, peer_status", "Pairing (peer invite, peer add), peer mode, scope (projects and agent sharing, `peer scope --agents`), rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own."),
+    ("Peers (server-to-server)", "peers.md", "peer_list, peer_status, peer_log, link_list, link_send (to name@peer)", "Pairing (peer invite, peer add), rename and remove (the revoke): pairing needs a human on each side, so a remote client must not pair or unpair servers."),
+    ("Peer trust: mode and scope (`peer mode`, `peer scope`, `peer scope --agents`)", "peers.md", "none: never remote", "They set what a paired server may do and see here (its authority, the projects and whether our agents are shared): a remote client must not raise its own or a peer's trust, so they are run on the host by its user."),
     ("Tunnel and paired devices", "tunnel.md", "tunnel_status, tunnel_devices", "tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel."),
     ("Port forwarding, file copy, ssh", "tunnel.md", "tunnel streams (protocol.md), not operator tools", "tunnel forward, cp and connect are client-side commands over their own streams; there is nothing on the host to list."),
     ("Autostart at login", "sessions.md", "autostart_status", "autostart enable and disable install a user service on the host: done by the user there."),
     ("Disk use and jonggrang clean", "guards.md", "disk_status", "clean itself deletes build output and gate dirs on the host: run it there."),
     ("jonggrang open (links to the machine you sit at)", "remote.md", "settings_get (open policy)", "open acts on the machine you sit at; a remote client opens its own links."),
     ("Automatic agent resume", "teams.md", "settings_get (resume_agents); team_up resumes", ""),
-    ("Agent messages and link bus", "teams.md", "agent_prompt, events_wait", "link_send as a team member: only agents (the operator is not one); agent_prompt types into an agent's pane."),
+    ("Agent messages and link bus", "teams.md", "agent_prompt, events_wait, link_list, link_send (to name@peer only)", "link_send to a local agent as a team member: only agents (the operator is not one); agent_prompt types into an agent's pane."),
 ];
 
 /// [`FEATURES`] as spec JSON.

@@ -135,11 +135,16 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   queued and expired counts, state and shared agents, the proxy tasks
   delegated to or from peers and the last `peer log` lines; read-only
   ([Keybindings: Peers view](keybindings.md#peers-view)).
+- **Operator API and SDKs**: browser and SDK clients read peer state and
+  message peers' agents through the [operator MCP](operator-mcp.md):
+  `peer_list` (with `project`: that project's queued, delivered, refused
+  and expired counts and the peer's shared agents), `peer_log` (limit,
+  offset), `peer_status`, `link_list` (agents and peer rows) and, in
+  control mode, `link_send` to `name@peer`. A project-scoped operator sees
+  only the peers sharing one of its projects. They never pair, revoke, or
+  change mode or scope ([Open questions](#open-questions)).
 
-Still open:
-
-- The browser and SDK clients do not speak `peer`
-  ([Open questions](#open-questions)).
+Nothing from the first plan is still open; the questions below remain.
 
 ## Try it on one machine
 
@@ -539,6 +544,7 @@ All of these exist (`jonggrang peer --help`).
 | `jonggrang peer log [-n N]` | 1 | peer events (pair, connect, message in/out, refuse, revoke); also in `tunnel log` |
 | `link_send {to: "name@peer"}` | 1 | message an agent on a peer (store and forward) |
 | `link_list`, `jonggrang link list` | 1 | also lists peers, with queued, delivered, refused and expired counts, and their agents as `<agent>@peer` rows when they share them |
+| operator `peer_list`, `peer_log`, `link_list`, `link_send` | 1 | the same from a browser or SDK client ([Operator MCP](operator-mcp.md)); no pairing, revoke, mode or scope |
 | `task_add {board: "@peer"}` (lead) | 2 | delegate a task to a peer's board |
 | `jonggrang peer offers [--all]` | 2 | task offers from peers, with the gate each would run here |
 | `jonggrang peer accept <peer/id> [--yes]` | 2 | accept an offer: it becomes a local task (user or lead only) |
@@ -719,6 +725,13 @@ side opts in per peer with `peer scope <peer> --agents on`
 ([Agent sharing](#agent-sharing)). Agent names and what they work on say
 a lot about a team, so sharing them is an explicit choice, like the scope.
 
+Decided: browser and SDK clients stay **operator clients**. They read peer
+state (`peer_list`, `peer_log`, `peer_status`, `link_list`) and send
+messages to `name@peer` (`link_send`, control mode), but never pair,
+revoke, or change a peer's mode or scope: those set what another server
+may do here, so they need the host's user, not a remote client
+([Feature → API](api.md#feature--api)).
+
 - Is `@peer` addressing enough, or do people want `@peer/project` always?
 - Should delegated task results carry a patch, so B can apply the change
   without access to A's remote?
@@ -726,8 +739,6 @@ a lot about a team, so sharing them is an explicit choice, like the scope.
 - Should peers get `full`-like trust for one's own machines (auto-accept
   offers, no human yes)?
 - Groups of more than two servers: pairwise only, or a shared invite?
-- The browser and SDK clients: should they ever speak `peer`, or stay
-  operator clients?
 
 ## See also
 

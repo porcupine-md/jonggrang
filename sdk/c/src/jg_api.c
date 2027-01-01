@@ -81,6 +81,9 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "git_commit",
     "git_branch_switch",
     "peer_list",
+    "peer_log",
+    "link_list",
+    "link_send",
     "peer_status",
     "tunnel_status",
     "tunnel_devices",
@@ -1296,11 +1299,58 @@ int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, co
 
 /* --- host --- */
 
-int jg_op_peer_list(jg_client *c, const char **text, size_t *len)
+int jg_op_peer_list(jg_client *c, const jg_peer_list_args *a, const char **text, size_t *len)
 {
     jg_jw w;
     jg_call_begin(c, &w, "peer_list");
     jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_peer_log(jg_client *c, const jg_peer_log_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "peer_log");
+    jg_jw_open(&w, '{');
+    if (a) {
+        if (a->limit || a->has_limit) {
+            jg_jw_kint(&w, "limit", a->limit);
+        }
+        if (a->offset || a->has_offset) {
+            jg_jw_kint(&w, "offset", a->offset);
+        }
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_link_list(jg_client *c, const jg_link_list_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "link_list");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_link_send(jg_client *c, const jg_link_send_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->message || !a->to) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "link_send");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "message", a->message);
+    jg_jw_kstr(&w, "to", a->to);
+    jg_jw_kstr(&w, "project", a->project);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }

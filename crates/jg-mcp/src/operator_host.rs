@@ -30,8 +30,27 @@ pub fn defs() -> Vec<ToolSpec> {
     vec![
         spec("peer_list", true, tool(
             "peer_list",
-            "The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.",
-            json!({}), &[])),
+            "The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), whether agents are shared each way, transport, online, queued, state (active, expired, revoked by peer, or removing (revoke pending)). With `project`: also that project's message counts per peer (queued, delivered, refused, expired) and the agents the peer shares with us. Pairing, mode, scope, rename and remove stay local.",
+            json!({"project": {"type": "string", "description": "Also add this project's message counts and the peer's shared agents (project name or root path)."}}), &[])),
+        spec("peer_log", true, tool(
+            "peer_log",
+            "Recent peer events (`jonggrang peer log --json`), newest last: pair, connect, messages, refusals, revokes, mode changes. A scoped operator sees only the events of the peers peer_list shows it.",
+            json!({
+                "limit": {"type": "integer", "description": "Most events to return (default 50, at most 500)."},
+                "offset": {"type": "integer", "description": "Skip this many of the newest events first (default 0), to page back."}
+            }), &[])),
+        spec("link_list", true, tool(
+            "link_list",
+            "A project's link bus roster (`jonggrang link list --json`): its agents (name, kind, role, status, task, context use), then one row per paired peer (peer, status, address `<agent>@peer`, this project's queued, delivered, refused and expired message counts, and agents: the `<agent>@peer` rows it shares, or \"not shared\"). A scoped operator sees only the peers peer_list shows it.",
+            with_project(PROJECT), &[])),
+        spec("link_send", false, tool(
+            "link_send",
+            "Send a message from the user to an agent on a paired server: `to` is `name@peer` or `name@peer/project` (`jonggrang link send`). It is queued in the project's outbox and the tunnel daemon delivers it when the peer is reachable (undelivered ones expire, see peers.md). Local agents: use agent_prompt. The peer must be one peer_list shows this operator.",
+            json!({
+                "project": {"type": "string", "description": PROJECT},
+                "to": {"type": "string", "description": "name@peer or name@peer/project."},
+                "message": {"type": "string", "description": "The message."}
+            }), &["to", "message"])),
         spec("peer_status", true, tool(
             "peer_status",
             "Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them.",
@@ -80,13 +99,70 @@ fn cli(op: &Operator, argv: &[&str]) -> Result<Value, String> {
 fn run(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
     match name {
         "peer_list" => {
-            let doc = cli(op, &["peer", "list", "--json"])?;
-            let names = if op.cfg.projects.is_empty() && op.cfg.sessions.is_empty() {
-                None
-            } else {
-                Some(scope_names(op)?)
+            let mut rows = visible_peers(op)?;
+            if crate::opt_str(args, "project")?.is_some_and(|p| !p.trim().is_empty()) {
+                let root = resolve(op, args, false)?;
+                let r = root.display().to_string();
+                let links = cli(op, &["--root", &r, "link", "list", "--json"])?;
+                with_messages(&mut rows, &links);
+            }
+            Ok(pretty(&rows))
+        }
+        "peer_log" => {
+            let n = |k: &str, default: u64| -> Result<u64, String> {
+                match args.get(k) {
+                    None | Some(Value::Null) => Ok(default),
+                    Some(v) => v.as_u64().ok_or(format!("{k} must be a whole number")),
+                }
             };
-            Ok(pretty(&peer_list(doc, names.as_deref())))
+            let limit = n("limit", 50)?.clamp(1, 500);
+            let offset = n("offset", 0)?.min(100_000);
+            let want = (limit + offset).to_string();
+            let doc = cli(op, &["peer", "log", "-n", &want, "--json"])?;
+            let scope = if scoped(op) {
+                Some(visible_peers(op)?)
+            } else {
+                None
+            };
+            Ok(pretty(&peer_log(doc, scope.as_ref(), limit, offset)))
+        }
+        "link_list" => {
+            let root = resolve(op, args, false)?;
+            let r = root.display().to_string();
+            let doc = cli(op, &["--root", &r, "link", "list", "--json"])?;
+            let scope = if scoped(op) {
+                Some(visible_peers(op)?)
+            } else {
+                None
+            };
+            Ok(pretty(&json!({
+                "project": r,
+                "rows": link_rows(doc, scope.as_ref()),
+            })))
+        }
+        "link_send" => {
+            let root = resolve(op, args, false)?;
+            let to = crate::req_str(args, "to")?;
+            let message = crate::req_str(args, "message")?;
+            if message.trim().is_empty() {
+                return Err("message is empty".into());
+            }
+            let peer = peer_of(&to)?;
+            let rows = visible_peers(op)?;
+            if !rows
+                .as_array()
+                .is_some_and(|a| a.iter().any(|r| r["name"] == peer))
+            {
+                return Err(format!(
+                    "no peer {peer} in this operator's scope (peer_list shows the peers it may reach)"
+                ));
+            }
+            let r = root.display().to_string();
+            let doc = cli(
+                op,
+                &["--root", &r, "link", "send", "--json", "--", &to, &message],
+            )?;
+            Ok(pretty(&doc))
         }
         "peer_status" => {
             let root = resolve(op, args, false)?;
@@ -140,6 +216,116 @@ fn run(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
         }
         _ => Err(format!("unknown tool: {name}")),
     }
+}
+
+/// Whether the operator is limited to some projects or sessions.
+fn scoped(op: &Operator) -> bool {
+    !(op.cfg.projects.is_empty() && op.cfg.sessions.is_empty())
+}
+
+/// `peer list --json` cut to the operator's scope ([`peer_list`]).
+fn visible_peers(op: &Operator) -> Result<Value, String> {
+    let doc = cli(op, &["peer", "list", "--json"])?;
+    let names = if scoped(op) {
+        Some(scope_names(op)?)
+    } else {
+        None
+    };
+    Ok(peer_list(doc, names.as_deref()))
+}
+
+/// The peer part of a `name@peer[/project]` address; anything else is
+/// refused (local agents are reached with agent_prompt).
+pub(crate) fn peer_of(to: &str) -> Result<String, String> {
+    let bad = || {
+        format!(
+            "to must be name@peer or name@peer/project (local agents: agent_prompt), not {to:?}"
+        )
+    };
+    let (name, rest) = to.split_once('@').ok_or_else(bad)?;
+    let peer = rest.split('/').next().unwrap_or("");
+    let ok = |s: &str| !s.is_empty() && !s.starts_with('-') && !s.contains(char::is_whitespace);
+    if !ok(name) || !ok(peer) {
+        return Err(bad());
+    }
+    Ok(peer.to_string())
+}
+
+/// Whether link-list peer row `l` is peer-list row `p` (link list shows
+/// the id's first 10 characters).
+fn same_peer(p: &Value, l: &Value) -> bool {
+    let (Some(id), Some(short)) = (p["id"].as_str(), l["id"].as_str()) else {
+        return false;
+    };
+    !short.is_empty() && id.starts_with(short) && p["name"] == l["peer"]
+}
+
+/// Adds to each `peer_list` row the project's message counts with it
+/// (`messages`) and the agents it shares (`shared_agents`: the
+/// `<agent>@peer` rows, or why there are none), from `link list --json`.
+pub(crate) fn with_messages(rows: &mut Value, links: &Value) {
+    let Some(rows) = rows.as_array_mut() else {
+        return;
+    };
+    let links: Vec<&Value> = links
+        .as_array()
+        .map(|a| a.iter().filter(|r| r.get("peer").is_some()).collect())
+        .unwrap_or_default();
+    for r in rows.iter_mut() {
+        let l = links.iter().find(|l| same_peer(r, l));
+        let n = |k: &str| l.and_then(|l| l[k].as_u64()).unwrap_or(0);
+        r["messages"] = json!({
+            "queued": n("queued"),
+            "delivered": n("delivered"),
+            "refused": n("refused"),
+            "expired": n("expired"),
+        });
+        r["shared_agents"] = l
+            .and_then(|l| l.get("agents").cloned())
+            .unwrap_or_else(|| json!("not shared"));
+    }
+}
+
+/// `peer log --json` for an operator: without `scope` (the peer_list rows
+/// it may see) every event, else only events naming one of those peers
+/// (by id or name); then the `limit` events before the newest `offset`.
+pub(crate) fn peer_log(doc: Value, scope: Option<&Value>, limit: u64, offset: u64) -> Value {
+    let Value::Array(mut ev) = doc else {
+        return json!([]);
+    };
+    if let Some(scope) = scope {
+        let rows = scope.as_array().cloned().unwrap_or_default();
+        ev.retain(|e| {
+            rows.iter().any(|r| {
+                let id = r["id"].as_str().filter(|s| !s.is_empty());
+                let by_id = id.is_some() && e["device"].as_str() == id;
+                by_id || (e["name"].is_string() && e["name"] == r["name"])
+            })
+        });
+    }
+    let end = ev.len().saturating_sub(offset as usize);
+    let start = end.saturating_sub(limit as usize);
+    Value::Array(ev[start..end].to_vec())
+}
+
+/// `link list --json` for an operator: agent rows as they are; peer rows
+/// (those with `peer`) only for peers in `scope` when given, plus
+/// `removed` rows (this project's own counts with a peer since removed).
+pub(crate) fn link_rows(doc: Value, scope: Option<&Value>) -> Value {
+    let (Some(scope), Value::Array(rows)) = (scope, &doc) else {
+        return doc;
+    };
+    let seen = scope.as_array().cloned().unwrap_or_default();
+    Value::Array(
+        rows.iter()
+            .filter(|r| {
+                r.get("peer").is_none()
+                    || r["status"] == "removed"
+                    || seen.iter().any(|p| same_peer(p, r))
+            })
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The paths of the projects in scope.

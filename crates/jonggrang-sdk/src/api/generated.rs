@@ -4092,23 +4092,182 @@ impl Call<'_, GitBranchSwitchArgs> {
     }
 }
 
-/// The arguments of `peer_list` (host): The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+/// The arguments of `peer_list` (host): The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), whether agents are shared each way, transport, online, queued, state (active, expired, revoked by peer, or removing (revoke pending)). With `project`: also that project's message counts per peer (queued, delivered, refused, expired) and the agents the peer shares with us. Pairing, mode, scope, rename and remove stay local.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct PeerListArgs {}
+pub struct PeerListArgs {
+    /// Also add this project's message counts and the peer's shared agents (project name or root path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
 
 impl PeerListArgs {
     /// The required arguments; set optional ones with the setters.
     pub fn new() -> Self {
-        PeerListArgs {}
+        PeerListArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Also add this project's message counts and the peer's shared agents (project name or root path).
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
     }
 }
 
 impl Tool for PeerListArgs {
     const NAME: &'static str = "peer_list";
     type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_value(text)
+    }
+}
+
+impl Call<'_, PeerListArgs> {
+    /// Sets `project`: Also add this project's message counts and the peer's shared agents (project name or root path).
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `peer_log` (host): Recent peer events (`jonggrang peer log --json`), newest last: pair, connect, messages, refusals, revokes, mode changes. A scoped operator sees only the events of the peers peer_list shows it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PeerLogArgs {
+    /// Most events to return (default 50, at most 500).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// Skip this many of the newest events first (default 0), to page back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+}
+
+impl PeerLogArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        PeerLogArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `limit`: Most events to return (default 50, at most 500).
+    pub fn limit(mut self, limit: u64) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+    /// Sets `offset`: Skip this many of the newest events first (default 0), to page back.
+    pub fn offset(mut self, offset: u64) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+}
+
+impl Tool for PeerLogArgs {
+    const NAME: &'static str = "peer_log";
+    type Output = Value;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, PeerLogArgs> {
+    /// Sets `limit`: Most events to return (default 50, at most 500).
+    pub fn limit(self, limit: u64) -> Self {
+        self.map(|p| p.limit(limit))
+    }
+    /// Sets `offset`: Skip this many of the newest events first (default 0), to page back.
+    pub fn offset(self, offset: u64) -> Self {
+        self.map(|p| p.offset(offset))
+    }
+}
+
+/// The arguments of `link_list` (host): A project's link bus roster (`jonggrang link list --json`): its agents (name, kind, role, status, task, context use), then one row per paired peer (peer, status, address `<agent>@peer`, this project's queued, delivered, refused and expired message counts, and agents: the `<agent>@peer` rows it shares, or "not shared"). A scoped operator sees only the peers peer_list shows it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LinkListArgs {
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl LinkListArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        LinkListArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for LinkListArgs {
+    const NAME: &'static str = "link_list";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, LinkListArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `link_send` (host): Send a message from the user to an agent on a paired server: `to` is `name@peer` or `name@peer/project` (`jonggrang link send`). It is queued in the project's outbox and the tunnel daemon delivers it when the peer is reachable (undelivered ones expire, see peers.md). Local agents: use agent_prompt. The peer must be one peer_list shows this operator.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LinkSendArgs {
+    /// The message.
+    pub message: String,
+    /// name@peer or name@peer/project.
+    pub to: String,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl LinkSendArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(message: impl Into<String>, to: impl Into<String>) -> Self {
+        LinkSendArgs {
+            message: message.into(),
+            to: to.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for LinkSendArgs {
+    const NAME: &'static str = "link_send";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, LinkSendArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
     }
 }
 
@@ -4901,11 +5060,36 @@ impl<'a> Tools<'a> {
 
     // --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). ---
 
-    /// `peer_list`: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+    /// `peer_list`: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), whether agents are shared each way, transport, online, queued, state (active, expired, revoked by peer, or removing (revoke pending)). With `project`: also that project's message counts per peer (queued, delivered, refused, expired) and the agents the peer shares with us. Pairing, mode, scope, rename and remove stay local.
     ///
-    /// Modes: read-only, control, full.
+    /// Modes: read-only, control, full. Optional: `project`.
     pub fn peer_list(&self) -> Call<'a, PeerListArgs> {
         Call::new(self.op, PeerListArgs::new())
+    }
+
+    /// `peer_log`: Recent peer events (`jonggrang peer log --json`), newest last: pair, connect, messages, refusals, revokes, mode changes. A scoped operator sees only the events of the peers peer_list shows it.
+    ///
+    /// Modes: read-only, control, full. Optional: `limit`, `offset`.
+    pub fn peer_log(&self) -> Call<'a, PeerLogArgs> {
+        Call::new(self.op, PeerLogArgs::new())
+    }
+
+    /// `link_list`: A project's link bus roster (`jonggrang link list --json`): its agents (name, kind, role, status, task, context use), then one row per paired peer (peer, status, address `<agent>@peer`, this project's queued, delivered, refused and expired message counts, and agents: the `<agent>@peer` rows it shares, or "not shared"). A scoped operator sees only the peers peer_list shows it.
+    ///
+    /// Modes: read-only, control, full. Optional: `project`.
+    pub fn link_list(&self) -> Call<'a, LinkListArgs> {
+        Call::new(self.op, LinkListArgs::new())
+    }
+
+    /// `link_send`: Send a message from the user to an agent on a paired server: `to` is `name@peer` or `name@peer/project` (`jonggrang link send`). It is queued in the project's outbox and the tunnel daemon delivers it when the peer is reachable (undelivered ones expire, see peers.md). Local agents: use agent_prompt. The peer must be one peer_list shows this operator.
+    ///
+    /// Modes: control, full. Optional: `project`.
+    pub fn link_send(
+        &self,
+        message: impl Into<String>,
+        to: impl Into<String>,
+    ) -> Call<'a, LinkSendArgs> {
+        Call::new(self.op, LinkSendArgs::new(message, to))
     }
 
     /// `peer_status`: Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them.
@@ -5680,8 +5864,35 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "host",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &[],
+        args: &["project"],
         required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "peer_log",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["limit", "offset"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "link_list",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["project"],
+        required: &[],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "link_send",
+        group: "host",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["message", "project", "to"],
+        required: &["message", "to"],
         output: "Value",
     },
     ToolInfo {
@@ -5821,6 +6032,9 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "git_commit" => GitCommitArgs::decode(text).map(|_| ()),
         "git_branch_switch" => GitBranchSwitchArgs::decode(text).map(|_| ()),
         "peer_list" => PeerListArgs::decode(text).map(|_| ()),
+        "peer_log" => PeerLogArgs::decode(text).map(|_| ()),
+        "link_list" => LinkListArgs::decode(text).map(|_| ()),
+        "link_send" => LinkSendArgs::decode(text).map(|_| ()),
         "peer_status" => PeerStatusArgs::decode(text).map(|_| ()),
         "tunnel_status" => TunnelStatusArgs::decode(text).map(|_| ()),
         "tunnel_devices" => TunnelDevicesArgs::decode(text).map(|_| ()),

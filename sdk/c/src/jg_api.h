@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 83
+#define JG_OP_TOOL_COUNT 86
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -632,8 +632,34 @@ int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, co
 
 /* --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). --- */
 
-/* peer_list: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local. Modes: read-only, control, full. */
-int jg_op_peer_list(jg_client *c, const char **text, size_t *len);
+/* peer_list: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), whether agents are shared each way, transport, online, queued, state (active, expired, revoked by peer, or removing (revoke pending)). With `project`: also that project's message counts per peer (queued, delivered, refused, expired) and the agents the peer shares with us. Pairing, mode, scope, rename and remove stay local. Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Also add this project's message counts and the peer's shared agents (project name or root path). */
+} jg_peer_list_args;
+int jg_op_peer_list(jg_client *c, const jg_peer_list_args *a, const char **text, size_t *len);
+
+/* peer_log: Recent peer events (`jonggrang peer log --json`), newest last: pair, connect, messages, refusals, revokes, mode changes. A scoped operator sees only the events of the peers peer_list shows it. Modes: read-only, control, full. */
+typedef struct {
+    long long limit; /* Most events to return (default 50, at most 500). Sent when nonzero or has_limit is set. */
+    int has_limit;
+    long long offset; /* Skip this many of the newest events first (default 0), to page back. Sent when nonzero or has_offset is set. */
+    int has_offset;
+} jg_peer_log_args;
+int jg_op_peer_log(jg_client *c, const jg_peer_log_args *a, const char **text, size_t *len);
+
+/* link_list: A project's link bus roster (`jonggrang link list --json`): its agents (name, kind, role, status, task, context use), then one row per paired peer (peer, status, address `<agent>@peer`, this project's queued, delivered, refused and expired message counts, and agents: the `<agent>@peer` rows it shares, or "not shared"). A scoped operator sees only the peers peer_list shows it. Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_link_list_args;
+int jg_op_link_list(jg_client *c, const jg_link_list_args *a, const char **text, size_t *len);
+
+/* link_send: Send a message from the user to an agent on a paired server: `to` is `name@peer` or `name@peer/project` (`jonggrang link send`). It is queued in the project's outbox and the tunnel daemon delivers it when the peer is reachable (undelivered ones expire, see peers.md). Local agents: use agent_prompt. The peer must be one peer_list shows this operator. Modes: control, full. */
+typedef struct {
+    const char *message; /* The message. Required. */
+    const char *to; /* name@peer or name@peer/project. Required. */
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_link_send_args;
+int jg_op_link_send(jg_client *c, const jg_link_send_args *a, const char **text, size_t *len);
 
 /* peer_status: Each paired peer's board as seen from a project (`jonggrang status --peers --json`): its tasks and approvals within the scope it gives us, the proxy tasks this project delegated to it, and offline peers with when they were last seen and what is queued for them. Modes: read-only, control, full. */
 typedef struct {

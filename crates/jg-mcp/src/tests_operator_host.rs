@@ -56,6 +56,28 @@ impl Cli {
                 {"name": "lab", "id": "cd34", "online": false,
                  "projects": ["other"], "received_projects": null}
             ])
+        } else if has(&["peer", "log"]) {
+            json!([
+                {"ts": 1, "event": "pair", "device": "ab12", "name": "box", "kind": "peer"},
+                {"ts": 2, "event": "connect", "device": "cd34", "name": "lab", "kind": "peer"},
+                {"ts": 3, "event": "message", "device": "ab12", "name": "box", "kind": "peer"},
+                {"ts": 4, "event": "refuse", "device": "ab12", "name": "box", "kind": "peer"}
+            ])
+        } else if has(&["link", "list"]) {
+            json!([
+                {"name": "worker-1", "kind": "claude", "role": "worker", "status": "idle"},
+                {"peer": "box", "id": "ab12", "status": "paired", "address": "<agent>@box",
+                 "queued": 1, "delivered": 4, "refused": 0, "expired": 2,
+                 "agents": [{"address": "worker-9@box", "role": "worker", "status": "working", "task": "t7"}]},
+                {"peer": "lab", "id": "cd34", "status": "paired", "address": "<agent>@lab",
+                 "queued": 0, "delivered": 0, "refused": 0, "expired": 0, "agents": "not shared"},
+                {"peer": "gone", "id": "ef56", "status": "removed",
+                 "queued": 0, "delivered": 1, "refused": 0, "expired": 0}
+            ])
+        } else if has(&["link", "send"]) {
+            let to = argv[argv.len() - 2].clone();
+            json!({"id": "01X", "peer_name": to.split('@').nth(1), "recipient": to.split('@').next(),
+                   "status": "queued"})
         } else if has(&["status", "--peers"]) {
             json!({"tasks": [], "peers": [{"peer": "box", "tasks": []}]})
         } else if has(&["tunnel", "status"]) {
@@ -210,4 +232,156 @@ fn unscoped_peer_list_is_whole() {
     assert_eq!(pl.as_array().unwrap().len(), 2);
     assert_eq!(pl[0]["projects"], json!(["app", "other"]));
     assert_eq!(pl[0]["received_projects"], json!(["far"]));
+}
+
+fn cli_for(a: &Path, b: &Path) -> Cli {
+    Cli {
+        calls: RefCell::new(vec![]),
+        inside: a.display().to_string(),
+        outside: b.display().to_string(),
+    }
+}
+
+#[test]
+fn peer_list_with_project_adds_counts_and_shared_agents() {
+    let (_d, a, b) = setup();
+    let cli = cli_for(&a, &b);
+    let run = |argv: &[String]| cli.run(argv);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![]), &run);
+    let pl = call(&op, "peer_list", json!({"project": "app"}));
+    assert_eq!(pl[0]["messages"]["expired"], 2, "{pl}");
+    assert_eq!(pl[0]["messages"]["queued"], 1);
+    assert_eq!(pl[0]["shared_agents"][0]["address"], "worker-9@box");
+    assert_eq!(pl[1]["shared_agents"], "not shared");
+    assert_eq!(pl[1]["messages"]["delivered"], 0);
+    // Without project: no counts (and no link list call).
+    let pl = call(&op, "peer_list", json!({}));
+    assert!(pl[0].get("messages").is_none(), "{pl}");
+    let root = a.display().to_string();
+    let links = cli
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.iter().any(|x| x == "link"))
+        .count();
+    assert_eq!(links, 1);
+    assert!(cli.calls.borrow().iter().any(|c| c.contains(&root)));
+    // Scoped: a project outside the scope is refused.
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![a.clone()]), &run);
+    let e = op
+        .call(
+            "peer_list",
+            &args(json!({"project": b.display().to_string()})),
+        )
+        .unwrap_err();
+    assert!(e.contains("scope") || e.contains("unknown"), "{e}");
+}
+
+#[test]
+fn peer_log_pages_and_keeps_to_scope() {
+    let (_d, a, b) = setup();
+    let cli = cli_for(&a, &b);
+    let run = |argv: &[String]| cli.run(argv);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![]), &run);
+    let all = call(&op, "peer_log", json!({}));
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    let last = cli.calls.borrow().last().cloned().unwrap();
+    assert!(last.windows(2).any(|w| w == ["-n", "50"]), "{last:?}");
+    // limit 2, offset 1: the two events before the newest.
+    let page = call(&op, "peer_log", json!({"limit": 2, "offset": 1}));
+    let ts: Vec<u64> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["ts"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ts, vec![2, 3]);
+    let last = cli.calls.borrow().last().cloned().unwrap();
+    assert!(last.windows(2).any(|w| w == ["-n", "3"]), "{last:?}");
+    assert!(op.call("peer_log", &args(json!({"limit": "x"}))).is_err());
+    // Scoped to "app": lab (shares only "other") has no events here.
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![a]), &run);
+    let sc = call(&op, "peer_log", json!({}));
+    assert_eq!(sc.as_array().unwrap().len(), 3, "{sc}");
+    assert!(!sc.to_string().contains("lab"), "{sc}");
+}
+
+#[test]
+fn link_list_shows_agents_and_peers_in_scope() {
+    let (_d, a, b) = setup();
+    let cli = cli_for(&a, &b);
+    let run = |argv: &[String]| cli.run(argv);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![]), &run);
+    let ll = call(&op, "link_list", json!({"project": "app"}));
+    assert_eq!(ll["rows"].as_array().unwrap().len(), 4, "{ll}");
+    assert_eq!(ll["project"], a.display().to_string());
+    // Scoped to "app": no "lab" row; the agent, box and removed rows stay.
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![a.clone()]), &run);
+    let ll = call(&op, "link_list", json!({}));
+    let rows = ll["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{ll}");
+    assert!(!ll.to_string().contains("\"lab\""), "{ll}");
+    assert_eq!(rows[1]["agents"][0]["address"], "worker-9@box");
+    let e = op
+        .call(
+            "link_list",
+            &args(json!({"project": b.display().to_string()})),
+        )
+        .unwrap_err();
+    assert!(e.contains("scope") || e.contains("unknown"), "{e}");
+}
+
+#[test]
+fn link_send_reaches_only_peers_in_scope_and_needs_control() {
+    let (_d, a, b) = setup();
+    let cli = cli_for(&a, &b);
+    let run = |argv: &[String]| cli.run(argv);
+    // Read-only: not listed, refused.
+    let ro = Operator::new(cfg(Mode::ReadOnly, vec![a.clone()]), &run);
+    let names: Vec<String> = list_tools(Mode::ReadOnly)
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.iter().any(|n| n == "link_send"));
+    assert!(ro
+        .call("link_send", &args(json!({"to": "w@box", "message": "hi"})))
+        .is_err());
+    assert!(cli
+        .calls
+        .borrow()
+        .iter()
+        .all(|c| !c.iter().any(|x| x == "send")));
+
+    let op = Operator::new(cfg(Mode::Control, vec![a.clone()]), &run);
+    let out = call(
+        &op,
+        "link_send",
+        json!({"to": "worker-9@box", "message": "-rebase please"}),
+    );
+    assert_eq!(out["status"], "queued");
+    let last = cli.calls.borrow().last().cloned().unwrap();
+    let n = last.len();
+    assert_eq!(&last[n - 3..], ["--", "worker-9@box", "-rebase please"]);
+    assert!(last.contains(&a.display().to_string()));
+
+    // A peer outside the scope, a local agent, a bad address: refused.
+    let before = cli.calls.borrow().len();
+    for (to, want) in [
+        ("w@lab", "no peer lab"),
+        ("worker-1", "name@peer"),
+        ("@box", "name@peer"),
+        ("w@-x", "name@peer"),
+    ] {
+        let e = op
+            .call("link_send", &args(json!({"to": to, "message": "hi"})))
+            .unwrap_err();
+        assert!(e.contains(want), "{to}: {e}");
+    }
+    let e = op
+        .call("link_send", &args(json!({"to": "w@box", "message": "  "})))
+        .unwrap_err();
+    assert!(e.contains("empty") || e.contains("missing"), "{e}");
+    assert!(cli.calls.borrow()[before..]
+        .iter()
+        .all(|c| !c.iter().any(|x| x == "send")));
 }

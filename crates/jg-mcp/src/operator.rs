@@ -967,7 +967,7 @@ impl<'a> Operator<'a> {
              they answer, and a result saying denied, timed out or nobody attached to confirm \
              means it did not run (don't retry at once; ask the user); full needs no confirm. Tool groups: projects (projects_list, \
              project_open, project_clone, project_new, team_up, team_down), sessions \
-             (session_list, session_move), the host (host_info, peer_list, peer_status, tunnel_status, tunnel_devices, autostart_status, disk_status, settings_get: read-only views; pairing, revoke, forward, autostart enable and clean stay local), the board of one project (team_status, task_list, \
+             (session_list, session_move), the host (host_info, peer_list, peer_status, peer_log, link_list, tunnel_status, tunnel_devices, autostart_status, disk_status, settings_get: read-only views; link_send sends to an agent on a paired server, name@peer; pairing, revoke, peer mode and scope, forward, autostart enable and clean stay local), the board of one project (team_status, task_list, \
              task_get, task_add, task_cancel), its agents (agent_add, agent_stop, agent_restart, \
              agent_prompt), reviews (review_approve, review_reject), planning (task_retry, \
              task_revert, task_import, memory_search, memory_get, team_get, team_set, layout, \

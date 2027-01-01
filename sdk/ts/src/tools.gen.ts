@@ -82,6 +82,9 @@ export const TOOL_NAMES = [
   "git_commit",
   "git_branch_switch",
   "peer_list",
+  "peer_log",
+  "link_list",
+  "link_send",
   "peer_status",
   "tunnel_status",
   "tunnel_devices",
@@ -170,7 +173,10 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   git_unstage: { json: true, modes: ["control","full"], project: true },
   git_commit: { json: true, modes: ["control","full"], project: true },
   git_branch_switch: { json: true, modes: ["control","full"], project: true },
-  peer_list: { json: true, modes: ["read-only","control","full"], project: false },
+  peer_list: { json: true, modes: ["read-only","control","full"], project: true },
+  peer_log: { json: true, modes: ["read-only","control","full"], project: false },
+  link_list: { json: true, modes: ["read-only","control","full"], project: true },
+  link_send: { json: true, modes: ["control","full"], project: true },
   peer_status: { json: true, modes: ["read-only","control","full"], project: true },
   tunnel_status: { json: true, modes: ["read-only","control","full"], project: false },
   tunnel_devices: { json: true, modes: ["control","full"], project: false },
@@ -1427,6 +1433,52 @@ export interface GitBranchSwitchArgs {
  * Arguments of `peer_list`.
  */
 export interface PeerListArgs {
+  /**
+   * Also add this project's message counts and the peer's shared agents (project name or root path).
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `peer_log`.
+ */
+export interface PeerLogArgs {
+  /**
+   * Most events to return (default 50, at most 500).
+   */
+  limit?: number;
+  /**
+   * Skip this many of the newest events first (default 0), to page back.
+   */
+  offset?: number;
+}
+
+/**
+ * Arguments of `link_list`.
+ */
+export interface LinkListArgs {
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `link_send`.
+ */
+export interface LinkSendArgs {
+  /**
+   * The message.
+   */
+  message: string;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+  /**
+   * name@peer or name@peer/project.
+   */
+  to: string;
 }
 
 /**
@@ -2251,13 +2303,43 @@ export abstract class ToolMethods {
   }
 
   /**
-   * The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
+   * The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), whether agents are shared each way, transport, online, queued, state (active, expired, revoked by peer, or removing (revoke pending)). With `project`: also that project's message counts per peer (queued, delivered, refused, expired) and the agents the peer shares with us. Pairing, mode, scope, rename and remove stay local.
    *
    * Tool `peer_list`; modes: read-only, control, full.
-   * @returns The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.
+   * @returns The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state: active, expired, revoked by peer or removing (revoke pending) (such a row also has revoke: pending and removed), added, expires). With `project`, each row also has messages {queued, delivered, refused, expired} (that project's counts with the peer) and shared_agents (the `<agent>@peer` rows {address, role, status, task} it shares, or a string saying why none). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them (so no removing row).
    */
   peerList(args?: PeerListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("peer_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Recent peer events (`jonggrang peer log --json`), newest last: pair, connect, messages, refusals, revokes, mode changes. A scoped operator sees only the events of the peers peer_list shows it.
+   *
+   * Tool `peer_log`; modes: read-only, control, full.
+   * @returns The `jonggrang peer log --json` events, oldest first: {ts, event (pair, connect, disconnect, message, refuse, revoke, mode …), device (the peer id), name (the peer), kind: peer, mode?, reason?}. limit (default 50, at most 500) events, before the newest offset. A scoped operator gets only the events of the peers peer_list shows it.
+   */
+  peerLog(args?: PeerLogArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("peer_log", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * A project's link bus roster (`jonggrang link list --json`): its agents (name, kind, role, status, task, context use), then one row per paired peer (peer, status, address `<agent>@peer`, this project's queued, delivered, refused and expired message counts, and agents: the `<agent>@peer` rows it shares, or "not shared"). A scoped operator sees only the peers peer_list shows it.
+   *
+   * Tool `link_list`; modes: read-only, control, full.
+   * @returns `{project, rows}`: `rows` as `jonggrang link list --json` prints it: agent rows {name, kind, role, status, task, context_used …}, then peer rows {peer, id (first 10 characters), status (paired, expired or revoked, removed), address, queued, delivered, refused, expired (this project's message counts), agents: the `<agent>@peer` rows it shares or "not shared"}. A scoped operator sees only the peers peer_list shows it (and removed rows, which are this project's own counts).
+   */
+  linkList(args?: LinkListArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("link_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Send a message from the user to an agent on a paired server: `to` is `name@peer` or `name@peer/project` (`jonggrang link send`). It is queued in the project's outbox and the tunnel daemon delivers it when the peer is reachable (undelivered ones expire, see peers.md). Local agents: use agent_prompt. The peer must be one peer_list shows this operator.
+   *
+   * Tool `link_send`; modes: control, full.
+   * @returns The queued outbox row as `jonggrang link send --json` prints it (id: the envelope ULID, peer: its host id, peer_name, sender, recipient (`*`: each agent there), project (empty: its only project in scope), body (secrets redacted), at, seq, status: queued, reason, kind: msg). The tunnel daemon delivers it when the peer is reachable; after peers.outbox_expiry (default 7d) undelivered it expires. Refused: an address that is not name@peer, a peer not in this operator's peer_list, an expired or revoked peer.
+   */
+  linkSend(args: LinkSendArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("link_send", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
   /**

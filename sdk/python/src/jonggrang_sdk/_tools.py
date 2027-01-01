@@ -44,6 +44,8 @@ TOOLS: Dict[str, Any] = {
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
     'layout_get': (True, False, {'tab': 'tab'}),
+    'link_list': (True, True, {'project': 'project'}),
+    'link_send': (True, True, {'message': 'message', 'project': 'project', 'to': 'to'}),
     'mark_seen': (True, False, {'all': 'all', 'notifications': 'notifications', 'pane': 'pane', 'workspace': 'workspace'}),
     'memory_get': (True, True, {'id': 'id', 'project': 'project'}),
     'memory_search': (True, True, {'limit': 'limit', 'path': 'path', 'project': 'project', 'query': 'query'}),
@@ -57,7 +59,8 @@ TOOLS: Dict[str, Any] = {
     'pane_send': (False, False, {'enter': 'enter', 'pane': 'pane', 'text': 'text'}),
     'pane_split': (True, False, {'cwd': 'cwd', 'direction': 'direction', 'pane': 'pane'}),
     'pane_zoom': (False, False, {'mode': 'mode', 'pane': 'pane'}),
-    'peer_list': (True, False, {}),
+    'peer_list': (True, True, {'project': 'project'}),
+    'peer_log': (True, False, {'limit': 'limit', 'offset': 'offset'}),
     'peer_status': (True, True, {'project': 'project'}),
     'project_clone': (True, False, {'url': 'url'}),
     'project_new': (True, False, {'name': 'name'}),
@@ -417,6 +420,25 @@ class LayoutGetParams(_LayoutGetParamsRequired, total=False):
     """Parameters of ``layout_get``."""
 
 
+class _LinkListParamsRequired(TypedDict):
+    pass
+
+
+class LinkListParams(_LinkListParamsRequired, total=False):
+    """Parameters of ``link_list``."""
+    project: str
+
+
+class _LinkSendParamsRequired(TypedDict):
+    message: str
+    to: str
+
+
+class LinkSendParams(_LinkSendParamsRequired, total=False):
+    """Parameters of ``link_send``."""
+    project: str
+
+
 class _MarkSeenParamsRequired(TypedDict):
     pass
 
@@ -550,6 +572,17 @@ class _PeerListParamsRequired(TypedDict):
 
 class PeerListParams(_PeerListParamsRequired, total=False):
     """Parameters of ``peer_list``."""
+    project: str
+
+
+class _PeerLogParamsRequired(TypedDict):
+    pass
+
+
+class PeerLogParams(_PeerLogParamsRequired, total=False):
+    """Parameters of ``peer_log``."""
+    limit: int
+    offset: int
 
 
 class _PeerStatusParamsRequired(TypedDict):
@@ -1513,6 +1546,54 @@ class AsyncTools:
         """
         return await self._tool('layout_get', {'tab': tab}, True, False)
 
+    async def link_list(self, *, project: Optional[str] = None) -> Any:
+        """A project's link bus roster (`jonggrang link list --json`): its agents (name,
+        kind, role, status, task, context use), then one row per paired peer (peer,
+        status, address `<agent>@peer`, this project's queued, delivered, refused and
+        expired message counts, and agents: the `<agent>@peer` rows it shares, or "not
+        shared"). A scoped operator sees only the peers peer_list shows it.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, rows}`: `rows` as `jonggrang link list --json` prints it:
+        agent rows {name, kind, role, status, task, context_used …}, then peer rows
+        {peer, id (first 10 characters), status (paired, expired or revoked, removed),
+        address, queued, delivered, refused, expired (this project's message counts),
+        agents: the `<agent>@peer` rows it shares or "not shared"}. A scoped operator
+        sees only the peers peer_list shows it (and removed rows, which are this
+        project's own counts).
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('link_list', {'project': project}, True, True)
+
+    async def link_send(self, to: str, message: str, *, project: Optional[str] = None) -> Any:
+        """Send a message from the user to an agent on a paired server: `to` is `name@peer`
+        or `name@peer/project` (`jonggrang link send`). It is queued in the project's
+        outbox and the tunnel daemon delivers it when the peer is reachable (undelivered
+        ones expire, see peers.md). Local agents: use agent_prompt. The peer must be one
+        peer_list shows this operator.
+
+        Args:
+            message: The message.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            to: name@peer or name@peer/project.
+
+        Returns: The queued outbox row as `jonggrang link send --json` prints it (id:
+        the envelope ULID, peer: its host id, peer_name, sender, recipient (`*`: each
+        agent there), project (empty: its only project in scope), body (secrets
+        redacted), at, seq, status: queued, reason, kind: msg). The tunnel daemon
+        delivers it when the peer is reachable; after peers.outbox_expiry (default 7d)
+        undelivered it expires. Refused: an address that is not name@peer, a peer not in
+        this operator's peer_list, an expired or revoked peer.
+
+        Modes: control, full.
+        """
+        return await self._tool('link_send', {'message': message, 'project': project, 'to': to}, True, True)
+
     async def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Mark panes and/or toasts seen, as looking at them in candi would: a pane's
         finished status becomes idle and its done/error records seen
@@ -1764,23 +1845,55 @@ class AsyncTools:
         """
         return await self._tool('pane_zoom', {'mode': mode, 'pane': pane}, False, False)
 
-    async def peer_list(self) -> Any:
+    async def peer_list(self, *, project: Optional[str] = None) -> Any:
         """The servers paired with this one as peers (`jonggrang peer list --json`): name,
         id, the mode granted and received, the project names shared each way (only those
-        in this operator's scope; a peer sharing none of them is left out), transport,
-        online and queued messages. Pairing, mode, scope, rename and remove stay local.
+        in this operator's scope; a peer sharing none of them is left out), whether
+        agents are shared each way, transport, online, queued, state (active, expired,
+        revoked by peer, or removing (revoke pending)). With `project`: also that
+        project's message counts per peer (queued, delivered, refused, expired) and the
+        agents the peer shares with us. Pairing, mode, scope, rename and remove stay
+        local.
+
+        Args:
+            project: Also add this project's message counts and the peer's shared agents
+                (project name or root path).
 
         Returns: The `jonggrang peer list --json` array: one row per paired peer (name,
         id, granted and received mode, projects = the project names shared with it,
         received_projects = those it shares with us, agents = whether we share our
         agents with it, received_agents = whether it shares its agents with us,
-        transport, online, queued, state, added, expires). An operator limited to some
-        projects or sessions sees only those project names in both lists, and no peer
-        that shares none of them.
+        transport, online, queued, state: active, expired, revoked by peer or removing
+        (revoke pending) (such a row also has revoke: pending and removed), added,
+        expires). With `project`, each row also has messages {queued, delivered,
+        refused, expired} (that project's counts with the peer) and shared_agents (the
+        `<agent>@peer` rows {address, role, status, task} it shares, or a string saying
+        why none). An operator limited to some projects or sessions sees only those
+        project names in both lists, and no peer that shares none of them (so no
+        removing row).
 
         Modes: read-only, control, full.
         """
-        return await self._tool('peer_list', {}, True, False)
+        return await self._tool('peer_list', {'project': project}, True, True)
+
+    async def peer_log(self, *, limit: Optional[int] = None, offset: Optional[int] = None) -> Any:
+        """Recent peer events (`jonggrang peer log --json`), newest last: pair, connect,
+        messages, refusals, revokes, mode changes. A scoped operator sees only the
+        events of the peers peer_list shows it.
+
+        Args:
+            limit: Most events to return (default 50, at most 500).
+            offset: Skip this many of the newest events first (default 0), to page back.
+
+        Returns: The `jonggrang peer log --json` events, oldest first: {ts, event (pair,
+        connect, disconnect, message, refuse, revoke, mode …), device (the peer id),
+        name (the peer), kind: peer, mode?, reason?}. limit (default 50, at most 500)
+        events, before the newest offset. A scoped operator gets only the events of the
+        peers peer_list shows it.
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('peer_log', {'limit': limit, 'offset': offset}, True, False)
 
     async def peer_status(self, *, project: Optional[str] = None) -> Any:
         """Each paired peer's board as seen from a project (`jonggrang status --peers
@@ -3051,6 +3164,54 @@ class SyncTools:
         """
         return self._run(self._op.layout_get(tab=tab))
 
+    def link_list(self, *, project: Optional[str] = None) -> Any:
+        """A project's link bus roster (`jonggrang link list --json`): its agents (name,
+        kind, role, status, task, context use), then one row per paired peer (peer,
+        status, address `<agent>@peer`, this project's queued, delivered, refused and
+        expired message counts, and agents: the `<agent>@peer` rows it shares, or "not
+        shared"). A scoped operator sees only the peers peer_list shows it.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, rows}`: `rows` as `jonggrang link list --json` prints it:
+        agent rows {name, kind, role, status, task, context_used …}, then peer rows
+        {peer, id (first 10 characters), status (paired, expired or revoked, removed),
+        address, queued, delivered, refused, expired (this project's message counts),
+        agents: the `<agent>@peer` rows it shares or "not shared"}. A scoped operator
+        sees only the peers peer_list shows it (and removed rows, which are this
+        project's own counts).
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.link_list(project=project))
+
+    def link_send(self, to: str, message: str, *, project: Optional[str] = None) -> Any:
+        """Send a message from the user to an agent on a paired server: `to` is `name@peer`
+        or `name@peer/project` (`jonggrang link send`). It is queued in the project's
+        outbox and the tunnel daemon delivers it when the peer is reachable (undelivered
+        ones expire, see peers.md). Local agents: use agent_prompt. The peer must be one
+        peer_list shows this operator.
+
+        Args:
+            message: The message.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            to: name@peer or name@peer/project.
+
+        Returns: The queued outbox row as `jonggrang link send --json` prints it (id:
+        the envelope ULID, peer: its host id, peer_name, sender, recipient (`*`: each
+        agent there), project (empty: its only project in scope), body (secrets
+        redacted), at, seq, status: queued, reason, kind: msg). The tunnel daemon
+        delivers it when the peer is reachable; after peers.outbox_expiry (default 7d)
+        undelivered it expires. Refused: an address that is not name@peer, a peer not in
+        this operator's peer_list, an expired or revoked peer.
+
+        Modes: control, full.
+        """
+        return self._run(self._op.link_send(message=message, project=project, to=to))
+
     def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Mark panes and/or toasts seen, as looking at them in candi would: a pane's
         finished status becomes idle and its done/error records seen
@@ -3302,23 +3463,55 @@ class SyncTools:
         """
         return self._run(self._op.pane_zoom(mode=mode, pane=pane))
 
-    def peer_list(self) -> Any:
+    def peer_list(self, *, project: Optional[str] = None) -> Any:
         """The servers paired with this one as peers (`jonggrang peer list --json`): name,
         id, the mode granted and received, the project names shared each way (only those
-        in this operator's scope; a peer sharing none of them is left out), transport,
-        online and queued messages. Pairing, mode, scope, rename and remove stay local.
+        in this operator's scope; a peer sharing none of them is left out), whether
+        agents are shared each way, transport, online, queued, state (active, expired,
+        revoked by peer, or removing (revoke pending)). With `project`: also that
+        project's message counts per peer (queued, delivered, refused, expired) and the
+        agents the peer shares with us. Pairing, mode, scope, rename and remove stay
+        local.
+
+        Args:
+            project: Also add this project's message counts and the peer's shared agents
+                (project name or root path).
 
         Returns: The `jonggrang peer list --json` array: one row per paired peer (name,
         id, granted and received mode, projects = the project names shared with it,
         received_projects = those it shares with us, agents = whether we share our
         agents with it, received_agents = whether it shares its agents with us,
-        transport, online, queued, state, added, expires). An operator limited to some
-        projects or sessions sees only those project names in both lists, and no peer
-        that shares none of them.
+        transport, online, queued, state: active, expired, revoked by peer or removing
+        (revoke pending) (such a row also has revoke: pending and removed), added,
+        expires). With `project`, each row also has messages {queued, delivered,
+        refused, expired} (that project's counts with the peer) and shared_agents (the
+        `<agent>@peer` rows {address, role, status, task} it shares, or a string saying
+        why none). An operator limited to some projects or sessions sees only those
+        project names in both lists, and no peer that shares none of them (so no
+        removing row).
 
         Modes: read-only, control, full.
         """
-        return self._run(self._op.peer_list())
+        return self._run(self._op.peer_list(project=project))
+
+    def peer_log(self, *, limit: Optional[int] = None, offset: Optional[int] = None) -> Any:
+        """Recent peer events (`jonggrang peer log --json`), newest last: pair, connect,
+        messages, refusals, revokes, mode changes. A scoped operator sees only the
+        events of the peers peer_list shows it.
+
+        Args:
+            limit: Most events to return (default 50, at most 500).
+            offset: Skip this many of the newest events first (default 0), to page back.
+
+        Returns: The `jonggrang peer log --json` events, oldest first: {ts, event (pair,
+        connect, disconnect, message, refuse, revoke, mode …), device (the peer id),
+        name (the peer), kind: peer, mode?, reason?}. limit (default 50, at most 500)
+        events, before the newest offset. A scoped operator gets only the events of the
+        peers peer_list shows it.
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.peer_log(limit=limit, offset=offset))
 
     def peer_status(self, *, project: Optional[str] = None) -> Any:
         """Each paired peer's board as seen from a project (`jonggrang status --peers
