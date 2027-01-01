@@ -199,6 +199,8 @@ const CLAUDE_EVENTS: &[(&str, &str, Option<&str>)] = &[
     ("UserPromptSubmit", "prompt_submit", None),
     ("Stop", "stop", None),
     ("SessionStart", "session_start", None),
+    // Agent state only (needs_input): permission / idle / elicitation prompts.
+    ("Notification", "notification", None),
 ];
 
 /// Shell command Claude runs for `event`. `bin` is an absolute path (quoted)

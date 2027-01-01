@@ -3,6 +3,12 @@
 //! A panic with the real ledger is retried with `NoLedger`/`NoInbox`, so the
 //! security policies (sensitive files, secret commands, commit convention)
 //! still decide; a panic there too allows the call with a note on stderr.
+//!
+//! Every hook of a managed session also records the agent's state
+//! (`jg_core::agentstate`: working / needs_input / idle / blocked). That is
+//! best effort: an error or panic there is dropped, never the hook's.
+//! `jonggrang hook notification --agent <kind>` is state-only (Claude
+//! Code's `Notification` hook): it records needs_input and prints nothing.
 use jg_proto::HookEvent;
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -10,9 +16,12 @@ use std::path::PathBuf;
 
 pub fn run(event: &str, kind: &str) -> i32 {
     std::panic::set_hook(Box::new(|_| {}));
+    if event == NOTIFICATION {
+        return run_notification(kind);
+    }
     let Some(ev) = HookEvent::parse(event) else {
         eprintln!(
-            "jonggrang hook: unknown event {event:?} (pre_tool, post_tool, prompt_submit, stop, session_start)"
+            "jonggrang hook: unknown event {event:?} (pre_tool, post_tool, prompt_submit, stop, session_start, notification)"
         );
         return 0;
     };
@@ -85,7 +94,15 @@ fn run_full(kind: &str, ev: HookEvent, raw: &str) -> jg_hook::HookOutput {
         let opened = jg_core::SqliteLedger::open(&id.root)
             .and_then(|l| jg_link::SqliteInbox::open(&id.root).map(|i| (l, i)));
         match opened {
-            Ok((ledger, inbox)) => return jg_hook::run(kind, ev, raw, &id, &ledger, &inbox),
+            Ok((ledger, inbox)) => {
+                let out = jg_hook::run(kind, ev, raw, &id, &ledger, &inbox);
+                if let Some(agent) = &id.agent {
+                    let v = serde_json::from_str(raw).unwrap_or(serde_json::Value::Null);
+                    let sig = jg_hook::harness::state::from_event(ev, &v);
+                    record_state(&ledger, agent, &sig);
+                }
+                return out;
+            }
             Err(e) => {
                 let mut o = run_with_none(kind, ev, raw, &id);
                 o.stderr
@@ -112,4 +129,38 @@ fn run_with_none(
 fn run_security_only(kind: &str, ev: HookEvent, raw: &str) -> jg_hook::HookOutput {
     let id = jg_hook::identity_from_env_for_payload(raw);
     run_with_none(kind, ev, raw, &id)
+}
+
+/// The state-only hook event (Claude Code `Notification`).
+pub const NOTIFICATION: &str = "notification";
+
+/// `jonggrang hook notification`: record needs_input for the agent. Never
+/// blocks, prints nothing on stdout, always exits 0.
+fn run_notification(kind: &str) -> i32 {
+    let mut raw = String::new();
+    let _ = std::io::stdin().read_to_string(&mut raw);
+    let r = catch_unwind(AssertUnwindSafe(|| -> Option<()> {
+        let id = jg_hook::identity_from_env_for_payload(&raw);
+        let agent = id.agent.clone()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let sig = jg_hook::harness::state::from_notification(kind, &v)?;
+        let root = db_root(&id.root, &raw)?;
+        let ledger = jg_core::SqliteLedger::open(&root).ok()?;
+        record_state(&ledger, &agent, &sig);
+        Some(())
+    }));
+    if r.is_err() {
+        eprintln!("jonggrang hook: notification: internal error (ignored)");
+    }
+    0
+}
+
+/// Fold `sig` into `agent`'s state. Best effort: errors and panics are
+/// swallowed (the state is advisory; the hook must not fail for it).
+fn record_state(
+    ledger: &jg_core::SqliteLedger,
+    agent: &str,
+    sig: &jg_hook::harness::state::Signal,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| ledger.record_agent_signal(agent, sig)));
 }

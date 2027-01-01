@@ -16,6 +16,7 @@ pub mod wait;
 // Feature modules: each adds `impl SqliteLedger` blocks and its own schema
 // through `migrate`, so features do not have to share this file.
 pub mod agents;
+pub mod agentstate;
 pub mod cancel;
 pub mod delta;
 pub mod fresh;
@@ -709,6 +710,7 @@ impl SqliteLedger {
                 .and_then(|_| conn.execute_batch(&format!("BEGIN IMMEDIATE;{SCHEMA}")))
                 .and_then(|_| migrate(&conn))
                 .and_then(|_| agents::migrate(&conn))
+                .and_then(|_| agentstate::migrate(&conn))
                 .and_then(|_| review::migrate(&conn))
                 .and_then(|_| handoff::migrate(&conn))
                 .and_then(|_| leasereq::migrate(&conn))

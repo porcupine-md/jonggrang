@@ -1825,3 +1825,166 @@ fn events_page_walks_back_from_the_newest() {
         [seqs[2], seqs[1], seqs[0]]
     );
 }
+
+// ───────────────────────── agent state (agentstate.rs) ─────────────────────────
+
+mod agent_state {
+    use super::*;
+    use crate::agentstate::{AgentState, EVENT};
+    use jg_hook::harness::state::{from_event, from_notification, Signal};
+    use serde_json::json;
+
+    fn states(l: &SqliteLedger) -> Vec<String> {
+        l.events_since(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == EVENT)
+            .map(|e| e.data["state"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    fn state(l: &SqliteLedger, a: &str) -> AgentState {
+        l.agent_state(a).unwrap().unwrap().state
+    }
+
+    #[test]
+    fn agent_state_claude_permission_prompt_then_answer() {
+        let (_d, l) = setup();
+        agent(&l, "w1", Role::Worker, "claude");
+        let pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"});
+        l.record_agent_signal("w1", &from_event(HookEvent::PreTool, &pre))
+            .unwrap();
+        assert_eq!(state(&l, "w1"), AgentState::Working);
+        // Same state again: no write, no event.
+        assert!(l
+            .record_agent_signal("w1", &from_event(HookEvent::PostTool, &pre))
+            .unwrap()
+            .is_none());
+        let n = json!({"message": "Claude needs your permission to use Bash",
+                       "notification_type": "permission_prompt"});
+        l.record_agent_signal("w1", &from_notification("claude", &n).unwrap())
+            .unwrap();
+        let r = l.agent_state("w1").unwrap().unwrap();
+        assert_eq!(r.state, AgentState::NeedsInput);
+        assert_eq!(r.detail.answer_keys, ["1", "2", "3"]);
+        assert_eq!(
+            r.detail.text.as_deref(),
+            Some("Claude needs your permission to use Bash")
+        );
+        // The answer: the tool call runs (PreToolUse), needs_input clears.
+        l.record_agent_signal("w1", &from_event(HookEvent::PreTool, &pre))
+            .unwrap();
+        let r = l.agent_state("w1").unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Working);
+        assert!(r.detail.answer_keys.is_empty());
+        l.record_agent_signal("w1", &from_event(HookEvent::Stop, &json!({})))
+            .unwrap();
+        assert_eq!(state(&l, "w1"), AgentState::Idle);
+        // A later "waiting for your input" after a normal Stop stays idle.
+        let idle = json!({"message": "Claude is waiting for your input",
+                          "notification_type": "idle_prompt"});
+        assert!(l
+            .record_agent_signal("w1", &from_notification("claude", &idle).unwrap())
+            .unwrap()
+            .is_none());
+        assert_eq!(states(&l), ["working", "needs_input", "working", "idle"]);
+        let ev = l
+            .events_since(0)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == EVENT && e.data["state"] == "needs_input")
+            .unwrap();
+        assert_eq!(ev.agent.as_deref(), Some("w1"));
+        assert_eq!(ev.data["from"], "working");
+        assert_eq!(ev.data["detail"]["answer_keys"], json!(["1", "2", "3"]));
+    }
+
+    #[test]
+    fn agent_state_claude_interrupted_turn_then_idle_prompt() {
+        let (_d, l) = setup();
+        agent(&l, "w1", Role::Worker, "claude");
+        l.record_agent_signal("w1", &from_event(HookEvent::PromptSubmit, &json!({})))
+            .unwrap();
+        // Esc interrupts the turn: no Stop; Claude then notifies idle.
+        let idle = json!({"message": "Claude is waiting for your input",
+                          "notification_type": "idle_prompt"});
+        l.record_agent_signal("w1", &from_notification("claude", &idle).unwrap())
+            .unwrap();
+        let r = l.agent_state("w1").unwrap().unwrap();
+        assert_eq!(r.state, AgentState::NeedsInput);
+        assert!(r.detail.answer_keys.is_empty());
+        l.record_agent_signal("w1", &from_event(HookEvent::PromptSubmit, &json!({})))
+            .unwrap();
+        assert_eq!(state(&l, "w1"), AgentState::Working);
+    }
+
+    #[test]
+    fn agent_state_codex_stop_question_and_idle() {
+        let (_d, l) = setup();
+        agent(&l, "c1", Role::Worker, "codex");
+        l.record_agent_signal("c1", &from_event(HookEvent::SessionStart, &json!({})))
+            .unwrap();
+        assert_eq!(state(&l, "c1"), AgentState::Idle);
+        l.record_agent_signal("c1", &from_event(HookEvent::PreTool, &json!({})))
+            .unwrap();
+        assert_eq!(state(&l, "c1"), AgentState::Working);
+        let ask = json!({"hook_event_name": "Stop",
+                         "last_assistant_message": "Tests pass. Should I open a PR?"});
+        l.record_agent_signal("c1", &from_event(HookEvent::Stop, &ask))
+            .unwrap();
+        let r = l.agent_state("c1").unwrap().unwrap();
+        assert_eq!(r.state, AgentState::NeedsInput);
+        assert_eq!(
+            r.detail.text.as_deref(),
+            Some("Tests pass. Should I open a PR?")
+        );
+        l.record_agent_signal("c1", &from_event(HookEvent::PromptSubmit, &json!({})))
+            .unwrap();
+        let done = json!({"last_assistant_message": "Opened the PR."});
+        l.record_agent_signal("c1", &from_event(HookEvent::Stop, &done))
+            .unwrap();
+        assert_eq!(state(&l, "c1"), AgentState::Idle);
+    }
+
+    #[test]
+    fn agent_state_blocked_task_then_stop() {
+        let (_d, l) = setup();
+        agent(&l, "w1", Role::Worker, "pi");
+        l.add_task(nt("a", &["a/**"])).unwrap();
+        let t = l.next_task("w1").unwrap().unwrap();
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        l.set_status(&t.id, TaskStatus::Blocked, Some("needs the API key"))
+            .unwrap();
+        l.record_agent_signal("w1", &from_event(HookEvent::Stop, &json!({})))
+            .unwrap();
+        let r = l.agent_state("w1").unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Blocked);
+        assert_eq!(r.detail.text.as_deref(), Some("needs the API key"));
+    }
+
+    #[test]
+    fn agent_state_failed_from_liveness_and_exit() {
+        let (_d, l) = setup();
+        agent(&l, "w1", Role::Worker, "claude");
+        agent(&l, "w2", Role::Worker, "claude");
+        l.add_task(nt("a", &["a/**"])).unwrap();
+        let t = l.next_task("w1").unwrap().unwrap();
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        let mut a = l.get_agent("w1").unwrap();
+        a.status = "gone".into();
+        l.register_agent(a).unwrap();
+        let r = l.agent_state("w1").unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Failed);
+        assert!(r.detail.text.unwrap().contains(&t.id));
+        // A non-zero exit reported by a caller is stored (and emitted).
+        l.record_agent_signal("w2", &Signal::Working).unwrap();
+        l.mark_agent_failed("w2", "exited with status 101").unwrap();
+        assert_eq!(state(&l, "w2"), AgentState::Failed);
+        assert_eq!(l.agent_states().unwrap().len(), 2);
+        // Unknown agents are ignored, never an error in the hook path.
+        assert!(l
+            .record_agent_signal("nobody", &Signal::Working)
+            .unwrap()
+            .is_none());
+    }
+}

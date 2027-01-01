@@ -42,6 +42,7 @@ mod opencode;
 mod pi;
 mod qodercli;
 mod qwen;
+pub mod state;
 
 use jg_proto::{Error, HookDecision, HookEvent, HookInput, Result};
 use serde_json::Value;

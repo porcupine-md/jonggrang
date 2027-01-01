@@ -115,7 +115,7 @@ the contract: coordinate before editing it.
 Everything a team shares is in `<project>/.jonggrang/state.db`. Tables:
 `tasks`, `leases`, `bases` (changeset snapshots), `waits`,
 `lease_requests`, `review_lanes`, `review_claims`, `cancels`, `agents`,
-`events`, `usage`, `usage_cursors`, `mem_nodes` (+ FTS5 `mem_fts`) and
+`agent_state` (see [Agent state](#agent-state)), `events`, `usage`, `usage_cursors`, `mem_nodes` (+ FTS5 `mem_fts`) and
 `meta` (cursors, pending kickoffs and wake-ups, hidden agents, workspace of
 each agent). `.jonggrang/` is git-ignored in the project except
 `.jonggrang/memory/`. The event log (`jonggrang events`, NDJSON) is the
@@ -257,7 +257,8 @@ The hook reads token and cost use from each harness's own session file
 Every harness calls one entry point, `jonggrang hook <event> --agent
 <kind>`, with its native JSON on stdin; the reply is in its native format.
 Universal events are `pre_tool`, `post_tool`, `prompt_submit`, `stop` and
-`session_start`.
+`session_start`; `notification` (Claude Code's `Notification` hook) only
+records [agent state](#agent-state).
 
 ```
 native payload ──normalize──▶ HookInput ──decide (policies)──▶ HookDecision ──render──▶ native reply
@@ -288,6 +289,33 @@ native payload ──normalize──▶ HookInput ──decide (policies)──�
   orientation, current task, memory) and heartbeats.
 - Non-security policies fail open on internal errors (a note goes to
   stderr), so a hook bug never stalls an agent.
+
+### Agent state
+
+Every hook of a managed agent also records that agent's state: one row per
+agent in the `agent_state` table (`state`, `since`, `detail: {text,
+answer_keys[]}`), and an `agent.state` event (`state`, `from`, `since`,
+`detail`) on each change, pushed like every other event. The payload is
+turned into a signal in `src/harness/state.rs` and folded in
+`jg_core::agentstate`; an unchanged state costs one read and no write, and
+an error there never fails the hook.
+
+| State | When |
+|---|---|
+| `working` | a prompt or tool call is in flight (`pre_tool`, `post_tool`, `prompt_submit`); this also answers a pending question |
+| `needs_input` | the harness waits for a human: a Claude Code permission prompt (`detail.answer_keys` `1`/`2`/`3`, as its TUI numbers the menu), an MCP elicitation, "waiting for your input" after a turn that never reached Stop (interrupted), or a turn whose last assistant line ends with `?` (Claude Code and Codex send `last_assistant_message` on Stop) |
+| `idle` | the session started, or a turn ended with no pending question |
+| `blocked` | a turn ended and the agent's latest task is blocked (`detail.text`: the block note) |
+| `failed` | the agent's process is gone (`status` `gone`) while it still holds a task (derived on read), or a caller recorded a non-zero exit (`mark_agent_failed`) |
+
+`detail.text` is redacted with the secrets filter and capped at 600
+characters. Claude Code's "waiting for your input" also fires a minute
+after a normal Stop: it keeps `idle`/`blocked`. Codex has no approval or
+notification hook, so a Codex approval shows only on its pane;
+`harness::state::screen_answer_keys` reads the keys (`1`/`2`/`3` from a
+numbered menu, `y`/`n` from a `(y/n)` hint) from pane text. A stale
+`Notification` hook run by an older binary prints "unknown event" on stderr
+and exits 0.
 
 The user-facing rules and the block messages are in
 [How agents are guarded](guards.md) and [Security](security.md); the full
