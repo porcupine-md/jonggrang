@@ -7,6 +7,53 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.51.0] - 2027-01-01
+
+One operator connection now reaches the panes of every candi session in
+its scope, so an app that shows every project on a machine needs only one
+connection. The operator protocol version did not change: the new
+arguments and fields are additions, and a bare pane id with no session
+still means the operator's own session.
+
+### Added
+
+- Operator API: panes across candi sessions. Every pane carries `session`
+  and `qualified_id` (`<session>/<pane>`, e.g. `jg-api/w1:p1`; bare pane
+  ids repeat across sessions). Its `id` stays bare in the operator's own
+  session and is the qualified id in any other, so it always works passed
+  back. Every pane tool (`pane_read`, `pane_send`, `pane_keys`,
+  `pane_split`, `pane_close`, `pane_focus`, `pane_zoom`, `split_resize`)
+  takes either form.
+- `pane_list`, `pane_read`, `pane_send` and `pane_keys` take `session`, or
+  `project` (the candi session that runs it). `pane_list` gains
+  `all_sessions: true`: every session in scope, the own one first, with
+  `unreachable: [{session, error}]` for a session it could not reach.
+- `events_wait` and `events/subscribe` take `session` (or a qualified
+  `pane`, or a single `project`) to watch that session's candi events;
+  those events carry `session` and qualified pane ids. The pane stream
+  takes a qualified id as its `pane`.
+- Scope: the operator's own session, the sessions running a project in
+  its scope (the rules of `projects_list`), and sessions the operator
+  config allows (`operator.sessions` / `--allow-session`). The user's
+  other candi sessions (e.g. `default`) appear only when allowed; anything
+  else is refused with `session <name> is outside this operator's scope`.
+  Another session's candi socket is dialled on first use and cached.
+- In every SDK (Rust `PaneListArgs`/`PaneInfo`/`EventFilter.session`, C,
+  TypeScript `events({session})`, Python `events(session=...)`), and in
+  the e2e scenario `native-client-api` with a second sandbox session.
+
+### Docs
+
+- [Operator MCP](docs/operator-mcp.md#panes-in-other-sessions): new section
+  "Panes in other sessions"; [SDKs](docs/sdk.md).
+
+### Known limits
+
+- A cached socket to another session is dropped only when a call on it
+  fails; the next call dials again.
+- A cursor from a wait on another session starts over (`reset: true`)
+  when reused for a different session.
+
 ## [0.50.0] - 2027-01-01
 
 The desktop P0 APIs: an operator client can read an agent's transcript,
@@ -1873,6 +1920,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.51.0]: https://github.com/porcupine-md/jonggrang/compare/v0.50.0...v0.51.0
 [0.50.0]: https://github.com/porcupine-md/jonggrang/compare/v0.49.0...v0.50.0
 [0.49.0]: https://github.com/porcupine-md/jonggrang/compare/v0.48.0...v0.49.0
 [0.48.0]: https://github.com/porcupine-md/jonggrang/compare/v0.47.0...v0.48.0
