@@ -628,6 +628,7 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
     let names = AgentNames::of(l);
     let tasks = l.list_tasks(None).map_err(fmt_err)?;
     let usage = agent_usage(l)?;
+    let budget = jg_hook::context_budget(l.root());
     let agents: Vec<Value> = l
         .list_agents()
         .map_err(fmt_err)?
@@ -638,10 +639,14 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
                 .iter()
                 .find(|t| t.status.is_active() && t.assignee.as_deref() == Some(a.id.as_str()))
                 .map(|t| t.id.clone());
+            let tokens = context_tokens(a, budget);
             json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "kind": a.kind,
                    "harness": a.kind, "model": m.model, "effort": m.effort,
                    "profile": m.profile, "focus": m.focus,
-                   "status": a.status, "context_used": a.context_used, "pane": a.pane_id,
+                   "status": a.status, "context_used": a.context_used,
+                   "context_tokens": tokens,
+                   "context_budget": tokens.map(|_| budget as u64),
+                   "pane": a.pane_id,
                    "task": task, "last_seen": a.last_seen,
                    "usage": usage.get(&a.id).map(usage_json)})
         })
@@ -673,6 +678,15 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
         "leases": leases,
         "approvals": approvals,
     })))
+}
+
+/// Context tokens a Claude agent has used: `context_used` times the
+/// project's budget, as `jonggrang status --json` (jg-cli board.rs
+/// `context_tokens`) computes it. `None` for other harnesses or when
+/// nothing was reported.
+fn context_tokens(a: &jg_proto::AgentInfo, budget: f32) -> Option<u64> {
+    let c = a.context_used?;
+    (a.kind == "claude").then(|| (c.max(0.0) * budget).round() as u64)
 }
 
 /// Tokens and cost per agent id, summed over its tasks.

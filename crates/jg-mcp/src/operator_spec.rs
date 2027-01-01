@@ -68,6 +68,7 @@ pub const COMMON_ERRORS: &[(&str, &str)] = &[
     ("<tool> denied by the user in candi", "Control mode: the user pressed Esc on the confirm prompt. The action did not run."),
     ("<tool> denied: timed out after <N>s waiting for the user's confirm in candi", "Control mode: no answer within `operator.confirm_timeout`. The action did not run."),
     ("<tool> denied: nobody attached to confirm (…)", "Control mode: no candi client is attached to the session. The action did not run."),
+    ("unsupported: this host's candi (<version>) lacks <method>; upgrade jonggrang on the host", "A tool that forwards a candi API method (e.g. mark_seen's pane.mark_seen) reached a host whose candi is older and does not know the method. Nothing ran."),
     ("unexpected output from jonggrang: …", "The underlying `jonggrang` command printed something that is not its JSON document."),
 ];
 
@@ -111,8 +112,8 @@ pub fn docs() -> Vec<ToolDoc> {
           Always("stops a project's team"), &[]),
         // sessions
         d("host_info", "sessions", "json",
-          "`{host, version, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
-          r#"{"host": "workbox", "version": "0.9.0", "os": "linux", "arch": "x86_64", "uptime_secs": 86400, "mode": "control", "device": "phone (k3x9…)", "paired_devices": ["laptop"]}"#,
+          "`{host, version, path, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
+          r#"{"host": "workbox", "version": "0.9.0", "path": "/home/me/.local/bin/jonggrang", "os": "linux", "arch": "x86_64", "uptime_secs": 86400, "mode": "control", "device": "phone (k3x9…)", "paired_devices": ["laptop"]}"#,
           Never, &[]),
         d("session_list", "sessions", "json",
           "`{scope, sessions: [{name, running, default}]}`: candi sessions on the host and the one in the operator's scope.",
@@ -136,8 +137,8 @@ pub fn docs() -> Vec<ToolDoc> {
           Always("kills a candi session and every pane in it"), &["the default session cannot be deleted", "session <name> is not running or cannot be reached at <socket>: ...", "session_kill denied by the user in candi"]),
         // board
         d("team_status", "board", "json",
-          "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.",
-          r#"{"project": "/home/me/code/app", "tasks": [{"id": "login-form", "title": "Login form", "status": "running", "assignee": "worker-1"}], "agents": [{"id": "a2", "name": "worker-1", "role": "worker", "kind": "claude", "harness": "claude", "model": "opus", "effort": "high", "profile": null, "focus": null, "status": "working", "context_used": 0.38, "pane": "w1:p2", "task": "login-form", "last_seen": 1798786100, "usage": {"input": 1200, "output": 3400, "cache_read": 52000, "cache_write": 8000, "tokens": 64600, "cost_usd": 0.42}}], "leases": [{"glob": "src/login/**", "task": "login-form", "holder": "worker-1"}], "approvals": []}"#,
+          "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.",
+          r#"{"project": "/home/me/code/app", "tasks": [{"id": "login-form", "title": "Login form", "status": "running", "assignee": "worker-1"}], "agents": [{"id": "a2", "name": "worker-1", "role": "worker", "kind": "claude", "harness": "claude", "model": "opus", "effort": "high", "profile": null, "focus": null, "status": "working", "context_used": 0.38, "context_tokens": 76000, "context_budget": 200000, "pane": "w1:p2", "task": "login-form", "last_seen": 1798786100, "usage": {"input": 1200, "output": 3400, "cache_read": 52000, "cache_write": 8000, "tokens": 64600, "cost_usd": 0.42}}], "leases": [{"glob": "src/login/**", "task": "login-form", "holder": "worker-1"}], "approvals": []}"#,
           Never, &[]),
         d("task_list", "board", "json",
           "An array of tasks: id, title, status, assignee, deps (only the ones with `status` when given).",

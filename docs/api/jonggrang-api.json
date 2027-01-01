@@ -52,6 +52,10 @@
         "text": "<tool> denied: nobody attached to confirm (…)"
       },
       {
+        "meaning": "A tool that forwards a candi API method (e.g. mark_seen's pane.mark_seen) reached a host whose candi is older and does not know the method. Nothing ran.",
+        "text": "unsupported: this host's candi (<version>) lacks <method>; upgrade jonggrang on the host"
+      },
+      {
         "meaning": "The underlying `jonggrang` command printed something that is not its JSON document.",
         "text": "unexpected output from jonggrang: …"
       }
@@ -948,10 +952,12 @@
         "name": "team_status",
         "result": {
           "content": "json",
-          "description": "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.",
+          "description": "`{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.",
           "example": {
             "agents": [
               {
+                "context_budget": 200000,
+                "context_tokens": 76000,
                 "context_used": 0.38,
                 "effort": "high",
                 "focus": null,
@@ -1556,7 +1562,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.",
+        "description": "The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.",
         "errors": [],
         "group": "sessions",
         "inputSchema": {
@@ -1573,7 +1579,7 @@
         "name": "host_info",
         "result": {
           "content": "json",
-          "description": "`{host, version, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
+          "description": "`{host, version, path, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
           "example": {
             "arch": "x86_64",
             "device": "phone (k3x9…)",
@@ -1583,6 +1589,7 @@
             "paired_devices": [
               "laptop"
             ],
+            "path": "/home/me/.local/bin/jonggrang",
             "uptime_secs": 86400,
             "version": "0.9.0"
           }

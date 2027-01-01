@@ -91,7 +91,7 @@ typedef struct {
 } jg_session_kill_args;
 int jg_op_session_kill(jg_client *c, const jg_session_kill_args *a, const char **text, size_t *len);
 
-/* host_info: The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it. Modes: read-only, control, full. */
+/* host_info: The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it. Modes: read-only, control, full. */
 int jg_op_host_info(jg_client *c, const char **text, size_t *len);
 
 /* --- board: One project's board: tasks, with the lead's authority. --- */

@@ -348,6 +348,13 @@ pub struct AgentSummary {
     /// Context window used, 0..1.
     #[serde(default)]
     pub context_used: Option<f64>,
+    /// Context tokens used (`context_used` times `context_budget`), as
+    /// `jonggrang status --json` shows it; `None` when unknown.
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
+    /// Tokens that count as 100 % context; `None` when unknown.
+    #[serde(default)]
+    pub context_budget: Option<u64>,
     /// Its candi pane id (see [`PaneInfo`]), when it has one.
     #[serde(default)]
     pub pane: Option<String>,

@@ -53,7 +53,7 @@ pub fn host_info_def() -> ToolSpec {
         read_only: true,
         def: crate::tool(
             "host_info",
-            "The host this operator runs on: host name, jonggrang version, OS and architecture, \
+            "The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, \
              system uptime, and (control and full mode) the names of the tunnel devices paired \
              with it.",
             json!({}),
@@ -112,6 +112,10 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         "Too many calls or too much at once: retry later.",
     ),
     (
+        "unsupported",
+        "The host's candi is older and lacks the candi API method the tool needs: upgrade jonggrang on the host.",
+    ),
+    (
         "failed",
         "Anything else: the underlying command failed (read the text).",
     ),
@@ -123,6 +127,8 @@ pub fn error_code(text: &str) -> &'static str {
     let has = |p: &str| t.contains(p);
     if t.starts_with("unknown tool:") {
         "unknown_tool"
+    } else if t.starts_with("unsupported:") {
+        "unsupported"
     } else if has("runs in read-only mode")
         || has("read-only mode allows")
         || has("candi_call refused: it needs")
@@ -773,7 +779,25 @@ impl<'a> Operator<'a> {
     }
 
     /// One candi socket API call, in the operator's session only.
+    /// A method the host's (older) candi does not know comes back as
+    /// `unsupported: …` ([`unsupported_method`]).
     pub fn candi(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.candi_raw(method, params).map_err(|e| {
+            if !unsupported_method(&e, method) {
+                return e;
+            }
+            let version = self
+                .candi_raw("ping", serde_json::json!({}))
+                .ok()
+                .and_then(|v| v.get("version").and_then(Value::as_str).map(String::from))
+                .unwrap_or_else(|| "unknown version".to_string());
+            format!(
+                "unsupported: this host's candi ({version}) lacks {method}; upgrade jonggrang on the host"
+            )
+        })
+    }
+
+    fn candi_raw(&self, method: &str, params: Value) -> Result<Value, String> {
         match self.candi {
             Some(f) => f(method, params),
             None => crate::operator_candi::live(&self.cfg.session, method, params),
@@ -909,6 +933,7 @@ impl<'a> Operator<'a> {
         let mut v = json!({
             "host": host_name(),
             "version": env!("CARGO_PKG_VERSION"),
+            "path": exe_path(),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "uptime_secs": uptime_secs(),
@@ -1328,4 +1353,19 @@ pub fn serve_stdio(cfg: OperatorConfig) -> std::io::Result<()> {
     });
     let mut output = std::io::stdout();
     op.serve_channel(&rx, &mut output)
+}
+
+/// Whether candi refused `method` because it does not know it: an older
+/// candi fails to parse the request with serde's ``unknown variant
+/// `<method>`, expected one of …``.
+pub(crate) fn unsupported_method(err: &str, method: &str) -> bool {
+    err.contains(&format!("unknown variant `{method}`"))
+}
+
+/// The running jonggrang binary, canonicalized (host_info's `path`);
+/// `None` when the OS does not tell.
+fn exe_path() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    Some(exe.display().to_string())
 }

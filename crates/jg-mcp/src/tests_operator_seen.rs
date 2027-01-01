@@ -315,3 +315,50 @@ fn operator_scoped_mark_seen_does_not_cover_other_projects_toasts() {
     assert_eq!(unseen, ["beta done"]);
     crate::operator_events::set_host_log(None);
 }
+
+#[test]
+fn operator_candi_method_an_older_host_lacks_is_unsupported() {
+    // An older candi fails to parse a request whose method it does not
+    // know: serde's `unknown variant` with the whole method list.
+    let fake = Fake::new();
+    let old = |m: &str, p: Value| {
+        match m {
+        "pane.mark_seen" => Err(format!(
+            "candi {m}: invalid_request: invalid request: unknown variant `{m}`, expected one of `ping`, `pane.list`, `pane.read` at line 1 column 52"
+        )),
+        "ping" => Ok(json!({"type": "pong", "version": "0.48.0", "protocol": 3})),
+        "pane.read" => Err("candi pane.read: pane_not_found: no pane w9:p1".into()),
+        _ => fake.call(m, p),
+    }
+    };
+    let r = cli_for(vec![]);
+    let op = Operator::new(cfg(Mode::Control, vec![]), &r).with_candi(&old);
+    let e = op
+        .call("mark_seen", &args(json!({"pane": "w1:p1"})))
+        .unwrap_err();
+    assert_eq!(
+        e,
+        "unsupported: this host's candi (0.48.0) lacks pane.mark_seen; upgrade jonggrang on the host"
+    );
+    // Other errors pass through unchanged.
+    let e = op
+        .candi("pane.read", json!({"pane_id": "w9:p1"}))
+        .unwrap_err();
+    assert!(e.contains("pane_not_found"), "{e}");
+    // A method named only in the expected list is not the unknown one.
+    assert!(!unsupported_method(
+        "unknown variant `nope`, expected one of `pane.mark_seen`",
+        "pane.mark_seen"
+    ));
+
+    // No version from ping: still unsupported, with the version unknown.
+    let older = |m: &str, _p: Value| -> Result<Value, String> {
+        Err(format!("unknown variant `{m}`, expected one of `x`"))
+    };
+    let op = Operator::new(cfg(Mode::Control, vec![]), &r).with_candi(&older);
+    let e = op.candi("pane.mark_seen", json!({})).unwrap_err();
+    assert!(
+        e.starts_with("unsupported: this host's candi (unknown version) lacks pane.mark_seen"),
+        "{e}"
+    );
+}

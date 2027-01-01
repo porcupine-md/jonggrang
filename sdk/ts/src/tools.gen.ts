@@ -1656,7 +1656,7 @@ export abstract class ToolMethods {
    * A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.
    *
    * Tool `team_status`; modes: read-only, control, full.
-   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
+   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
    */
   teamStatus(args?: TeamStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("team_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1773,10 +1773,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+   * The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
    *
    * Tool `host_info`; modes: read-only, control, full.
-   * @returns `{host, version, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+   * @returns `{host, version, path, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
    */
   hostInfo(args?: HostInfoArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("host_info", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

@@ -1473,15 +1473,17 @@ class AsyncTools:
         return await self._tool('grep', {'fixed': fixed, 'ignore_case': ignore_case, 'max': max, 'path': path, 'pattern': pattern, 'project': project}, True, True)
 
     async def host_info(self) -> Any:
-        """The host this operator runs on: host name, jonggrang version, OS and
-        architecture, system uptime, and (control and full mode) the names of the tunnel
-        devices paired with it.
+        """The host this operator runs on: host name, jonggrang version and binary path, OS
+        and architecture, system uptime, and (control and full mode) the names of the
+        tunnel devices paired with it.
 
-        Returns: `{host, version, os, arch, uptime_secs, mode, device?,
-        paired_devices?}`: the host's name, its jonggrang version, OS and architecture,
-        system uptime in seconds (`null` where the OS does not tell), the operator's
-        mode; in control and full mode also this tunnel device (`device`, when the call
-        comes over the tunnel) and the names of the other paired devices.
+        Returns: `{host, version, path, os, arch, uptime_secs, mode, device?,
+        paired_devices?}`: the host's name, its jonggrang version, `path`: the running
+        jonggrang binary (canonical absolute path; `null` where the OS does not tell),
+        OS and architecture, system uptime in seconds (`null` where the OS does not
+        tell), the operator's mode; in control and full mode also this tunnel device
+        (`device`, when the call comes over the tunnel) and the names of the other
+        paired devices.
 
         Modes: read-only, control, full.
         """
@@ -2456,11 +2458,14 @@ class AsyncTools:
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
         status, assignee, deps), agents (id, name, role, kind and harness (both the
         harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
-        was started, status, context_used 0..1, pane: its candi pane id or null, task:
-        its current (claimed, running or waiting) task or null, last_seen unix seconds,
-        usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over
-        its tasks, or null before any was recorded; cost_usd null when the harness gives
-        no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
+        was started, status, context_used 0..1, context_tokens (tokens used:
+        context_used × context_budget, as `jonggrang status --json`) and context_budget
+        (the tokens that count as 100 %), both null when unknown (no report yet, or a
+        harness other than claude), pane: its candi pane id or null, task: its current
+        (claimed, running or waiting) task or null, last_seen unix seconds, usage:
+        `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its
+        tasks, or null before any was recorded; cost_usd null when the harness gives no
+        cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
         review_list shows them.
 
         Modes: read-only, control, full.
@@ -3091,15 +3096,17 @@ class SyncTools:
         return self._run(self._op.grep(fixed=fixed, ignore_case=ignore_case, max=max, path=path, pattern=pattern, project=project))
 
     def host_info(self) -> Any:
-        """The host this operator runs on: host name, jonggrang version, OS and
-        architecture, system uptime, and (control and full mode) the names of the tunnel
-        devices paired with it.
+        """The host this operator runs on: host name, jonggrang version and binary path, OS
+        and architecture, system uptime, and (control and full mode) the names of the
+        tunnel devices paired with it.
 
-        Returns: `{host, version, os, arch, uptime_secs, mode, device?,
-        paired_devices?}`: the host's name, its jonggrang version, OS and architecture,
-        system uptime in seconds (`null` where the OS does not tell), the operator's
-        mode; in control and full mode also this tunnel device (`device`, when the call
-        comes over the tunnel) and the names of the other paired devices.
+        Returns: `{host, version, path, os, arch, uptime_secs, mode, device?,
+        paired_devices?}`: the host's name, its jonggrang version, `path`: the running
+        jonggrang binary (canonical absolute path; `null` where the OS does not tell),
+        OS and architecture, system uptime in seconds (`null` where the OS does not
+        tell), the operator's mode; in control and full mode also this tunnel device
+        (`device`, when the call comes over the tunnel) and the names of the other
+        paired devices.
 
         Modes: read-only, control, full.
         """
@@ -4074,11 +4081,14 @@ class SyncTools:
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
         status, assignee, deps), agents (id, name, role, kind and harness (both the
         harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
-        was started, status, context_used 0..1, pane: its candi pane id or null, task:
-        its current (claimed, running or waiting) task or null, last_seen unix seconds,
-        usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over
-        its tasks, or null before any was recorded; cost_usd null when the harness gives
-        no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
+        was started, status, context_used 0..1, context_tokens (tokens used:
+        context_used × context_budget, as `jonggrang status --json`) and context_budget
+        (the tokens that count as 100 %), both null when unknown (no report yet, or a
+        harness other than claude), pane: its candi pane id or null, task: its current
+        (claimed, running or waiting) task or null, last_seen unix seconds, usage:
+        `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its
+        tasks, or null before any was recorded; cost_usd null when the harness gives no
+        cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
         review_list shows them.
 
         Modes: read-only, control, full.

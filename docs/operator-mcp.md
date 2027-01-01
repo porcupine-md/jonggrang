@@ -821,16 +821,22 @@ exist.
   machine-readable code: `unknown_tool`, `mode`, `confirm_denied`,
   `confirm_timeout`, `confirm_nobody`, `project_not_found`,
   `project_ambiguous`, `no_board`, `out_of_scope`, `refused`,
-  `bad_argument`, `not_found`, `rate_limited`, `failed` (the table is
-  `ERROR_CODES` in crates/jg-mcp/src/operator.rs). The text stays the
-  same; show it to the user.
+  `bad_argument`, `not_found`, `rate_limited`, `unsupported`, `failed`
+  (the table is `ERROR_CODES` in crates/jg-mcp/src/operator.rs). The text
+  stays the same; show it to the user.
+- `unsupported`: a tool that forwards a candi API method (e.g.
+  mark_seen's `pane.mark_seen`) reached a host whose candi is older and
+  does not know the method. The text is `unsupported: this host's candi
+  (<version>) lacks <method>; upgrade jonggrang on the host`; nothing
+  ran.
 - When a control-mode call starts waiting for the user's confirm, the
   server first sends the notification
   `notifications/jonggrang/confirm_pending` `{id, request, tool, why,
   secs}` (`request`: the JSON-RPC id of the waiting `tools/call`). The
   result then carries `jonggrang.confirm: {id, outcome}`. `id` is also the
   id of the `host.confirm_pending` / `host.confirm_resolved` events.
-- `host_info` (every mode): host name, jonggrang version, OS, arch,
+- `host_info` (every mode): host name, jonggrang version, the running
+  jonggrang binary's canonical `path`, OS, arch,
   uptime; in control and full mode also this tunnel device and the names of
   the other paired devices (names only).
 - The host tools (group `host`) are read-only views of the host's own

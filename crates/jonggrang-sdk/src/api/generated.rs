@@ -1276,7 +1276,7 @@ impl Call<'_, ReviewRejectArgs> {
     }
 }
 
-/// The arguments of `host_info` (sessions): The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+/// The arguments of `host_info` (sessions): The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct HostInfoArgs {}
@@ -4564,7 +4564,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, SessionKillArgs::new(session))
     }
 
-    /// `host_info`: The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+    /// `host_info`: The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
     ///
     /// Modes: read-only, control, full.
     pub fn host_info(&self) -> Call<'a, HostInfoArgs> {

@@ -158,6 +158,7 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | `<tool> denied by the user in candi` | Control mode: the user pressed Esc on the confirm prompt. The action did not run. |
 | `<tool> denied: timed out after <N>s waiting for the user's confirm in candi` | Control mode: no answer within `operator.confirm_timeout`. The action did not run. |
 | `<tool> denied: nobody attached to confirm (…)` | Control mode: no candi client is attached to the session. The action did not run. |
+| `unsupported: this host's candi (<version>) lacks <method>; upgrade jonggrang on the host` | A tool that forwards a candi API method (e.g. mark_seen's pane.mark_seen) reached a host whose candi is older and does not know the method. Nothing ran. |
 | `unexpected output from jonggrang: …` | The underlying `jonggrang` command printed something that is not its JSON document. |
 
 ## Events
@@ -669,18 +670,18 @@ Errors besides the [common ones](#common-errors):
 
 ### `host_info`
 
-The host this operator runs on: host name, jonggrang version, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
 
 No parameters.
 
-**Result** (json): `{host, version, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+**Result** (json): `{host, version, path, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"host_info"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"arch\": \"x86_64\",\n  \"device\": \"phone (k3x9…)\",\n  \"host\": \"workbox\",\n  \"mode\": \"control\",\n  \"os\": \"linux\",\n  \"paired_devices\": [\n    \"laptop\"\n  ],\n  \"uptime_secs\": 86400,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"arch\": \"x86_64\",\n  \"device\": \"phone (k3x9…)\",\n  \"host\": \"workbox\",\n  \"mode\": \"control\",\n  \"os\": \"linux\",\n  \"paired_devices\": [\n    \"laptop\"\n  ],\n  \"path\": \"/home/me/.local/bin/jonggrang\",\n  \"uptime_secs\": 86400,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -695,6 +696,7 @@ The result text, parsed:
   "paired_devices": [
     "laptop"
   ],
+  "path": "/home/me/.local/bin/jonggrang",
   "uptime_secs": 86400,
   "version": "0.9.0"
 }
@@ -715,11 +717,11 @@ A project's board as JSON: tasks, agents, leases and tasks awaiting approval wit
 |---|---|---|---|
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
+**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"team_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 76000,\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -728,6 +730,8 @@ The result text, parsed:
 {
   "agents": [
     {
+      "context_budget": 200000,
+      "context_tokens": 76000,
       "context_used": 0.38,
       "effort": "high",
       "focus": null,

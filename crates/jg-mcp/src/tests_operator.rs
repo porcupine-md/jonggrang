@@ -1069,6 +1069,10 @@ fn initialize_reports_the_granted_mode_and_refusals_carry_codes() {
     let info: Value =
         serde_json::from_str(lines[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    // path: the running binary (here the test binary), canonical.
+    let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    assert_eq!(info["path"], exe.display().to_string());
+    assert!(std::path::Path::new(info["path"].as_str().unwrap()).is_absolute());
     assert_eq!(info["os"], std::env::consts::OS);
     assert_eq!(info["mode"], "read-only");
     assert!(info.get("paired_devices").is_none(), "{info}");
@@ -1187,6 +1191,10 @@ fn refusal_texts_map_to_codes() {
         ("wait must be a whole number of seconds", "bad_argument"),
         ("no task x", "not_found"),
         ("cannot run git: boom", "failed"),
+        (
+            "unsupported: this host's candi (0.48.0) lacks pane.mark_seen; upgrade jonggrang on the host",
+            "unsupported",
+        ),
     ] {
         assert_eq!(error_code(text), code, "{text}");
     }
@@ -1289,6 +1297,10 @@ fn team_status_shows_agent_task_model_usage_and_review_list_the_queue() {
     assert_eq!(w["usage"]["output"], 20);
     assert_eq!(w["usage"]["tokens"], 170);
     assert_eq!(w["usage"]["cost_usd"], 0.5);
+    // As `jonggrang status --json`: context_used × the project's budget.
+    let budget = jg_hook::context_budget(&a) as u64;
+    assert_eq!(w["context_budget"], budget);
+    assert_eq!(w["context_tokens"], (budget as f64 * 0.25).round() as u64);
     let r = agents.iter().find(|x| x["id"] == "r1").unwrap();
     assert_eq!(r["task"], Value::Null);
     assert_eq!(r["usage"], Value::Null);
