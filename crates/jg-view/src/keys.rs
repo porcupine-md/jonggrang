@@ -545,6 +545,7 @@ pub const BOARD_ACTIONS: &[Action] = &[
     a("block", &[c('b')], &["board"]),
     a("links", &[c('l')], &["board"]),
     a("memory", &[c('m')], &["board"]),
+    a("peers", &[c('p')], &["board"]),
     a("prev_agent", &[c('[')], &["board"]),
     a("next_agent", &[c(']')], &["board"]),
     a("add_agent", &[c('a')], &["board"]),

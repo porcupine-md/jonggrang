@@ -1,0 +1,24 @@
+ PEERS   2 peer(s) · read-only: pair, scope and revoke with `jonggrang peer`
+ NAME           MODE here / there     TRANSPORT ONLINE    QUEUED EXPIRED  STATE
+ @bob           read-only / control   iroh      yes/iroh       2       1  active
+     scope api +agents / there: web +agents
+     agents lead@bob (lead, idle), worker-1@bob (worker, busy)
+ @carol         -                     lite      no             0       0  removing (revoke pending)
+     scope -
+
+ PROXY TASKS
+   2m to   users-schema@bob         running   Users schema
+   2m from login@bob                accepted  Login page  → login-b
+   2m to   deploy@carol             refused   Deploy  (not here)
+
+ PEER LOG (last 12)
+   5m connect    bob (bbbbbbbb) peer
+   1m revoke     carol (cccccccc) peer
+
+
+
+
+
+
+
+ j/k scroll · space/b page · g/G top/end · Esc back · q quit

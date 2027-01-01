@@ -130,11 +130,16 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
 - **Hardening**: task offers that would lease paths outside the project
   are refused back to the sender and logged; board reads are limited to
   30 a minute per peer and their titles redacted ([Security](#security)).
+- **Board peers view**: `p` in `jonggrang board` (only when this server
+  has a peer) shows each peer's mode, scope, transport, online state,
+  queued and expired counts, state and shared agents, the proxy tasks
+  delegated to or from peers and the last `peer log` lines; read-only
+  ([Keybindings: Peers view](keybindings.md#peers-view)).
 
 Still open:
 
-- No `peers` tab in the board, and the browser and SDK clients do not
-  speak `peer` ([Open questions](#open-questions)).
+- The browser and SDK clients do not speak `peer`
+  ([Open questions](#open-questions)).
 
 ## Try it on one machine
 
@@ -511,7 +516,11 @@ board; `--watch` redraws both):
   jonggrang does not serve boards (upgrade it)`; messages and tasks still
   work.
 
-The board gets a `peers` tab later (not built yet).
+The interactive board has a read-only **peers view** (`p`, shown only
+when this server has a peer): each peer's mode, scope, transport, online
+state, queued and expired counts, state and shared agents, the proxy tasks
+delegated to or from peers, and the last `peer log` lines. See
+[Keybindings: Peers view](keybindings.md#peers-view).
 
 ## Commands and tools
 

@@ -10,6 +10,7 @@ use crate::project::Project;
 use crate::style::{now, trunc};
 use jg_proto::*;
 
+mod peers;
 mod theme;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode, KeyEvent,
@@ -49,6 +50,9 @@ pub struct Data {
     pub touched: Vec<String>,
     /// Reviewers' claims on tasks awaiting approval (`review_next`).
     pub claims: Vec<ReviewClaim>,
+    /// The PEERS view's data (`p`); `None`: this server has no peer, so
+    /// the view and its key are hidden.
+    pub peers: Option<std::sync::Arc<peers::PeersData>>,
 }
 
 impl Data {
@@ -82,6 +86,7 @@ impl Data {
             now: now(),
             touched: Vec::new(),
             claims: Vec::new(),
+            peers: None,
         }
     }
 }
@@ -96,6 +101,10 @@ pub enum View {
         view: Box<DiffView>,
     },
     Links {
+        scroll: usize,
+    },
+    /// Paired servers, proxy tasks and the peer log (`p`), read-only.
+    Peers {
         scroll: usize,
     },
     /// Project memory: current nodes, newest first (`m`).
@@ -288,6 +297,7 @@ const BOARD_HINTS: &[Hint] = &[
     ("b", "block", "block"),
     ("l", "links", "links"),
     ("m", "memory", "mem"),
+    ("p", "peers", "peers"),
     ("a", "add agent", "add"),
     ("x", "stop agent", "stop"),
     ("n", "rename", "ren"),
@@ -301,6 +311,14 @@ const BOARD_HINTS: &[Hint] = &[
 fn board_hints() -> Vec<Hint> {
     let m = jg_view::keys::board();
     BOARD_HINTS.iter().map(|h| m.hint("board", *h)).collect()
+}
+/// [`board_hints`] for this frame: `peers` only when there is a peer.
+fn board_hints_for(d: &Data) -> Vec<Hint> {
+    let mut h = board_hints();
+    if d.peers.is_none() {
+        h.retain(|x| x.2 != "peers");
+    }
+    h
 }
 const MEMORY_HINTS: &[Hint] = &[
     ("j/k", "select", "sel"),
@@ -329,6 +347,7 @@ pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
     match &ui.view {
         View::Diff { task, view } => draw_diff(f, area, d, task, view),
         View::Links { scroll } => draw_links(f, area, d, *scroll),
+        View::Peers { scroll } => draw_peers(f, area, d, *scroll),
         View::Memory { nodes, sel } => draw_memory(f, area, d, nodes, *sel),
         View::MemNode { nodes, sel, scroll } => {
             if let Some(n) = nodes.get(*sel) {
@@ -348,7 +367,7 @@ pub fn draw(f: &mut Frame, d: &Data, ui: &Ui) {
 }
 
 fn draw_board(f: &mut Frame, area: Rect, d: &Data, ui: &Ui) {
-    let hint = hints(&board_hints(), area.width);
+    let hint = hints(&board_hints_for(d), area.width);
     let done = board::all_done(&d.snap.tasks);
     let deadlock = d.snap.deadlock(d.now);
     let [head, banner, body, status, foot] = Layout::vertical([
@@ -502,7 +521,7 @@ fn draw_header(f: &mut Frame, r: Rect, d: &Data, alert: Option<&(String, bool)>)
 /// Tasks, agents, link, recent (and on narrow panes a short detail strip).
 /// Agent row under a right-click, if the click landed on one.
 fn agent_at(area: Rect, d: &Data, sel: Option<usize>, col: u16, row: u16) -> Option<usize> {
-    let hint_h = hints(&board_hints(), area.width).len() as u16;
+    let hint_h = hints(&board_hints_for(d), area.width).len() as u16;
     let banner = u16::from(
         board::all_done(&d.snap.tasks)
             || d.snap.deadlock(d.now).is_some()
@@ -1408,6 +1427,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("b", "block task (tells its worker)"),
         ("l", "link messages"),
         ("m", "project memory"),
+        ("p", "peers (when this server has one)"),
         ("[ / ]", "select agent"),
         ("a", "add an agent (a form)"),
         ("x", "stop the selected agent"),
@@ -1686,6 +1706,22 @@ fn draw_links(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
     pager(f, area, head, body, scroll);
 }
 
+/// PEERS view (`p`): see [`peers`].
+fn draw_peers(f: &mut Frame, area: Rect, d: &Data, scroll: usize) {
+    let Some(pd) = d.peers.as_deref() else {
+        let head = Line::styled(" PEERS ", theme::on(theme::accent()).bold());
+        let body = vec![Line::styled(" no peers any more", dim())];
+        return pager(f, area, head, body, scroll);
+    };
+    pager(
+        f,
+        area,
+        peers::title(pd),
+        peers::body(pd, d.now, area.width),
+        scroll,
+    );
+}
+
 fn mem_kind_color(kind: &str) -> Color {
     match kind {
         "decision" => theme::accent(),
@@ -1844,6 +1880,7 @@ fn gather(
     log: Vec<(i64, String)>,
     round: &crate::engine::Round,
     ui: &Ui,
+    peers: Option<std::sync::Arc<peers::PeersData>>,
 ) -> anyhow::Result<Data> {
     let snap = board::snapshot(p, 40)?;
     let sel_id = ui
@@ -1871,6 +1908,7 @@ fn gather(
         now: now(),
         touched,
         claims: p.ledger.review_claims()?,
+        peers,
     })
 }
 
@@ -1931,7 +1969,9 @@ fn move_sel(d: &Data, ui: &mut Ui, to: impl FnOnce(usize, usize) -> usize) {
 
 fn scroll_of(view: &mut View) -> Option<&mut usize> {
     match view {
-        View::Links { scroll } | View::MemNode { scroll, .. } => Some(scroll),
+        View::Links { scroll } | View::Peers { scroll } | View::MemNode { scroll, .. } => {
+            Some(scroll)
+        }
         _ => None,
     }
 }
@@ -2042,6 +2082,10 @@ fn handle_key(p: &Project, d: &Data, ui: &mut Ui, k: KeyEvent) -> Flow {
                 scroll: usize::MAX / 2,
             }
         }
+        KeyCode::Char('p') => match d.peers {
+            Some(_) => ui.view = View::Peers { scroll: 0 },
+            None => ui.flash("no peers: pair one with `jonggrang peer invite` / `peer add`"),
+        },
         KeyCode::Char('d') => {
             // In the session: the `changes` tab shows the task's commit.
             let jumped = sel
@@ -2615,8 +2659,11 @@ pub fn run(p: &Project, interval: u64) -> anyhow::Result<i32> {
     let exe = me.path().to_path_buf();
     let status = Mutex::new(Status::new());
     let (tx, rx) = mpsc::channel();
+    let peer_data = peers::Shared::default();
     std::thread::scope(|s| {
         let st = &status;
+        let pd = &peer_data;
+        s.spawn(move || peers::collector(&p.ledger, pd));
         s.spawn(move || {
             let enabled = || crate::restale::self_enabled(&p.root);
             ticker(
@@ -2629,8 +2676,11 @@ pub fn run(p: &Project, interval: u64) -> anyhow::Result<i32> {
                 &enabled,
             );
         });
-        let res = ui_loop(p, interval, &tx, &status, &exe);
+        let res = ui_loop(p, interval, &tx, &status, &exe, &peer_data);
         let _ = tx.send(Cmd::Stop);
+        peer_data
+            .stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         res
     })
 }
@@ -2642,6 +2692,7 @@ fn ui_loop(
     tx: &mpsc::Sender<Cmd>,
     status: &Mutex<Status>,
     exe: &std::path::Path,
+    peer_data: &peers::Shared,
 ) -> anyhow::Result<i32> {
     let mut ui = Ui::default();
     // Outlives event_loop: after a failed re-exec the board comes back
@@ -2650,7 +2701,9 @@ fn ui_loop(
     loop {
         let mut term = ratatui::init();
         let _ = execute!(std::io::stdout(), EnableMouseCapture);
-        let res = event_loop(&mut term, p, interval, tx, status, &mut ui, &mut data);
+        let res = event_loop(
+            &mut term, p, interval, tx, status, peer_data, &mut ui, &mut data,
+        );
         let _ = execute!(std::io::stdout(), DisableMouseCapture);
         ratatui::restore();
         match res? {
@@ -2881,12 +2934,14 @@ fn round_of(st: &Status) -> crate::engine::Round {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the board's shared state, one each
 fn event_loop(
     term: &mut ratatui::DefaultTerminal,
     p: &Project,
     interval: Duration,
     tx: &mpsc::Sender<Cmd>,
     status: &Mutex<Status>,
+    peer_data: &peers::Shared,
     ui: &mut Ui,
     data: &mut Data,
 ) -> anyhow::Result<Exit> {
@@ -2895,7 +2950,7 @@ fn event_loop(
             let st = lock(status);
             (round_of(&st), st.log.clone())
         };
-        gather(p, log, &round, ui)
+        gather(p, log, &round, ui, peer_data.get())
     };
     let mut note = |s: String| {
         let _ = tx.send(Cmd::Note(s));
@@ -2926,6 +2981,7 @@ fn event_loop(
             match event::read()? {
                 TermEvent::Key(k) if k.kind == KeyEventKind::Press => {
                     flow = handle_key(p, data, ui, k);
+                    peer_data.opened(matches!(ui.view, View::Peers { .. }));
                     dirty = true;
                 }
                 TermEvent::Mouse(m)
@@ -3452,6 +3508,7 @@ mod tests {
                 since: NOW - 120,
                 lane: "code".into(),
             }],
+            peers: None,
         }
     }
 
@@ -4201,6 +4258,132 @@ mod tests {
             Keymap::defaults("viewer", VIEWER_ACTIONS),
         );
         assert_eq!(board_hints(), BOARD_HINTS.to_vec(), "defaults unchanged");
+    }
+
+    fn peers_data() -> peers::PeersData {
+        use jg_core::peertask::{Offer, PeerTask};
+        let pt = |dir: &str, id: &str, peer: &str, status: &str, title: &str| PeerTask {
+            dir: dir.into(),
+            peer: peer.repeat(8),
+            peer_name: peer.into(),
+            task_id: id.into(),
+            local_id: if dir == "in" {
+                format!("{id}-b")
+            } else {
+                String::new()
+            },
+            project: String::new(),
+            offer: Offer {
+                id: id.into(),
+                title: title.into(),
+                ..Offer::default()
+            },
+            status: status.into(),
+            reason: if status == "refused" {
+                "not here".into()
+            } else {
+                String::new()
+            },
+            result: None,
+            last_sent: String::new(),
+            by: "lead".into(),
+            at: NOW - 600,
+            updated: NOW - 120,
+        };
+        peers::PeersData {
+            rows: vec![
+                peers::PeerRow {
+                    name: "bob".into(),
+                    granted: "read-only".into(),
+                    received: "control".into(),
+                    scope: "api +agents / there: web +agents".into(),
+                    transport: "iroh".into(),
+                    online: "yes/iroh".into(),
+                    state: "active".into(),
+                    queued: 2,
+                    expired: 1,
+                    agents: Some("lead@bob (lead, idle), worker-1@bob (worker, busy)".into()),
+                },
+                peers::PeerRow {
+                    name: "carol".into(),
+                    scope: "-".into(),
+                    transport: "lite".into(),
+                    online: "no".into(),
+                    state: "removing (revoke pending)".into(),
+                    ..Default::default()
+                },
+            ],
+            tasks: vec![
+                pt("out", "users-schema", "bob", "running", "Users schema"),
+                pt("in", "login", "bob", "accepted", "Login page"),
+                pt("out", "deploy", "carol", "refused", "Deploy"),
+            ],
+            log: vec![
+                (NOW - 300, "connect    bob (bbbbbbbb) peer".into()),
+                (NOW - 60, "revoke     carol (cccccccc) peer".into()),
+            ],
+        }
+    }
+
+    /// The PEERS view: one row per peer (mode, transport, online, queued /
+    /// expired, state, scope, shared agents), proxy tasks both ways, the
+    /// peer log.
+    #[test]
+    fn peers_view_snapshot() {
+        let mut d = data();
+        d.peers = Some(std::sync::Arc::new(peers_data()));
+        let ui = Ui {
+            view: View::Peers { scroll: 0 },
+            ..Ui::default()
+        };
+        let out = render(&d, &ui, 110, 24);
+        for want in [
+            "PEERS",
+            "@bob",
+            "read-only / control",
+            "yes/iroh",
+            "removing (revoke pending)",
+            "api +agents / there: web +agents",
+            "lead@bob (lead, idle)",
+            "users-schema@bob",
+            "from login@bob",
+            "→ login-b",
+            "(not here)",
+            "PEER LOG",
+            "revoke     carol",
+        ] {
+            assert!(out.contains(want), "missing {want:?}:\n{out}");
+        }
+        snapshot("board_peers_110", &out);
+    }
+
+    /// `p` and its hint exist only when this server has a peer; Esc goes
+    /// back to the board.
+    #[test]
+    fn peers_key_only_with_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let mut d = data();
+        let mut ui = Ui::default();
+        assert!(!board_hints_for(&d).iter().any(|h| h.2 == "peers"));
+        assert!(!render(&d, &ui, 200, 34).contains("p peers"));
+        handle_key(&p, &d, &mut ui, key('p'));
+        assert_eq!(ui.view, View::Board);
+        assert!(ui.flash.as_deref().unwrap_or("").contains("no peers"));
+        d.peers = Some(std::sync::Arc::new(peers_data()));
+        assert!(board_hints_for(&d).iter().any(|h| h.2 == "peers"));
+        handle_key(&p, &d, &mut ui, key('p'));
+        assert_eq!(ui.view, View::Peers { scroll: 0 });
+        handle_key(&p, &d, &mut ui, key('j'));
+        assert_eq!(ui.view, View::Peers { scroll: 1 });
+        handle_key(
+            &p,
+            &d,
+            &mut ui,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        );
+        assert_eq!(ui.view, View::Board);
     }
 
     /// Esc on the task list leaves the board running: a stray Esc from a

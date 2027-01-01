@@ -884,6 +884,44 @@ fn row(p: &Peer, live: Option<&Value>, daemon: bool, now: u64) -> Value {
     })
 }
 
+/// A [`rows`] row's ONLINE column: `yes/<transport>`, `no`, or `daemon?`
+/// (the tunnel daemon is not running, so nobody knows).
+pub fn online_text(r: &Value) -> String {
+    match (r["daemon"].as_bool(), r["online"].as_str()) {
+        (Some(false), _) => "daemon?".to_string(),
+        (_, Some(t)) => format!("yes/{t}"),
+        _ => "no".to_string(),
+    }
+}
+
+/// A [`rows`] row's SCOPE column: the projects here it may see (`-`:
+/// none), `+agents` when we share ours, then ` / there: …` with what it
+/// lets us see there. The board's peers view shows the same text.
+pub fn scope_text(r: &Value) -> String {
+    let list = |v: &Value| {
+        let a: Vec<&str> = v
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if a.is_empty() {
+            "-".to_string()
+        } else {
+            a.join(",")
+        }
+    };
+    let mut scope = list(&r["projects"]);
+    if r["agents"] == true {
+        scope.push_str(" +agents");
+    }
+    if r["received_projects"].is_array() {
+        scope.push_str(&format!(" / there: {}", list(&r["received_projects"])));
+        if r["received_agents"] == true {
+            scope.push_str(" +agents");
+        }
+    }
+    scope
+}
+
 fn list_text(rows: &[Value]) -> String {
     if rows.is_empty() {
         return "no peers (`jonggrang peer invite` on one server, `peer add` on the other)".into();
@@ -893,40 +931,8 @@ fn list_text(rows: &[Value]) -> String {
         "NAME", "ID", "GRANTED", "RECEIVED", "TRANSPORT", "ONLINE", "QUEUED", "SCOPE"
     )];
     for r in rows {
-        let online = match (r["daemon"].as_bool(), r["online"].as_str()) {
-            (Some(false), _) => "daemon?".to_string(),
-            (_, Some(t)) => format!("yes/{t}"),
-            _ => "no".to_string(),
-        };
-        let mut scope = r["projects"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
-        if scope.is_empty() {
-            scope = "-".into();
-        }
-        if r["agents"] == true {
-            scope.push_str(" +agents");
-        }
-        if let Some(there) = r["received_projects"].as_array() {
-            let there: Vec<&str> = there.iter().filter_map(Value::as_str).collect();
-            scope.push_str(&format!(
-                " / there: {}",
-                if there.is_empty() {
-                    "-".to_string()
-                } else {
-                    there.join(",")
-                }
-            ));
-            if r["received_agents"] == true {
-                scope.push_str(" +agents");
-            }
-        }
+        let online = online_text(r);
+        let mut scope = scope_text(r);
         if r["state"] != "active" {
             scope.push_str(&format!(" ({})", r["state"].as_str().unwrap_or("")));
         }

@@ -147,7 +147,7 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 | Key | Action |
 |---|---|
 | `j` / `k` | select a task (`g` / `G` first / last) |
-| mouse wheel | same as `j` / `k`. In a diff, links or memory it scrolls. |
+| mouse wheel | same as `j` / `k`. In a diff, links, peers or memory it scrolls. |
 | right-click | agent menu for the agent row under the pointer |
 | Enter | jump to that worker's pane |
 | `d` | the selected task's commit in the [`changes` tab](files-and-git.md#changes); outside the session its diff (`jonggrang diff t1`) in the [diff viewer](files-and-git.md#diffs): `]` / `[` file, `n` / `N` hunk, `⏎` fold, `s` split, `f` file list, `v` select lines and `c` comment for the lead, `Esc` back |
@@ -159,6 +159,7 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 | `b` | block the task and tell its worker |
 | `l` | link messages |
 | `m` | project memory (Enter shows a node) |
+| `p` | [peers view](#peers-view), only when this server has a peer (the hint bar shows `p` then) |
 | `[` / `]` | select an agent (▸) |
 | `a` | add an agent: role, harness, name, tab (`agent add --save`) |
 | `x` | stop the selected agent, after a confirm (`agent stop`) |
@@ -172,6 +173,30 @@ keeps the order tasks were added, oldest first, so scripts get a stable list.
 
 `f` and `D` only work inside the candi session; the board will not take over
 its own terminal.
+
+### Peers view
+
+`p` opens the board's **peers** view when this server has at least one
+[peer](peers.md); with none, the key only says how to pair one. It is
+read-only: pair, change the mode or scope and revoke with `jonggrang peer`.
+It scrolls like the links view (`j` / `k`, space / `b`, `g` / `G`, `Esc`
+back) and shows:
+
+- one row per peer, as `jonggrang peer list` has it: name, mode granted /
+  received (here / there), transport, online (`yes/iroh`, `no`, `daemon?`
+  when the tunnel daemon is not running), this project's queued and
+  expired envelopes for it (as `link_list` counts them), state (`active`,
+  `removing (revoke pending)`, `revoked by peer`, `expired`), the scope
+  (`api +agents / there: web`), and its agents when it shares them
+  (`peer scope --agents on` there; read live while the view is open,
+  `unavailable: …` when offline);
+- **PROXY TASKS**: tasks delegated to a peer (`to`, `id@peer`) or from a
+  peer (`from`, with the local task id once accepted), newest first, with
+  their status and reason;
+- **PEER LOG**: the last 12 lines of `jonggrang peer log`.
+
+The board reads this every 5 seconds on its own thread, so a slow peer
+never stalls the task list.
 
 ## Activity
 
@@ -327,6 +352,7 @@ writes the tabs as `1`…`5`.
 | `import_issues` | `I` | `retry` | `r` |
 | `revert` | `R` | `block` | `b` |
 | `links` | `l` | `memory` | `m` |
+| `peers` | `p` | | |
 | `prev_agent` / `next_agent` | `[` / `]` | `add_agent` | `a` |
 | `stop_agent` | `x` | `rename_agent` | `n` |
 | `layout` | `y` | `hide_pane` | `h` |
