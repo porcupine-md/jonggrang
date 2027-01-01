@@ -44,7 +44,7 @@ pub fn defs() -> Vec<ToolSpec> {
     vec![
         spec("agent_transcript", true, tool(
             "agent_transcript",
-            "One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.",
+            "One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (opencode, …) gives supported: false, not an error.",
             with_project(json!({
                 "agent": s("Agent name or id."),
                 "after": s("Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start."),
@@ -132,7 +132,7 @@ fn agent_of(b: &Board, args: &Map<String, Value>) -> Result<AgentInfo, String> {
 
 /// Can jonggrang read this harness's transcript?
 pub fn transcript_supported(harness: &str) -> bool {
-    matches!(harness, "claude" | "codex")
+    transcript::supported(harness)
 }
 
 fn agent_transcript(b: &Board, args: &Map<String, Value>) -> ToolOut {

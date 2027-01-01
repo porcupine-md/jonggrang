@@ -175,8 +175,8 @@ fn agent_transcript_pages_by_cursor_and_says_when_unsupported() {
     ));
     assert_eq!(v["events"], json!([]));
 
-    // pi keeps no log jonggrang reads: supported false, not an error.
-    record_session(&root, "a3", "pi", log.to_str().unwrap());
+    // opencode keeps no log jonggrang reads: supported false, not an error.
+    record_session(&root, "a3", "opencode", log.to_str().unwrap());
     let v = json_of(op.call("agent_transcript", &args(json!({"agent": "worker-a3"}))));
     assert_eq!(v["supported"], false);
     assert_eq!(v["events"], json!([]));
@@ -470,7 +470,8 @@ fn harness_status_reports_every_harness_without_reading_credentials() {
         assert_eq!(h["path"].is_null(), h["installed"] == false, "{h}");
     }
     assert_eq!(hs[0]["transcript"], true);
-    assert_eq!(hs[2]["transcript"], false);
+    assert_eq!(hs[2]["transcript"], true);
+    assert_eq!(hs[3]["transcript"], false);
     // host_info carries the summary (no path or version).
     let hi = Operator::new(cfg(Mode::ReadOnly, vec![]), &|_: &[String]| {
         Ok(String::new())

@@ -81,6 +81,44 @@ fn codex_fixture() -> Vec<Value> {
     ]
 }
 
+fn pi_fixture() -> Vec<Value> {
+    let ts = "2027-01-01T12:00:00.000Z";
+    vec![
+        json!({"type": "session", "version": 3, "id": "01a2-b3", "timestamp": ts, "cwd": "/p"}),
+        json!({"type": "model_change", "id": "m1", "parentId": null, "timestamp": ts,
+               "provider": "x", "modelId": "y"}),
+        json!({"type": "message", "id": "sys1", "timestamp": ts,
+               "message": {"role": "system", "content": "", "sections": {"preamble": "big prompt"}}}),
+        json!({"type": "custom_message", "id": "c1", "timestamp": ts, "customType": "jonggrang",
+               "content": "[jonggrang] you are worker-1"}),
+        json!({"type": "message", "id": "u1", "timestamp": ts, "message": {"role": "user",
+               "content": [{"type": "text", "text": "add a test"},
+                           {"type": "image", "data": "AAAA", "mimeType": "image/png"}]}}),
+        json!({"type": "message", "id": "a1", "timestamp": ts, "message": {"role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "private musing"},
+            {"type": "text", "text": "Running the tests."},
+            {"type": "toolCall", "id": "call-1", "name": "bash",
+             "arguments": {"command": "cargo test\necho done"}},
+            {"type": "toolCall", "id": "call-2", "name": "read",
+             "arguments": {"path": "src/lib.rs"}}
+        ]}}),
+        json!({"type": "message", "id": "r1", "timestamp": ts, "message": {"role": "toolResult",
+               "toolCallId": "call-1", "toolName": "bash", "isError": true,
+               "content": [{"type": "text", "text": "test result: FAILED\nmore"}]}}),
+        json!({"type": "message", "id": "r2", "timestamp": ts, "message": {"role": "toolResult",
+               "toolCallId": "call-2", "toolName": "read", "isError": false, "content": []}}),
+        json!({"type": "message", "id": "b1", "timestamp": ts, "message": {"role": "bashExecution",
+               "command": "git status", "output": "clean", "exitCode": 0, "cancelled": false}}),
+        json!({"type": "message", "id": "e1", "timestamp": ts, "message": {"role": "assistant",
+               "content": [], "stopReason": "error", "errorMessage": "rate limited"}}),
+        json!({"type": "compaction", "id": "k1", "timestamp": ts, "summary": "old summary"}),
+        json!({"type": "message", "id": "cs1", "timestamp": ts,
+               "message": {"role": "compactionSummary", "summary": "old summary"}}),
+        json!({"type": "thinking_level_change", "id": "t1", "timestamp": ts, "thinkingLevel": "low"}),
+    ]
+}
+
 fn file(dir: &Path, name: &str, format: Format, lines: &[Value]) -> TranscriptFile {
     let path = dir.join(name);
     write_lines(&path, lines);
@@ -188,6 +226,91 @@ fn transcript_codex_events() {
     assert_eq!(e[4].text, "rm -rf build (outside sandbox)");
     let all = serde_json::to_string(&p).unwrap();
     assert!(!all.contains("hmm") && !all.contains("duplicate echo") && !all.contains("rules"));
+}
+
+#[test]
+fn transcript_pi_events() {
+    let d = tempfile::tempdir().unwrap();
+    let f = file(d.path(), "s.jsonl", Format::Pi, &pi_fixture());
+    let p = read(&f, None, 100).unwrap();
+    assert_eq!(
+        kinds(&p),
+        [
+            "system",
+            "user",
+            "assistant",
+            "tool_use",
+            "tool_use",
+            "tool_result",
+            "tool_result",
+            "tool_use",
+            "tool_result",
+            "system"
+        ]
+    );
+    let e = &p.events;
+    assert_eq!(e[0].text, "[jonggrang] you are worker-1");
+    assert_eq!(
+        (e[1].id.as_str(), e[1].text.as_str()),
+        ("u1#0", "add a test")
+    );
+    assert_eq!(e[1].ts.as_deref(), Some("2027-01-01T12:00:00.000Z"));
+    assert_eq!(e[2].id, "a1#0");
+    assert_eq!(
+        e[3].kind,
+        EventKind::ToolUse {
+            name: "bash".into(),
+            input_summary: "cargo test".into()
+        }
+    );
+    assert_eq!(e[4].id, "a1#2");
+    assert_eq!(
+        e[5].kind,
+        EventKind::ToolResult {
+            ok: false,
+            summary: "test result: FAILED".into()
+        }
+    );
+    assert_eq!(e[6].text, "(no output)");
+    assert_eq!(e[7].text, "bash: git status");
+    assert_eq!(
+        e[8].kind,
+        EventKind::ToolResult {
+            ok: true,
+            summary: "clean".into()
+        }
+    );
+    assert_eq!(e[9].text, "rate limited");
+    let all = serde_json::to_string(&p).unwrap();
+    assert!(!all.contains("private musing") && !all.contains("big prompt"));
+    assert!(!all.contains("old summary") && !all.contains("AAAA"));
+}
+
+#[test]
+fn transcript_pi_redacts_and_pages() {
+    let d = tempfile::tempdir().unwrap();
+    let s = secret_url();
+    let f = file(
+        d.path(),
+        "s.jsonl",
+        Format::Pi,
+        &[
+            json!({"type": "message", "id": "u", "message": {"role": "user", "content": format!("use {s}")}}),
+            json!({"type": "message", "id": "a", "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "name": "bash", "arguments": {"command": format!("psql {s}")}}]}}),
+            json!({"type": "message", "id": "r", "message": {"role": "toolResult",
+                "content": [{"type": "text", "text": format!("{s} ok")}]}}),
+        ],
+    );
+    let p = read(&f, None, 2).unwrap();
+    assert_eq!(p.events.len(), 2);
+    assert!(p.more);
+    let rest = read(&f, Some(&p.cursor), 100).unwrap();
+    assert_eq!(rest.events.len(), 1);
+    assert_eq!(rest.events[0].id, "r#0");
+    let all = serde_json::to_string(&(p, rest)).unwrap();
+    assert!(!all.contains("hunter2pw"), "{all}");
+    assert!(all.contains("<REDACTED>"));
 }
 
 #[test]
@@ -369,11 +492,27 @@ fn transcript_locate_per_harness() {
     let p = day.join("rollout-2027-01-01T11-00-00-019a-77.jsonl");
     let t = locate(&sess("codex", "path", &p.display().to_string()), &homes).unwrap();
     assert_eq!(t.format, Format::Codex);
+    // pi: only its recorded session file
+    let pi = d.path().join("pi/sessions/--home-me-my.proj--");
+    std::fs::create_dir_all(&pi).unwrap();
+    let pf = pi.join("2027-01-01T10-00-00-000Z_01a2-b3.jsonl");
+    std::fs::write(&pf, "").unwrap();
+    let t = locate(&sess("pi", "path", &pf.display().to_string()), &homes).unwrap();
+    assert_eq!((t.path, t.format), (pf, Format::Pi));
+    assert!(matches!(
+        locate(&sess("pi", "id", "01a2-b3"), &homes),
+        Err(TranscriptError::Invalid(_))
+    ));
+    assert!(matches!(
+        locate(&sess("pi", "path", "/x/none.jsonl"), &homes),
+        Err(TranscriptError::NotFound(_))
+    ));
     // unsupported and unsafe
     assert!(matches!(
-        locate(&sess("pi", "path", "/x/s.jsonl"), &homes),
+        locate(&sess("opencode", "id", "ses_01AB"), &homes),
         Err(TranscriptError::Unsupported(_))
     ));
+    assert!(supported("pi") && supported("codex") && !supported("opencode"));
     assert!(matches!(
         locate(&sess("claude", "id", "../../etc"), &homes),
         Err(TranscriptError::Invalid(_))

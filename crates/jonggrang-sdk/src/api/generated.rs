@@ -4785,7 +4785,7 @@ impl Call<'_, SettingsGetArgs> {
     }
 }
 
-/// The arguments of `agent_transcript` (agents): One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.
+/// The arguments of `agent_transcript` (agents): One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (opencode, …) gives supported: false, not an error.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AgentTranscriptArgs {
@@ -5245,7 +5245,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, AgentPromptArgs::new(agent, text))
     }
 
-    /// `agent_transcript`: One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.
+    /// `agent_transcript`: One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (opencode, …) gives supported: false, not an error.
     ///
     /// Modes: read-only, control, full. Optional: `after`, `limit`, `project`.
     pub fn agent_transcript(&self, agent: impl Into<String>) -> Call<'a, AgentTranscriptArgs> {

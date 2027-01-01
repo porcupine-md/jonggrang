@@ -700,9 +700,9 @@ tool and the command are one contract (`jonggrang <command> --help`).
 For a client that shows agents live (the desktop app):
 
 - `agent_transcript {agent, project?, after?, limit?}` (read-only) pages an
-  agent's harness log (claude, codex) as events: user, assistant, tool_use,
+  agent's harness log (claude, codex, pi) as events: user, assistant, tool_use,
   tool_result, permission_request, system. Pass the returned `cursor` back as
-  `after`. A harness without a readable log (pi, opencode, …) returns
+  `after`. A harness without a readable log (opencode, …) returns
   `supported: false`, not an error. Instead of polling, watch for
   `agent.transcript` events (events_wait, `events/subscribe`, the LITE/iroh
   operator stream): they carry the agent and the new cursor, never the text.

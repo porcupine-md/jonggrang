@@ -189,7 +189,7 @@ typedef struct {
 } jg_agent_prompt_args;
 int jg_op_agent_prompt(jg_client *c, const jg_agent_prompt_args *a, const char **text, size_t *len);
 
-/* agent_transcript: One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error. Modes: read-only, control, full. */
+/* agent_transcript: One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (opencode, …) gives supported: false, not an error. Modes: read-only, control, full. */
 typedef struct {
     const char *agent; /* Agent name or id. Required. */
     const char *after; /* Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start. */

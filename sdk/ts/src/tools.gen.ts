@@ -2591,10 +2591,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.
+   * One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (opencode, …) gives supported: false, not an error.
    *
    * Tool `agent_transcript`; modes: read-only, control, full.
-   * @returns `{agent, name, harness, supported, events, cursor, last_id, more, reset}`: one page of the agent's transcript. events: `{id, ts, kind, text, truncated?}` plus per kind: tool_use `name, input_summary`; tool_result `ok, summary`; permission_request `text`; kinds user, assistant and system carry only text. id is stable across reads. cursor: pass it back as `after` for the next page; more: the limit cut this page short; reset: the log was rewritten and this page restarted from its start. supported false: the harness keeps no log jonggrang reads (pi, opencode, …; events empty). A log that does not exist yet gives no events with supported true. Text is redacted and capped (4 KiB per event, 200 bytes per summary).
+   * @returns `{agent, name, harness, supported, events, cursor, last_id, more, reset}`: one page of the agent's transcript. events: `{id, ts, kind, text, truncated?}` plus per kind: tool_use `name, input_summary`; tool_result `ok, summary`; permission_request `text`; kinds user, assistant and system carry only text. id is stable across reads. cursor: pass it back as `after` for the next page; more: the limit cut this page short; reset: the log was rewritten and this page restarted from its start. supported false: the harness keeps no log jonggrang reads (opencode, …; events empty). A log that does not exist yet gives no events with supported true. Text is redacted and capped (4 KiB per event, 200 bytes per summary).
    */
   agentTranscript(args: AgentTranscriptArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("agent_transcript", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

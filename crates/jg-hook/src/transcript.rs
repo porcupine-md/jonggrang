@@ -7,7 +7,11 @@
 //! | claude | `id` + project root | `<claude home>/projects/<root, non-alphanumerics as '-'>/<id>.jsonl` |
 //! | codex | `id` | `<codex home>/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl` |
 //! | claude/codex | `path` | that file (absolute `.jsonl`) |
-//! | others | | [`TranscriptError::Unsupported`] |
+//! | pi | `path` (the extension's `session_file`) | that file (absolute `.jsonl`) |
+//! | opencode, others | | [`TranscriptError::Unsupported`] |
+//!
+//! opencode keeps its sessions in a SQLite database whose schema is still
+//! changing fast (docs/transcript.md, "Why not opencode"), so it has no reader.
 //!
 //! Only the file named by the agent's own recorded session is ever opened:
 //! the Codex lookup matches a rollout file name ending in exactly that id,
@@ -40,6 +44,7 @@ pub const MAX_LIMIT: usize = 1000;
 pub enum Format {
     Claude,
     Codex,
+    Pi,
 }
 
 /// A located transcript: the file and its format.
@@ -52,7 +57,7 @@ pub struct TranscriptFile {
 /// Why a transcript cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptError {
-    /// The harness keeps no log jonggrang can read (pi, opencode, …).
+    /// The harness keeps no log jonggrang can read (opencode, …).
     Unsupported(String),
     /// The recorded session is malformed (unsafe id or path).
     Invalid(String),
@@ -110,12 +115,24 @@ pub fn claude_project_dir(root: &str) -> String {
         .collect()
 }
 
+/// Whether jonggrang can read `harness`'s session log.
+pub fn supported(harness: &str) -> bool {
+    format_of(harness).is_some()
+}
+
+fn format_of(harness: &str) -> Option<Format> {
+    match harness {
+        "claude" => Some(Format::Claude),
+        "codex" => Some(Format::Codex),
+        "pi" => Some(Format::Pi),
+        _ => None,
+    }
+}
+
 /// The log file of `session`, in `homes`.
 pub fn locate(session: &AgentSession, homes: &Homes) -> Result<TranscriptFile, TranscriptError> {
-    let format = match session.harness.as_str() {
-        "claude" => Format::Claude,
-        "codex" => Format::Codex,
-        h => return Err(TranscriptError::Unsupported(h.to_string())),
+    let Some(format) = format_of(&session.harness) else {
+        return Err(TranscriptError::Unsupported(session.harness.clone()));
     };
     let path = match session.kind.as_str() {
         "path" => {
@@ -139,6 +156,13 @@ pub fn locate(session: &AgentSession, homes: &Homes) -> Result<TranscriptFile, T
                     .join(format!("{id}.jsonl")),
                 Format::Codex => find_codex_rollout(&homes.codex.join("sessions"), id)
                     .ok_or_else(|| TranscriptError::NotFound(format!("codex rollout for {id}")))?,
+                // Pi's file name carries its start time: only a recorded
+                // path names it.
+                Format::Pi => {
+                    return Err(TranscriptError::Invalid(
+                        "a pi session must be recorded as a path".into(),
+                    ))
+                }
             }
         }
         k => return Err(TranscriptError::Invalid(format!("session kind {k:?}"))),
@@ -198,8 +222,9 @@ pub enum EventKind {
     System,
 }
 
-/// One transcript event. `id` is stable across reads: the log's uuid (Claude)
-/// or `@<line byte offset>` (Codex), plus `#<n>` for the n-th event of a line.
+/// One transcript event. `id` is stable across reads: the log's uuid (Claude),
+/// entry id (Pi) or `@<line byte offset>` (Codex), plus `#<n>` for the n-th
+/// event of a line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub id: String,
@@ -326,6 +351,7 @@ pub fn parse_line(format: Format, line: &[u8], offset: u64) -> Vec<Event> {
     let raw = match format {
         Format::Claude => claude_line(&v, offset),
         Format::Codex => codex_line(&v, offset),
+        Format::Pi => pi_line(&v, offset),
     };
     raw.into_iter()
         .filter(|(_, _, _, text)| !text.trim().is_empty())
@@ -695,6 +721,107 @@ fn codex_output(o: &Value) -> (bool, String) {
     let ok =
         code.is_none_or(|c| c == 0) && o.get("success").and_then(Value::as_bool) != Some(false);
     (ok, text)
+}
+
+// ---- Pi -----------------------------------------------------------------
+
+fn pi_line(v: &Value, offset: u64) -> Vec<Raw> {
+    let id = str_of(v, "id")
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("@{offset}"));
+    let ts = str_of(v, "timestamp").map(str::to_string);
+    let mut out = Vec::new();
+    let mut push = |kind: EventKind, text: String| out.push((id.clone(), ts.clone(), kind, text));
+    match str_of(v, "type").unwrap_or("") {
+        // Context an extension (jonggrang's included) shows the model.
+        "custom_message" => {
+            let text = v.get("content").map(content_text).unwrap_or_default();
+            push(EventKind::System, text);
+        }
+        "message" => {
+            let Some(m) = v.get("message") else {
+                return out;
+            };
+            let content = m.get("content").unwrap_or(&Value::Null);
+            match str_of(m, "role").unwrap_or("") {
+                "user" => push(EventKind::User, content_text(content)),
+                "assistant" => {
+                    for b in content.as_array().into_iter().flatten() {
+                        match str_of(b, "type") {
+                            Some("text") => {
+                                push(EventKind::Assistant, str_of(b, "text").unwrap_or("").into())
+                            }
+                            Some("toolCall") => {
+                                let name = str_of(b, "name").unwrap_or("tool").to_string();
+                                let input = b.get("arguments").cloned().unwrap_or(Value::Null);
+                                push_tool_use(&mut push, name, &input);
+                            }
+                            // thinking, images: skipped
+                            _ => {}
+                        }
+                    }
+                    if let Some(e) = str_of(m, "errorMessage") {
+                        push(EventKind::System, e.to_string());
+                    }
+                }
+                "toolResult" => {
+                    let ok = m.get("isError").and_then(Value::as_bool) != Some(true);
+                    push_tool_result(&mut push, ok, content_text(content));
+                }
+                // `!cmd` typed by the user: the command and its output.
+                "bashExecution" => {
+                    let cmd = str_of(m, "command").unwrap_or("");
+                    push_tool_use(
+                        &mut push,
+                        "bash".into(),
+                        &serde_json::json!({ "command": cmd }),
+                    );
+                    let code = m.get("exitCode").and_then(Value::as_i64);
+                    let cancelled = m.get("cancelled").and_then(Value::as_bool) == Some(true);
+                    let ok = code.is_none_or(|c| c == 0) && !cancelled;
+                    push_tool_result(&mut push, ok, str_of(m, "output").unwrap_or("").into());
+                }
+                "custom" => push(EventKind::System, content_text(content)),
+                // system prompt, branch and compaction summaries: skipped
+                _ => {}
+            }
+        }
+        // session header, model / thinking-level changes, compaction,
+        // context edits, extension state: skipped
+        _ => {}
+    }
+    out
+}
+
+fn push_tool_use(push: &mut impl FnMut(EventKind, String), name: String, input: &Value) {
+    let summary = input_summary(input);
+    let text = if summary.is_empty() {
+        name.clone()
+    } else {
+        format!("{name}: {summary}")
+    };
+    push(
+        EventKind::ToolUse {
+            name,
+            input_summary: summary,
+        },
+        text,
+    );
+}
+
+fn push_tool_result(push: &mut impl FnMut(EventKind, String), ok: bool, text: String) {
+    let text = if text.trim().is_empty() {
+        if ok { "(no output)" } else { "(error)" }.to_string()
+    } else {
+        text
+    };
+    push(
+        EventKind::ToolResult {
+            ok,
+            summary: first_line(&text).to_string(),
+        },
+        text,
+    );
 }
 
 // ---- watch ---------------------------------------------------------------
