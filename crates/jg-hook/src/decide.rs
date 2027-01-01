@@ -1,5 +1,5 @@
 //! Policies. Order matters: the first Block wins and later policies do not run.
-use crate::identity::context_used;
+
 use crate::security;
 use jg_proto::*;
 use std::path::{Component, Path, PathBuf};
@@ -894,8 +894,17 @@ fn pull_batch(st: &mut St, agent: &str, policy: &str) -> Option<String> {
     Some(format_batch(&batch))
 }
 
+/// `agent`'s context use from this payload ([`crate::identity::context_report`]),
+/// keyed by its id so the budget is its own model's.
+fn agent_context_used(st: &St, agent: &str) -> Option<f32> {
+    let id = st.ledger.resolve_agent(agent).ok().flatten();
+    let id = id.as_deref().unwrap_or(agent);
+    let model = st.ledger.agent_model_id(id).ok().flatten();
+    crate::identity::context_report(st.input, &st.id.root, Some(id), model.as_deref())
+}
+
 fn heartbeat(st: &mut St, agent: &str, status: &str) {
-    let used = context_used(st.input, &st.id.root);
+    let used = agent_context_used(st, agent);
     if let Err(e) = st.ledger.heartbeat(agent, Some(status), used) {
         st.note("report-state", e);
     }
@@ -1389,7 +1398,7 @@ fn session_start(st: &mut St) -> Block {
                     .ok()
                     .filter(|s| !s.is_empty()),
                 status: "idle".into(),
-                context_used: context_used(st.input, &st.id.root),
+                context_used: agent_context_used(st, &agent),
                 last_seen: now(),
             };
             if let Err(e) = st.ledger.register_agent(info) {

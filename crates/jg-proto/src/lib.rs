@@ -1040,6 +1040,12 @@ pub trait Ledger {
     fn agent_session(&self, _agent: &str) -> Result<Option<AgentSession>> {
         Ok(None)
     }
+    /// The model id `agent` was started with (`--model`, e.g. `opus[1m]`),
+    /// if jonggrang recorded one: the hook sizes its context budget by it.
+    /// The default is for fakes: none.
+    fn agent_model_id(&self, _agent: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
 
     // events
     fn emit(

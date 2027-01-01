@@ -62,21 +62,236 @@ pub fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     (!s.is_empty()).then(|| PathBuf::from(s))
 }
 
-/// Default context budget (tokens) that context percentages are relative to:
-/// the agents' safe working limit, even on models whose real window is bigger.
+/// Default context budget (tokens) that context percentages are relative to
+/// when nothing tells the model's real window (see [`resolve_budget`]).
 pub const DEFAULT_CONTEXT_BUDGET: f32 = 200_000.0;
+/// Context windows a model can have, smallest first: an inferred budget
+/// steps up through these when the prompt outgrows it.
+pub const KNOWN_WINDOWS: &[u64] = &[200_000, 1_000_000];
+/// Model ids whose window the id itself tells: `(suffix, window)`, matched
+/// case-insensitively at the end of the id (`opus[1m]`,
+/// `claude-sonnet-5-5[1m]`). The one table to update for new models.
+pub const MODEL_WINDOWS: &[(&str, u64)] = &[("[1m]", 1_000_000), ("-1m", 1_000_000)];
 /// Only the transcript tail is scanned.
 const TAIL_BYTES: u64 = 512 * 1024;
 
+/// The tokens that count as 100 % context for one agent, and whether the
+/// user set them (`context_budget`, `JG_CONTEXT_WINDOW`) or jonggrang
+/// inferred them from the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    pub tokens: u64,
+    pub explicit: bool,
+}
+
+impl Budget {
+    /// `tokens` as a fraction of this budget. Never above 1.0 for an
+    /// inferred budget ([`resolve_budget`] steps up first); an explicit one
+    /// may be exceeded and says so.
+    pub fn used(&self, tokens: u64) -> f32 {
+        let f = tokens as f32 / self.tokens.max(1) as f32;
+        if self.explicit {
+            f
+        } else {
+            f.min(1.0)
+        }
+    }
+}
+
+/// The one rule for an agent's context budget (hook, `status --json`,
+/// `team_status`, watchdog all go through it):
+/// 1. `explicit` (`context_budget:` in the team file, or `JG_CONTEXT_WINDOW`);
+/// 2. else the window the harness `reported`;
+/// 3. else the window the `model` id tells ([`model_window`]);
+/// 4. else [`DEFAULT_CONTEXT_BUDGET`];
+///
+/// and for 2–4, a prompt `observed` bigger than that window proves the
+/// real window is bigger: step up to the next [`KNOWN_WINDOWS`] size (or
+/// the observed size past the largest), so an inferred budget is never
+/// exceeded.
+pub fn resolve_budget(
+    explicit: Option<u64>,
+    reported: Option<u64>,
+    model: Option<&str>,
+    observed: Option<u64>,
+) -> Budget {
+    if let Some(t) = explicit.filter(|t| *t > 0) {
+        return Budget {
+            tokens: t,
+            explicit: true,
+        };
+    }
+    let base = reported
+        .filter(|w| *w > 0)
+        .or_else(|| model.and_then(model_window))
+        .unwrap_or(DEFAULT_CONTEXT_BUDGET as u64);
+    let seen = observed.unwrap_or(0);
+    let tokens = if seen > base {
+        KNOWN_WINDOWS
+            .iter()
+            .copied()
+            .find(|w| *w >= seen)
+            .unwrap_or(seen)
+    } else {
+        base
+    };
+    Budget {
+        tokens,
+        explicit: false,
+    }
+}
+
 /// Fraction of the context budget in use, if the payload lets us know.
-/// Pi: `context_used` (0..1). Claude: current prompt tokens from the
-/// transcript ([`claude_transcript_tokens`]) over [`context_budget`].
+/// Pi: `context_used` (0..1, of its own window). Claude: current prompt
+/// tokens from the transcript over the agent's [`resolve_budget`].
 pub fn context_used(input: &HookInput, root: &Path) -> Option<f32> {
+    context_report(input, root, None, None)
+}
+
+/// [`context_used`] for `agent` (its id), whose launch model is
+/// `launch_model` if jonggrang recorded one. Records what it saw in the
+/// agent's context state (`.jonggrang/context/<id>.json`) so readers
+/// ([`agent_context`]) and the next hook use the same budget, and a window
+/// once outgrown stays stepped up.
+pub fn context_report(
+    input: &HookInput,
+    root: &Path,
+    agent: Option<&str>,
+    launch_model: Option<&str>,
+) -> Option<f32> {
     if let Some(c) = input.raw.get("context_used").and_then(|v| v.as_f64()) {
         return Some(c as f32);
     }
     let path = input.raw.get("transcript_path")?.as_str()?;
-    claude_transcript_usage(Path::new(path), context_budget(root))
+    let (tokens, seen_model) = claude_transcript_context(Path::new(path))?;
+    let prev = agent.and_then(|a| ContextState::load(root, a));
+    let model = launch_model
+        .map(str::to_string)
+        .or(seen_model)
+        .or_else(|| prev.as_ref().and_then(|p| p.model.clone()));
+    let reported = reported_window(&input.raw).or_else(|| prev.as_ref().and_then(|p| p.reported));
+    // A different model starts over: its window may be smaller.
+    let peak = prev
+        .as_ref()
+        .filter(|p| p.model == model)
+        .map_or(0, |p| p.peak)
+        .max(tokens);
+    let st = ContextState {
+        tokens,
+        peak,
+        model,
+        reported,
+    };
+    if let Some(a) = agent {
+        if prev.as_ref() != Some(&st) {
+            st.save(root, a);
+        }
+    }
+    Some(st.budget(explicit_budget(root)).used(tokens))
+}
+
+/// What the hook last saw of one Claude agent's context.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContextState {
+    /// The current prompt size (tokens).
+    pub tokens: u64,
+    /// The largest prompt seen on this model: what proves a bigger window.
+    pub peak: u64,
+    /// The model id (launch model, else the transcript's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The window the harness reported, if it ever did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<u64>,
+}
+
+impl ContextState {
+    fn path(root: &Path, agent: &str) -> Option<PathBuf> {
+        let ok = !agent.is_empty()
+            && agent.len() <= 64
+            && agent
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        ok.then(|| {
+            root.join(".jonggrang")
+                .join("context")
+                .join(format!("{agent}.json"))
+        })
+    }
+
+    /// `agent`'s recorded state, if any.
+    pub fn load(root: &Path, agent: &str) -> Option<ContextState> {
+        let text = std::fs::read_to_string(Self::path(root, agent)?).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// Write it (atomically: parallel hooks of one agent race here). Fails
+    /// open: the value is only a display and watchdog hint.
+    pub fn save(&self, root: &Path, agent: &str) {
+        let Some(p) = Self::path(root, agent) else {
+            return;
+        };
+        let Some(dir) = p.parent() else { return };
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let tmp = dir.join(format!(".{agent}.{}.tmp", std::process::id()));
+        let text = serde_json::to_string(self).unwrap_or_default();
+        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &p).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// The budget this state stands for ([`resolve_budget`]). A recorded
+    /// launch model wins over the one in the state.
+    pub fn budget_with(&self, explicit: Option<u64>, launch_model: Option<&str>) -> Budget {
+        resolve_budget(
+            explicit,
+            self.reported,
+            launch_model.or(self.model.as_deref()),
+            Some(self.peak.max(self.tokens)),
+        )
+    }
+
+    fn budget(&self, explicit: Option<u64>) -> Budget {
+        self.budget_with(explicit, None)
+    }
+}
+
+/// One agent's context for readers (`status --json`, the board,
+/// `team_status`): its current prompt tokens and budget, from the state
+/// the hook recorded. `None` before the hook saw a Claude transcript.
+pub fn agent_context(
+    root: &Path,
+    agent: &str,
+    launch_model: Option<&str>,
+) -> Option<(u64, Budget)> {
+    let st = ContextState::load(root, agent)?;
+    Some((
+        st.tokens,
+        st.budget_with(explicit_budget(root), launch_model),
+    ))
+}
+
+/// The budget of an agent with no recorded context state: the explicit one,
+/// else what its launch model tells, else the default.
+pub fn agent_budget(root: &Path, agent: &str, launch_model: Option<&str>) -> Budget {
+    match ContextState::load(root, agent) {
+        Some(st) => st.budget_with(explicit_budget(root), launch_model),
+        None => resolve_budget(explicit_budget(root), None, launch_model, None),
+    }
+}
+
+/// The context window a hook payload reports, when the harness sends one:
+/// `context_window.context_window_size` (Claude Code's status-line shape),
+/// or a plain `context_window` / `context_window_size` number.
+pub fn reported_window(raw: &serde_json::Value) -> Option<u64> {
+    let cw = raw.get("context_window");
+    cw.and_then(|v| v.get("context_window_size"))
+        .and_then(|v| v.as_u64())
+        .or_else(|| cw.and_then(|v| v.as_u64()))
+        .or_else(|| raw.get("context_window_size").and_then(|v| v.as_u64()))
+        .filter(|w| *w > 0)
 }
 
 /// The Claude session id of a transcript path (`…/<session-id>.jsonl`, as
@@ -96,36 +311,51 @@ pub fn claude_session_id(transcript: &str) -> Option<String> {
     ok.then(|| id.to_string())
 }
 
-/// The context budget in tokens: `JG_CONTEXT_WINDOW` if set, else
-/// `context_budget:` of the running team's config (`.jonggrang/runtime.json`
-/// `team_config`, else `<root>/jonggrang.yaml`, else the global one), else
-/// [`DEFAULT_CONTEXT_BUDGET`].
+/// The project-wide context budget in tokens: the explicit one
+/// ([`explicit_budget`]), else [`DEFAULT_CONTEXT_BUDGET`]. Per agent, use
+/// [`agent_budget`] / [`agent_context`]: they also know the model's window.
 pub fn context_budget(root: &Path) -> f32 {
-    let env = std::env::var("JG_CONTEXT_WINDOW").ok();
-    let team = team_config_path(root).and_then(|p| std::fs::read_to_string(p).ok());
-    budget_from(env.as_deref(), team.as_deref())
+    explicit_budget(root).map_or(DEFAULT_CONTEXT_BUDGET, |t| t as f32)
 }
 
-/// [`context_budget`] from its sources: the env value, then the team file text.
-pub fn budget_from(env: Option<&str>, team_yaml: Option<&str>) -> f32 {
-    let parse = |v: &str| v.trim().parse::<f32>().ok().filter(|w| *w > 0.0);
+/// The budget the user set: `JG_CONTEXT_WINDOW` if set, else
+/// `context_budget:` of the running team's config (`.jonggrang/runtime.json`
+/// `team_config`, else `<root>/jonggrang.yaml`, else the global one).
+pub fn explicit_budget(root: &Path) -> Option<u64> {
+    let env = std::env::var("JG_CONTEXT_WINDOW").ok();
+    let team = team_config_path(root).and_then(|p| std::fs::read_to_string(p).ok());
+    explicit_from(env.as_deref(), team.as_deref())
+}
+
+/// [`explicit_budget`] from its sources: the env value, then the team file text.
+pub fn explicit_from(env: Option<&str>, team_yaml: Option<&str>) -> Option<u64> {
+    let parse = |v: &str| {
+        v.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|w| *w >= 1.0)
+            .map(|w| w as u64)
+    };
     if let Some(w) = env.and_then(parse) {
-        return w;
+        return Some(w);
     }
-    team_yaml
-        .and_then(|src| {
-            src.lines().find_map(|l| {
-                let v = l.strip_prefix("context_budget:")?;
-                parse(
-                    v.split('#')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .trim_matches(['"', '\'']),
-                )
-            })
+    team_yaml.and_then(|src| {
+        src.lines().find_map(|l| {
+            let v = l.strip_prefix("context_budget:")?;
+            parse(
+                v.split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches(['"', '\'']),
+            )
         })
-        .unwrap_or(DEFAULT_CONTEXT_BUDGET)
+    })
+}
+
+/// [`context_budget`] from its sources (explicit, else the default).
+pub fn budget_from(env: Option<&str>, team_yaml: Option<&str>) -> f32 {
+    explicit_from(env, team_yaml).map_or(DEFAULT_CONTEXT_BUDGET, |t| t as f32)
 }
 
 /// The team config the running team uses (same order as `jonggrang up`).
@@ -163,6 +393,12 @@ pub fn claude_transcript_usage(path: &Path, budget: f32) -> Option<f32> {
 /// is not kept. Sidechain and synthetic (`<synthetic>`, zero-usage) entries
 /// are skipped. None when the file can't be read or its tail has nothing.
 pub fn claude_transcript_tokens(path: &Path) -> Option<u64> {
+    claude_transcript_context(path).map(|(t, _)| t)
+}
+
+/// [`claude_transcript_tokens`] and the model id of the turn it came from
+/// (`None` after a compaction or in a new session).
+pub fn claude_transcript_context(path: &Path) -> Option<(u64, Option<String>)> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let whole = len <= TAIL_BYTES;
@@ -183,36 +419,40 @@ pub fn claude_transcript_tokens(path: &Path) -> Option<u64> {
         if ty == Some("system")
             && v.get("subtype").and_then(|t| t.as_str()) == Some("compact_boundary")
         {
-            return Some(
+            return Some((
                 v.pointer("/compactMetadata/postTokens")
                     .and_then(|x| x.as_u64())
                     .unwrap_or(0),
-            );
+                None,
+            ));
         }
         if ty != Some("assistant") {
             continue;
         }
-        if v.pointer("/message/model").and_then(|m| m.as_str()) == Some("<synthetic>") {
+        let model = v.pointer("/message/model").and_then(|m| m.as_str());
+        if model == Some("<synthetic>") {
             continue;
         }
         let Some(u) = v.pointer("/message/usage") else {
             continue;
         };
         let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-        return Some(
+        return Some((
             n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
-        );
+            model.map(str::to_string),
+        ));
     }
-    whole.then_some(0)
+    whole.then_some((0, None))
 }
 
-/// The model's real context window in tokens, where the id tells it (a
-/// `[1m]` suffix). Extra information only: percentages use the budget.
+/// The model's real context window in tokens, where the id tells it
+/// ([`MODEL_WINDOWS`], e.g. a `[1m]` suffix).
 pub fn model_window(model: &str) -> Option<u64> {
-    model
-        .to_ascii_lowercase()
-        .ends_with("[1m]")
-        .then_some(1_000_000)
+    let m = model.trim().to_ascii_lowercase();
+    MODEL_WINDOWS
+        .iter()
+        .find(|(suffix, _)| m.ends_with(suffix))
+        .map(|(_, w)| *w)
 }
 
 /// Format a token count compactly: `950`, `42k`, `1.2M`.
@@ -314,21 +554,167 @@ mod context_tests {
     }
 
     #[test]
-    fn context_budget_is_200k_not_model_window() {
-        // An opus-5-class model at 171,667 tokens: 86% of the 200k safe
-        // budget, whatever its real window; the override and team file win.
-        let (_d, p) = transcript(&[asst("claude-opus-5-5", 1, 170_000, 1_666)]);
-        let f = claude_transcript_usage(&p, budget_from(None, None)).unwrap();
-        assert!((f - 0.858335).abs() < 1e-4, "{f}");
+    fn context_budget_sources_explicit_first() {
+        // Nothing set: no explicit budget, the 200k default project-wide.
+        assert_eq!(budget_from(None, None), DEFAULT_CONTEXT_BUDGET);
+        assert_eq!(explicit_from(None, None), None);
         assert_eq!(budget_from(Some("1000000"), None), 1_000_000.0);
         assert_eq!(budget_from(Some("0"), None), DEFAULT_CONTEXT_BUDGET);
         assert_eq!(
-            budget_from(
+            explicit_from(
                 None,
                 Some("  context_budget: 1\ncontext_budget: '400000'\n")
             ),
-            400_000.0
+            Some(400_000)
         );
+    }
+
+    #[test]
+    fn rule1_explicit_budget_wins_and_may_be_exceeded() {
+        let b = resolve_budget(
+            Some(300_000),
+            Some(1_000_000),
+            Some("opus[1m]"),
+            Some(600_000),
+        );
+        assert_eq!(
+            b,
+            Budget {
+                tokens: 300_000,
+                explicit: true
+            }
+        );
+        // Only an explicit budget reports more than 100 %.
+        assert!((b.used(600_000) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rule2_reported_window_beats_the_model_table() {
+        let b = resolve_budget(None, Some(500_000), Some("opus[1m]"), Some(10_000));
+        assert_eq!(
+            b,
+            Budget {
+                tokens: 500_000,
+                explicit: false
+            }
+        );
+        let raw = json!({"context_window": {"context_window_size": 1_000_000}});
+        assert_eq!(reported_window(&raw), Some(1_000_000));
+        assert_eq!(
+            reported_window(&json!({"context_window_size": 200_000})),
+            Some(200_000)
+        );
+        assert_eq!(reported_window(&json!({"context_window": 0})), None);
+        assert_eq!(reported_window(&json!({})), None);
+    }
+
+    #[test]
+    fn rule3_model_id_tells_the_window() {
+        assert_eq!(model_window("opus[1m]"), Some(1_000_000));
+        assert_eq!(model_window("claude-sonnet-5-5[1M]"), Some(1_000_000));
+        assert_eq!(model_window("claude-opus-5-5"), None);
+        let b = resolve_budget(None, None, Some("opus[1m]"), Some(150_000));
+        assert_eq!(b.tokens, 1_000_000);
+        // 150k on a 1M model is 15 %, not 75 %: no early fresh restart.
+        assert!((b.used(150_000) - 0.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rule4_observed_prompt_steps_the_window_up() {
+        // The report: 252k tokens on a 200k default budget showed 1.26.
+        let b = resolve_budget(None, None, Some("claude-opus-5-5"), Some(252_000));
+        assert_eq!(
+            b,
+            Budget {
+                tokens: 1_000_000,
+                explicit: false
+            }
+        );
+        assert!((b.used(252_000) - 0.252).abs() < 1e-6);
+        // Past the largest known window: the observed size, never > 100 %.
+        let b = resolve_budget(None, None, None, Some(1_500_000));
+        assert_eq!(b.tokens, 1_500_000);
+        assert_eq!(b.used(1_500_000), 1.0);
+        // A reported window is stepped past too when outgrown.
+        assert_eq!(
+            resolve_budget(None, Some(200_000), None, Some(200_001)).tokens,
+            1_000_000
+        );
+    }
+
+    #[test]
+    fn rule5_default_is_200k() {
+        let b = resolve_budget(None, None, None, None);
+        assert_eq!(
+            b,
+            Budget {
+                tokens: 200_000,
+                explicit: false
+            }
+        );
+        let b = resolve_budget(None, None, Some("claude-opus-5-5"), Some(171_667));
+        assert_eq!(b.tokens, 200_000);
+        assert!((b.used(171_667) - 0.858335).abs() < 1e-4);
+    }
+
+    fn hook_input(raw: serde_json::Value) -> HookInput {
+        serde_json::from_value(json!({"kind": "claude", "event": "post_tool", "raw": raw}))
+            .expect("hook input")
+    }
+
+    #[test]
+    fn context_report_keeps_the_stepped_up_window() {
+        if std::env::var("JG_CONTEXT_WINDOW").is_ok() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        // A team file without context_budget: the global one is not read.
+        std::fs::write(root.path().join("jonggrang.yaml"), "max_agents: 2\n").unwrap();
+        let (_d, p) = transcript(&[asst("claude-opus-5-5", 2, 250_000, 0)]);
+        let input = hook_input(json!({"transcript_path": p}));
+        let used = context_report(&input, root.path(), Some("a7"), None).unwrap();
+        assert!((used - 0.250002).abs() < 1e-4, "{used}");
+        let (t, b) = agent_context(root.path(), "a7", None).unwrap();
+        assert_eq!((t, b.tokens), (250_002, 1_000_000));
+        // After a compaction the window stays 1M: 20k is 2 %, not 10 %.
+        let (_d2, p2) = transcript(&[asst("claude-opus-5-5", 2, 20_000, 0)]);
+        let input = hook_input(json!({"transcript_path": p2}));
+        let used = context_report(&input, root.path(), Some("a7"), None).unwrap();
+        assert!((used - 0.020002).abs() < 1e-4, "{used}");
+        // Another model starts over from its own window.
+        let (_d3, p3) = transcript(&[asst("claude-haiku-5-5", 2, 20_000, 0)]);
+        let input = hook_input(json!({"transcript_path": p3}));
+        let used = context_report(&input, root.path(), Some("a7"), None).unwrap();
+        assert!((used - 0.10001).abs() < 1e-4, "{used}");
+        // A launch model with [1m] sizes it before any overflow.
+        let used = context_report(&input, root.path(), Some("a8"), Some("opus[1m]")).unwrap();
+        assert!((used - 0.020002).abs() < 1e-4, "{used}");
+        assert_eq!(
+            agent_budget(root.path(), "a8", Some("opus[1m]")).tokens,
+            1_000_000
+        );
+        assert_eq!(agent_budget(root.path(), "nobody", None).tokens, 200_000);
+        // Pi's own fraction passes through untouched.
+        let pi = hook_input(json!({"context_used": 0.4}));
+        assert_eq!(
+            context_report(&pi, root.path(), Some("a9"), None),
+            Some(0.4)
+        );
+    }
+
+    #[test]
+    fn context_state_ignores_unsafe_agent_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let st = ContextState {
+            tokens: 1,
+            peak: 1,
+            model: None,
+            reported: None,
+        };
+        st.save(root.path(), "../x");
+        assert_eq!(ContextState::load(root.path(), "../x"), None);
+        st.save(root.path(), "a1");
+        assert_eq!(ContextState::load(root.path(), "a1"), Some(st));
     }
 
     #[test]

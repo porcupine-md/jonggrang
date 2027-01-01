@@ -235,7 +235,15 @@ mod tests {
         l.set_agent_model("a1", &m).unwrap();
         assert_eq!(l.agent_model("a1").unwrap(), m);
         assert_eq!(m.label(), "openai/gpt-5.5@high");
+        // The hook reads it through the Ledger trait to size the context budget.
+        assert_eq!(
+            jg_proto::Ledger::agent_model_id(&l, "a1")
+                .unwrap()
+                .as_deref(),
+            Some("openai/gpt-5.5")
+        );
         l.forget_agent("a1").unwrap();
+        assert_eq!(jg_proto::Ledger::agent_model_id(&l, "a1").unwrap(), None);
         assert!(l.agent_model("a1").unwrap().is_empty());
         // An empty selection clears it.
         l.set_agent_model("a9", &m).unwrap();

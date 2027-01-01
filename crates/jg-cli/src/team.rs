@@ -338,9 +338,11 @@ pub struct Team {
     )]
     pub restart_fresh_above: u8,
     /// Tokens of prompt that count as 100 % context use for every context
-    /// rule and the board's bar: the agents' safe limit, even on models
-    /// with a bigger window. Default 200000 (left out); `JG_CONTEXT_WINDOW`
-    /// overrides it.
+    /// rule and the board's bar, for every agent. Left out (the default),
+    /// each agent's budget is its model's real window
+    /// ([`jg_hook::resolve_budget`]: reported by the harness, else told by
+    /// the model id, else stepped up past the prompt, else 200000).
+    /// `JG_CONTEXT_WINDOW` overrides it.
     #[serde(
         default = "default_context_budget",
         skip_serializing_if = "is_default_context_budget"
@@ -451,7 +453,9 @@ fn is_default_restart_fresh_above(n: &u8) -> bool {
     *n == DEFAULT_RESTART_FRESH_ABOVE
 }
 
-/// Default `context_budget` (tokens).
+/// `context_budget` when the file leaves it out (tokens): the value is then
+/// not explicit, and each agent's budget comes from its model
+/// ([`jg_hook::resolve_budget`]); this is only the last fallback.
 pub const DEFAULT_CONTEXT_BUDGET: u32 = 200_000;
 
 fn default_context_budget() -> u32 {
@@ -637,9 +641,12 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   context use was above 70 % starts it fresh: its task, if any, stays its
 #   own with a handoff note, and the lead is told why. 100 = never.
 #
-# context_budget: 200000 (default): the prompt tokens that count as 100 %
-#   context use for the watchdog, checkpoint, fresh-restart rules and the
-#   board's bar, even on models with a bigger window. JG_CONTEXT_WINDOW
+# context_budget: (default: each model's own window) the prompt tokens
+#   that count as 100 % context use for the watchdog, checkpoint,
+#   fresh-restart rules and the board's bar. Unset, jonggrang uses the
+#   window the harness reports, else the model id's (opus[1m] = 1M), else
+#   200000, stepping up to 1M once a prompt outgrows 200k. Set it to cap
+#   every agent lower (e.g. 200000 on 1M models). JG_CONTEXT_WINDOW
 #   overrides it.
 #
 # prune_gone_after: 30 (default): the board forgets a gone worker that holds
@@ -1683,6 +1690,16 @@ mod tests {
         let t = Team::parse(&format!("{EXAMPLE}context_budget: 300000\n")).unwrap();
         assert_eq!(t.context_budget, 300_000);
         assert!(Team::parse(&format!("{EXAMPLE}context_budget: 0\n")).is_err());
+        // The hook reads the same key: set, it is explicit; left out (the
+        // example and the commented template), each model's window is used.
+        assert_eq!(
+            jg_hook::explicit_from(None, Some(&format!("{EXAMPLE}context_budget: 300000\n"))),
+            Some(300_000)
+        );
+        assert_eq!(
+            jg_hook::explicit_from(None, Some(&EXAMPLE.to_string())),
+            None
+        );
         let e = Team::parse(&format!("{EXAMPLE}restart_fresh_above: 101\n")).unwrap_err();
         assert!(format!("{e:#}").contains("restart_fresh_above"), "{e:#}");
     }

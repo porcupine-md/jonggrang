@@ -53,7 +53,7 @@ watchdog:              # optional: on by default with these values
   context_checkpoint: 60 # context use (percent) at which it is asked for a checkpoint note; 0 = off
   disk_prune_percent: 85 # disk use (percent) at which the board prunes the target dir; 0 = off
   disk_prune_older_than: 2h # age of the build units that prune removes
-context_budget: 200000 # tokens of prompt that count as 100 % context use (default)
+context_budget: 200000 # optional: tokens of prompt that count as 100 % context use (default: each model's window)
 ```
 
 **Tab kinds.** `kind:` says what a tab shows:
@@ -605,10 +605,14 @@ Every context percent (the board's bar, `status --json`'s `context_used`,
 `fresh_after_task_min`) is the agent's current prompt size over the
 **context budget**:
 
-- The budget is `JG_CONTEXT_WINDOW` (tokens) when set, else `context_budget:`
-  in the team file, else 200,000. It is the agents' safe working limit, so it
-  stays 200k on models whose real window is bigger (1M): a 1M-window agent at
-  250k shows 100 %+, not 25 %.
+- The budget is per agent: `JG_CONTEXT_WINDOW` (tokens) or
+  `context_budget:` in the team file when set (explicit), else the agent's
+  model window: the one the harness reports, else the one its model id tells
+  (`…[1m]`: 1,000,000), else 200,000. An inferred budget steps up to the next
+  known window (200k → 1M) as soon as a prompt outgrows it, so a 1M agent at
+  250k shows 25 %, never 125 %; the percentages of the watchdog and fresh
+  restarts then fire at 70 % of 1M, not of 200k. Details:
+  [Context budget](config.md#context-budget).
 - Claude: the hook reads the session's transcript on each tool call, prompt
   and stop. The prompt size is the last main-thread assistant turn's
   `usage` (input + cache read + cache creation tokens): what that turn sent,
@@ -619,11 +623,11 @@ Every context percent (the board's bar, `status --json`'s `context_used`,
   on the row.
 - Pi reports its own `context_used` (a fraction of its real window).
 
-The board shows a Claude agent's tokens beside the bar (`▰▰▱▱ 21% 42k/200k`;
-in the TUI on a pane at least 96 columns wide). `status --json` adds
-`context_tokens` and `context_budget` to each Claude agent, and
-`context_window` when the model id names it (`…[1m]`: 1,000,000), as
-information only.
+The board shows a Claude agent's tokens beside the bar (`▰▰▱▱ 21% 42k/200k`,
+`▰▱▱▱ 25% 252k/1M`; in the TUI on a pane at least 96 columns wide).
+`status --json` and the operator's `team_status` add `context_tokens` and
+that agent's `context_budget` to each Claude agent, and `status --json`
+adds `context_window` when the model id names it (`…[1m]`: 1,000,000).
 
 **Checkpoint note.** Earlier, when an agent that holds a task reaches
 `context_checkpoint` % context (default 60; 0 turns it off), the board asks

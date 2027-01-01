@@ -77,6 +77,7 @@ impl Data {
                 summary: None,
                 stuck: HashMap::new(),
                 context_budget: jg_hook::DEFAULT_CONTEXT_BUDGET,
+                budgets: HashMap::new(),
             },
             live: HashMap::new(),
             exited: Default::default(),
@@ -980,7 +981,7 @@ fn draw_agents(f: &mut Frame, r: Rect, d: &Data, sel: usize) {
             None => spans.push(Span::styled(padr("—", cells + 5), dim())),
         }
         if !exited && show_tokens {
-            let l = board::context_label(a, d.snap.context_budget).unwrap_or_default();
+            let l = board::context_label(a, d.snap.budget_of(a)).unwrap_or_default();
             spans.push(Span::styled(format!(" {l:<9}"), dim()));
         }
         if !exited && show_usage {
@@ -3458,6 +3459,7 @@ mod tests {
                 summary: None,
                 stuck: HashMap::new(),
                 context_budget: jg_hook::DEFAULT_CONTEXT_BUDGET,
+                budgets: HashMap::new(),
                 usage: HashMap::from([
                     (
                         "worker-1".to_string(),

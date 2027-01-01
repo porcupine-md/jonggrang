@@ -71,8 +71,32 @@ pub struct Snapshot {
     pub summary: Option<(String, String)>,
     /// Stuck agents by id: the watchdog's reason (see `crate::watchdog`).
     pub stuck: HashMap<String, String>,
-    /// Tokens that count as 100 % context ([`jg_hook::context_budget`]).
+    /// Tokens that count as 100 % context when an agent has no budget of
+    /// its own in `budgets` ([`jg_hook::context_budget`]).
     pub context_budget: f32,
+    /// Each Claude agent's own budget by id ([`jg_hook::agent_budget`]:
+    /// its model's window unless `context_budget` is set).
+    pub budgets: HashMap<String, f32>,
+}
+
+/// Each Claude agent's context budget (tokens) by id: the same
+/// [`jg_hook::agent_budget`] the hook measured `context_used` against.
+pub fn agent_budgets(
+    root: &std::path::Path,
+    agents: &[AgentInfo],
+    models: &HashMap<String, jg_core::AgentModel>,
+) -> HashMap<String, f32> {
+    agents
+        .iter()
+        .filter(|a| a.kind == "claude")
+        .map(|a| {
+            let m = models.get(&a.id).and_then(|m| m.model.as_deref());
+            (
+                a.id.clone(),
+                jg_hook::agent_budget(root, &a.id, m).tokens as f32,
+            )
+        })
+        .collect()
 }
 
 /// Prompt tokens a Claude agent's `context_used` stands for (its fraction of
@@ -144,6 +168,14 @@ pub fn usage_by_agent(rows: &[UsageRow]) -> HashMap<String, Usage> {
 }
 
 impl Snapshot {
+    /// `a`'s context budget in tokens: its own, else the project's.
+    pub fn budget_of(&self, a: &AgentInfo) -> f32 {
+        self.budgets
+            .get(&a.id)
+            .copied()
+            .unwrap_or(self.context_budget)
+    }
+
     /// `pi gpt-5.5@high`, or the bare harness.
     pub fn kind_label(&self, a: &AgentInfo) -> String {
         match self.models.get(&a.id) {
@@ -312,6 +344,7 @@ pub fn snapshot(p: &Project, n_events: usize) -> anyhow::Result<Snapshot> {
     let summary = open_summary(l);
     let stuck = crate::watchdog::stuck_reasons(l);
     Ok(Snapshot {
+        budgets: agent_budgets(&p.root, &agents, &models),
         context_budget: jg_hook::context_budget(&p.root),
         stuck,
         summary,
@@ -439,9 +472,10 @@ pub fn snapshot_json(p: &Project, s: &Snapshot) -> Value {
                 v["profile"] = json!(m.profile);
             }
             v["usage"] = json!(s.usage.get(&a.id));
-            if let Some(t) = context_tokens(a, s.context_budget) {
+            let budget = s.budget_of(a);
+            if let Some(t) = context_tokens(a, budget) {
                 v["context_tokens"] = json!(t);
-                v["context_budget"] = json!(s.context_budget as u64);
+                v["context_budget"] = json!(budget as u64);
             }
             if let Some(w) = s.models.get(&a.id).and_then(|m| jg_hook::model_window(m.model.as_deref()?)) {
                 v["context_window"] = json!(w);
@@ -711,7 +745,7 @@ pub fn render(p: &Project, s: &Snapshot, live: Option<&HashMap<String, String>>)
                 pad(&agent_status(&st), 8),
                 pad(&task, 5),
                 pad(
-                    &match context_label(a, s.context_budget) {
+                    &match context_label(a, s.budget_of(a)) {
                         Some(l) => format!("{} {}", meter(a.context_used, 10), muted(&l)),
                         None => meter(a.context_used, 10),
                     },
@@ -995,6 +1029,86 @@ mod tests {
         let s = snapshot(&p, 0).unwrap();
         let ids: Vec<&str> = s.tasks.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    /// `jonggrang status --json`: each Claude agent's context budget is its
+    /// own model's window, never the fixed 200k (252k on a 1M model read
+    /// 1.26 of 200k before).
+    #[test]
+    fn status_json_context_budget_is_each_agents_window() {
+        if std::env::var_os("JG_CONTEXT_WINDOW").is_some() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // A team file without context_budget: the budget is inferred.
+        std::fs::write(dir.path().join("jonggrang.yaml"), "max_agents: 2\n").unwrap();
+        let p = crate::project::open_unchecked(dir.path()).unwrap();
+        for id in ["a1", "a2", "a3"] {
+            p.ledger
+                .register_agent(AgentInfo {
+                    id: id.into(),
+                    name: format!("w-{id}"),
+                    aliases: vec![],
+                    role: Role::Worker,
+                    kind: "claude".into(),
+                    pane_id: None,
+                    status: "working".into(),
+                    context_used: None,
+                    last_seen: 0,
+                })
+                .unwrap();
+        }
+        // a1: no model given, but its prompt outgrew 200k (as the hook saw it).
+        let st = jg_hook::ContextState {
+            tokens: 252_000,
+            peak: 252_000,
+            model: Some("claude-opus-5-5".into()),
+            reported: None,
+        };
+        st.save(dir.path(), "a1");
+        let b1 = st.budget_with(jg_hook::explicit_budget(dir.path()), None);
+        p.ledger
+            .heartbeat("a1", None, Some(b1.used(252_000)))
+            .unwrap();
+        // a2: started as opus[1m], 150k in: 15 %, not 75 %.
+        p.ledger
+            .set_agent_model(
+                "a2",
+                &jg_core::AgentModel {
+                    model: Some("opus[1m]".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        p.ledger.heartbeat("a2", None, Some(0.15)).unwrap();
+        // a3: nothing known: 200k.
+        p.ledger.heartbeat("a3", None, Some(0.5)).unwrap();
+        let s = snapshot(&p, 0).unwrap();
+        let v = snapshot_json(&p, &s);
+        let agent = |id: &str| {
+            v["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        let a1 = agent("a1");
+        assert_eq!(a1["context_budget"], 1_000_000);
+        assert_eq!(a1["context_tokens"], 252_000);
+        assert!(a1["context_used"].as_f64().unwrap() <= 1.0, "{a1}");
+        let a2 = agent("a2");
+        assert_eq!(a2["context_budget"], 1_000_000);
+        assert_eq!(a2["context_tokens"], 150_000);
+        let a3 = agent("a3");
+        assert_eq!(a3["context_budget"], 200_000);
+        assert_eq!(a3["context_tokens"], 100_000);
+        let a2 = s.agents.iter().find(|a| a.id == "a2").unwrap();
+        assert_eq!(
+            context_label(a2, s.budget_of(a2)).as_deref(),
+            Some("150k/1M")
+        );
     }
 
     /// `jonggrang status` header with cancelled tasks: the count appears

@@ -2262,6 +2262,10 @@ impl Ledger for SqliteLedger {
         self.agent_session_impl(agent)
     }
 
+    fn agent_model_id(&self, agent: &str) -> Result<Option<String>> {
+        Ok(self.agent_model(agent)?.model.filter(|m| !m.is_empty()))
+    }
+
     fn emit(
         &self,
         kind: &str,

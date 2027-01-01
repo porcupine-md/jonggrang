@@ -12,6 +12,35 @@ documented on their feature's page are linked from here.
 | `forge` | from the git remote | [Forges](forges.md) |
 | `notify` | | [Notifications](notifications.md) |
 | `bot` | | [Repository bot](bot.md) |
+| `context_budget` | each model's own window | [below](#context-budget) |
+
+## Context budget
+
+`context_budget` is the number of prompt tokens that count as 100 % context
+use, for every agent: the board's bar, `status --json`'s `context_used`, and
+the watchdog's percentages (`context_checkpoint`, `context_handoff`,
+`restart_fresh_above`, `fresh_after_task_min`;
+[How context use is measured](teams.md#how-context-use-is-measured)).
+
+```yaml
+context_budget: 200000    # optional: cap every agent at 200k, even on 1M models
+```
+
+Leave it out (the default) and each agent's budget is its model's real
+window, decided in this order:
+
+1. `JG_CONTEXT_WINDOW` (tokens) in the environment, else `context_budget:`
+   here: an **explicit** budget, used as is.
+2. The window the harness reports in its hook payload, when it sends one.
+3. The model id: a `[1m]` suffix (`opus[1m]`, `claude-sonnet-5-5[1m]`)
+   means 1,000,000. The launch model (`--model`, a profile's `model:`)
+   wins over the id in the transcript.
+4. 200,000.
+
+An inferred budget (2–4) is never exceeded: once an agent's prompt grows past
+it, the real window must be bigger, so the budget steps up to the next known
+size (200k → 1M) and stays there for that agent and model. `context_used` is
+above 1.0 only with an explicit budget the agent has outgrown.
 
 ## Peers
 
