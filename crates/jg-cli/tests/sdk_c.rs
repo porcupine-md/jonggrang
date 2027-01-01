@@ -146,11 +146,7 @@ fn c_sdk_pairs_calls_and_is_revoked_over_lite() {
         .unwrap();
     let t = tempfile::tempdir().unwrap();
     let op = t.path().join("fake-jonggrang");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&op, FAKE_OPERATOR).unwrap();
-        std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    jg_core::testexec::write_executable(&op, FAKE_OPERATOR);
     let dir = TunnelDir::new(t.path().join("tunnel"));
     let mut cfg = DaemonConfig::new(dir.clone());
     cfg.relay = Relay::Disabled;

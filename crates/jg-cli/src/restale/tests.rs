@@ -334,7 +334,6 @@ fn board_retries_a_failed_exec_a_few_times_spaced() {
 
 #[test]
 fn argv0_resolves_against_cwd_or_path() {
-    use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
     let (a, b) = (d.path().join("a"), d.path().join("b"));
     std::fs::create_dir_all(&a).unwrap();
@@ -342,8 +341,7 @@ fn argv0_resolves_against_cwd_or_path() {
     // `a/jonggrang` is not executable: skipped, as a shell would.
     std::fs::write(a.join("jonggrang"), "x").unwrap();
     let exe = b.join("jonggrang");
-    std::fs::write(&exe, "x").unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(&exe, "x");
     let path = std::env::join_paths([&a, &b]).unwrap();
     let r = |s: &str| resolve_argv0(Path::new(s), Some(d.path()), Some(&path));
     assert_eq!(r("jonggrang"), Some(exe.clone()));

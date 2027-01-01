@@ -1537,17 +1537,14 @@ mod tests {
         let server = t.path().join("srv");
         wire::private_dir(&server).unwrap();
         let host_exe = t.path().join("host-jonggrang");
-        std::fs::write(
+        jg_core::testexec::write_executable(
             &host_exe,
             format!(
                 "#!/bin/sh\nJG_LOCAL_MCP_DIR='{}' exec '{}' \"$@\"\n",
                 server.display(),
                 bin.display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&host_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let host = jg_tunnel::store::TunnelDir::new(t.path().join("host"));
         let mut cfg = DaemonConfig::new(host.clone());
         cfg.relay = jg_tunnel::Relay::Disabled;
@@ -1582,6 +1579,7 @@ mod tests {
         live.sync().unwrap();
         let remote = PathBuf::from(live.forwarded().expect("a forward").to_string());
         assert!(remote.starts_with(&server), "{remote:?}");
+        use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let parent = std::fs::metadata(remote.parent().unwrap()).unwrap();

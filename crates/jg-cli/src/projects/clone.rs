@@ -813,9 +813,7 @@ mod tests {
              printf '%s\\n' \"{msg}\" >&2\n\
              exit 128\n"
         );
-        std::fs::write(&p, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        jg_core::testexec::write_executable(&p, script);
         p
     }
 
@@ -869,13 +867,10 @@ mod tests {
     fn a_hung_git_is_killed_at_the_timeout() {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("slow-git");
-        std::fs::write(
+        jg_core::testexec::write_executable(
             &p,
             "#!/bin/sh\nfor a; do last=\"$a\"; done\nmkdir -p \"$last\"\nsleep 30\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let base = t.path().join("ws");
         let mut out = quiet();
         let start = Instant::now();

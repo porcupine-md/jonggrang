@@ -28,9 +28,7 @@ fn host_exe_in_sandbox(sb: &Sandbox) -> PathBuf {
         sb.base.display(),
         inner.display()
     );
-    std::fs::write(&p, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(&p, script);
     p
 }
 
