@@ -13,8 +13,8 @@ device, drive projects, boards, reviews and candi through the
 | [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | Rust, `no_std` | lite | microcontrollers (RP2350 experimental) | protocol types and the lite handshake | available | git dependency |
 | [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | C99 | lite | ESP32 (ESP-IDF, Arduino), POSIX, small MCUs | yes (`jg_op_<tool>`) | available | `make -C sdk/c`; ESP-IDF component; Arduino library |
 | [`sdk/esp32-iroh`](../sdk/esp32-iroh) ([platforms](#platforms)) | Rust firmware | iroh | ESP32-C6 (RISC-V) and ESP32-S3 (Xtensa); std ESP-IDF; not the C3 | board and events (the SDK under it has every tool) | builds; its host test and the e2e run it on a PC; not yet run on hardware | `cargo run --release` with espup's `esp` toolchain |
-| [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | TypeScript | lite (WebSocket, TCP); no iroh (it does not run in the browser) | browsers, Node >= 20, Bun, Deno | yes | available, not on npm yet | `npm ci && npm run build` in `sdk/ts` |
-| [`sdk/python`](../sdk/python) ([below](#python-sdk)) | Python 3.9+ | lite (TCP, WebSocket) | anywhere `cryptography` installs | yes (asyncio and sync) | available, not on PyPI yet | `pip install ./sdk/python` |
+| [`sdk/ts`](../sdk/ts) ([below](#typescript-sdk)) | TypeScript | lite (WebSocket, TCP); stdio (local child, Node); no iroh (it does not run in the browser) | browsers, Node >= 20, Bun, Deno | yes | available, not on npm yet | `npm ci && npm run build` in `sdk/ts` |
+| [`sdk/python`](../sdk/python) ([below](#python-sdk)) | Python 3.9+ | lite (TCP, WebSocket), stdio (local child) | anywhere `cryptography` installs | yes (asyncio and sync) | available, not on PyPI yet | `pip install ./sdk/python` |
 
 ![SDK family. Over iroh: the Rust jonggrang-sdk, the same SDK on Linux RISC-V and ARM, and the ESP32 firmware sdk/esp32-iroh (all available); TypeScript in the browser cannot use iroh. Over lite: the TypeScript, Python and C SDKs and the Rust SDK's lite client (available). One host daemon serves both; jonggrang-sdk-core holds the shared protocol types.](img/sdk-family.svg)
 
@@ -870,13 +870,48 @@ which is where iroh in wasm will plug in. The package's
 [README](../sdk/ts/README.md) covers the stores, events and the examples
 (a Node status script and a browser page).
 
+### TypeScript over stdio
+
+In Node, `spawnOperator` from `jonggrang-sdk/node` runs
+`jonggrang mcp --operator` as a child process and speaks JSON-RPC on its
+stdin and stdout, like the Rust SDK's [stdio transport](#stdio-transport).
+It needs no pairing and no tunnel.
+
+```ts
+import { spawnOperator } from "jonggrang-sdk/node";
+
+const op = await spawnOperator({ mode: "read-only", projects: ["/home/me/code/app"] });
+for await (const ev of await op.paneStream("w1:p2")) console.log(ev.kind); // snapshot, data, resize, … exit
+for await (const ev of op.events({ kinds: ["task"] })) console.log(ev);    // pushed
+op.close(); // closes stdin; kills the child if it does not exit
+```
+
+- `mode`, `session`, `projects`, `allowSessions` and `root` become the
+  server's flags. `command` and `args` run something else, such as
+  `ssh host jonggrang mcp --operator`.
+- It opts in to push at `initialize`. `op.events(...)` then runs over
+  `events/subscribe` with the same options and callbacks, and
+  unsubscribes when the loop ends. Aborting a call sends
+  `notifications/cancelled`
+  ([Concurrent calls and cancel](operator-mcp.md#concurrent-calls-and-cancel)).
+- `op.paneStream(pane, {scrollbackLines, signal})` watches a pane over
+  `pane/subscribe`
+  ([Pane streams](operator-mcp.md#pane-streams-panesubscribe)). It yields
+  `PaneEvent`s, the Rust pane stream's events: `snapshot`, `data`
+  (`Uint8Array`), `resize`, then `exit` or `lagged`. A host `error` throws
+  `Refused`. Closing the stream sends `pane/unsubscribe`.
+- If the child fails, the error includes its exit status and the tail of
+  its stderr.
+
 Tests: run `npm test` in `sdk/ts`, after `cargo build -p jg-cli`. It
 checks the handshake against `sdk/c/tests/lite_vectors.txt` and the spec
 coverage. It also starts a real host in a temporary HOME and XDG sandbox:
 the tunnel daemon from `crates/jg-tunnel/examples/lite_host.rs` and a
 private candi server. Against it, it pairs over TCP and WebSocket and
 checks `team_status`, `task_add`, the read-only refusal, a mode change and
-a revoke.
+a revoke. `test/stdio.test.mjs` runs the stdio operator against a fake
+server (`test/fake-operator.mjs`). It checks push events, pane streams,
+cancel, out-of-order replies and that the child is killed.
 
 ## Python SDK
 
@@ -938,6 +973,38 @@ paired from an iroh URI with lite addresses keeps them in `lite`, and
 [README](../sdk/python/README.md) covers the stores, the transport
 interface and the full error table.
 
+### Python over stdio
+
+`spawn_operator` runs `jonggrang mcp --operator` as an asyncio subprocess
+and speaks JSON-RPC on its stdin and stdout, like the Rust SDK's
+[stdio transport](#stdio-transport). It needs no pairing and no tunnel.
+
+```python
+from jonggrang_sdk import spawn_operator
+
+async with await spawn_operator(mode="read-only", projects=["/home/me/code/app"]) as op:
+    async with await op.pane_stream("w1:p2") as pane:
+        async for ev in pane:               # PaneEvent: snapshot, data, resize, … exit
+            print(ev.kind)
+    async for ev in op.events(kinds=["task"]):  # pushed
+        print(ev)
+```
+
+- `mode`, `session`, `projects`, `allow_sessions` and `root` become the
+  server's flags. `command` and `args` run something else.
+- It opts in to push (`push=True`, the default). `op.events(...)` then runs
+  over `events/subscribe` and unsubscribes when the loop ends. Cancelling
+  a call sends `notifications/cancelled`.
+- `op.pane_stream(pane, scrollback_lines=None)` returns a `PaneStream` of
+  `PaneEvent`s (`kind`, `snapshot`, `data`, `cols`, `rows`), the Rust pane
+  stream's events. A host `error` raises `Refused`. `close()` sends
+  `pane/unsubscribe`.
+- `close()` closes stdin and kills the child if it is still running after
+  `kill_after` seconds. If the child fails, the `Closed` error includes its
+  exit status and the tail of its stderr.
+
+The blocking `SyncOperator` has no stdio constructor or pane stream yet.
+
 Tests: after `cargo build -p jg-cli`, run
 `python3 -m venv .venv && .venv/bin/pip install -e ".[test]" && .venv/bin/python -m pytest -q`
 in `sdk/python`. They check the handshake against
@@ -946,7 +1013,8 @@ every spec tool has a typed async and sync method (stale `_tools.py`
 fails). They also start a real host, `crates/jg-tunnel/examples/lite_host.rs`,
 in a temporary HOME and XDG sandbox, and pair over TCP and WebSocket to
 check `team_status`, `task_add`, concurrent calls, the read-only refusal,
-a mode change and a revoke.
+a mode change and a revoke. The stdio tests in `tests/test_unit.py` run
+`spawn_operator` against a fake server (`tests/fake_operator.py`).
 
 ## Versioning
 

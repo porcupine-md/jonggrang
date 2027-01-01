@@ -13,6 +13,8 @@
 
     asyncio.run(main())
 
+On the same machine (or through ssh), :func:`spawn_operator` runs
+``jonggrang mcp --operator`` and speaks to it over stdio, no pairing needed.
 The blocking API is :class:`SyncClient`. See sdk/python/README.md.
 """
 
@@ -37,8 +39,9 @@ from .errors import (
     VersionMismatch,
     classify_close,
 )
-from .operator import CONFIRM_PENDING, Operator, __version__
+from .operator import CONFIRM_PENDING, Operator, PaneEvent, PaneStream, decode_pane_output, __version__
 from .pairuri import PAIR_URI_PREFIX, PAIR_URI_VERSION, PairUri, parse_pair_uri, ticket_host_id
+from .stdio import StdioStream, operator_args, spawn_operator
 from .store import DeviceKey, FileStore, Machine, MemoryStore
 from .sync import SyncClient, SyncOperator
 from .transport import ByteStream, LiteAddr, LiteStream, Link, TcpLink, WebSocketLink
@@ -66,6 +69,12 @@ __all__ = [
     "ModeTooLow",
     "NotPaired",
     "Operator",
+    "PaneEvent",
+    "PaneStream",
+    "StdioStream",
+    "decode_pane_output",
+    "operator_args",
+    "spawn_operator",
     "PAIR_URI_PREFIX",
     "PAIR_URI_VERSION",
     "PairUri",

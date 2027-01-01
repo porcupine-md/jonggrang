@@ -107,6 +107,10 @@ class Rpc {
   private writing: Promise<void> = Promise.resolve();
   /** Callbacks for `CONFIRM_PENDING` notifications. */
   readonly confirmListeners = new Set<(c: ConfirmPending) => void>();
+  /** Callbacks for other notifications, by method. */
+  private listeners = new Map<string, Set<(params: Record<string, unknown>) => void>>();
+  /** Callbacks for the end of the stream. */
+  private endListeners = new Set<(e: JonggrangError) => void>();
 
   constructor(private ch: ByteChannel) {
     void this.pump();
@@ -140,6 +144,19 @@ class Rpc {
           }
           continue;
         }
+        if (m.id === undefined && typeof m.method === "string") {
+          const p = m.params;
+          if (p && typeof p === "object" && !Array.isArray(p)) {
+            for (const f of this.listeners.get(m.method) ?? []) {
+              try {
+                f(p as Record<string, unknown>);
+              } catch {
+                // A listener's error is its own.
+              }
+            }
+          }
+          continue;
+        }
         if (typeof m.id !== "number") continue;
         const w = this.waiters.get(m.id);
         if (!w) continue;
@@ -159,6 +176,26 @@ class Rpc {
     this.failed = err;
     for (const w of this.waiters.values()) w.reject(err);
     this.waiters.clear();
+    for (const f of this.endListeners) f(err);
+    this.endListeners.clear();
+  }
+
+  /** Calls `f` with the params of every `method` notification. Returns a function that unsubscribes. */
+  on(method: string, f: (params: Record<string, unknown>) => void): () => void {
+    let set = this.listeners.get(method);
+    if (!set) this.listeners.set(method, (set = new Set()));
+    set.add(f);
+    return () => set.delete(f);
+  }
+
+  /** Calls `f` once when the stream ends (at once if it has). Returns a function that unsubscribes. */
+  onEnd(f: (e: JonggrangError) => void): () => void {
+    if (this.failed) {
+      f(this.failed);
+      return () => {};
+    }
+    this.endListeners.add(f);
+    return () => this.endListeners.delete(f);
   }
 
   private send(msg: object): Promise<void> {
@@ -181,9 +218,12 @@ class Rpc {
         if (timer) clearTimeout(timer);
         opts.signal?.removeEventListener("abort", onAbort);
       };
+      let sent = false;
       const onAbort = () => {
         this.waiters.delete(id);
         done();
+        // Tell the server: a pending events_wait ends, the reply is dropped.
+        if (sent && !this.failed) this.notify("notifications/cancelled", { requestId: id, reason: "aborted" }).catch(() => {});
         reject(new JonggrangError("Closed", `${method}: aborted`));
       };
       this.waiters.set(id, {
@@ -194,6 +234,7 @@ class Rpc {
         timer = setTimeout(() => {
           this.waiters.delete(id);
           done();
+          if (!this.failed) this.notify("notifications/cancelled", { requestId: id, reason: "timeout" }).catch(() => {});
           reject(new JonggrangError("Unreachable", `${method}: no answer in ${opts.timeoutMs} ms`));
         }, opts.timeoutMs);
       }
@@ -202,6 +243,7 @@ class Rpc {
         opts.signal.addEventListener("abort", onAbort, { once: true });
       }
       const msg = params === undefined ? { jsonrpc: "2.0", id, method } : { jsonrpc: "2.0", id, method, params };
+      sent = true;
       this.send(msg).catch((e) => {
         this.waiters.delete(id);
         done();
@@ -234,15 +276,20 @@ export class Operator extends ToolMethods {
     this.info = info;
   }
 
-  /** Opens the operator protocol on a stream (writes the header, runs `initialize`). */
-  static async open(ch: ByteChannel, client: { name: string; version: string }): Promise<Operator> {
-    await ch.write(STREAM_HEADER);
+  /**
+   * Opens the operator protocol on a stream: writes the header (unless
+   * `opts.header` is false, as on stdio), runs `initialize`. `opts.push`
+   * opts in to server push (`jonggrang/events`): `events()` then
+   * subscribes instead of long-polling, when the host grants it.
+   */
+  static async open(ch: ByteChannel, client: { name: string; version: string }, opts: OpenOptions = {}): Promise<Operator> {
     const rpc = new Rpc(ch);
     let info: InitializeResult;
     try {
+      if (opts.header !== false) await ch.write(STREAM_HEADER);
       info = (await rpc.request("initialize", {
         protocolVersion: MCP_VERSIONS[0],
-        capabilities: {},
+        capabilities: opts.push ? { experimental: { [EVENTS_CAPABILITY]: {} } } : {},
         clientInfo: client,
       })) as InitializeResult;
       if (!info || !(MCP_VERSIONS as readonly string[]).includes(info.protocolVersion)) {
@@ -254,6 +301,16 @@ export class Operator extends ToolMethods {
       throw e;
     }
     return new Operator(rpc, info);
+  }
+
+  /** Whether the host pushes events (`events/subscribe`): asked for with `push` and granted. */
+  get pushEvents(): boolean {
+    return experimental(this.info, EVENTS_CAPABILITY)?.push === true;
+  }
+
+  /** Whether the host serves pane streams on this connection (`pane/subscribe`). */
+  get paneStreams(): boolean {
+    return experimental(this.info, PANE_CAPABILITY)?.stream === true;
   }
 
   /** What the host granted: mode and scope (undefined from an older host that does not say). */
@@ -340,6 +397,10 @@ export class Operator extends ToolMethods {
    * from the last cursor on a new connection).
    */
   async *events(opts: EventsOptions = {}): AsyncGenerator<OperatorEvent, void, undefined> {
+    if (this.pushEvents) {
+      yield* this.pushed(opts);
+      return;
+    }
     let cursor = opts.cursor;
     const timeout = Math.min(Math.max(opts.timeout ?? 30, 1), 60);
     for (;;) {
@@ -366,8 +427,321 @@ export class Operator extends ToolMethods {
     }
   }
 
+  /** `events()` over server push: one `events/subscribe`, then its notifications. */
+  private async *pushed(opts: EventsOptions): AsyncGenerator<OperatorEvent, void, undefined> {
+    if (opts.signal?.aborted) return;
+    const subscription = `sdk${++subscriptionSeq}`;
+    const q = new Queue<{ cursor?: unknown; events?: unknown; reset?: unknown }>();
+    const off = this.rpc.on(EVENTS_NOTIFICATION, (p) => {
+      if (p.subscription === subscription) q.push(p);
+    });
+    const offEnd = this.rpc.onEnd((e) => q.end(e));
+    const onAbort = () => q.end();
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    let subscribed = false;
+    try {
+      const args: Record<string, unknown> = { subscription };
+      if (opts.cursor !== undefined) args.cursor = opts.cursor;
+      if (opts.kinds) args.kinds = opts.kinds;
+      const project = opts.project ?? this.project;
+      if (project !== undefined) args.project = project;
+      if (opts.pane !== undefined) args.pane = opts.pane;
+      if (opts.session !== undefined) args.session = opts.session;
+      let r: { cursor?: unknown; reset?: unknown };
+      try {
+        r = (await this.rpc.request("events/subscribe", args, { signal: opts.signal })) as typeof r;
+      } catch (e) {
+        if (opts.signal?.aborted) return;
+        throw e;
+      }
+      subscribed = true;
+      if (r?.reset === true) opts.onReset?.();
+      if (typeof r?.cursor === "string") opts.onCursor?.(r.cursor);
+      for (;;) {
+        const n = await q.next();
+        if (n === null) return;
+        if (n.reset === true) opts.onReset?.();
+        if (typeof n.cursor === "string") opts.onCursor?.(n.cursor);
+        if (Array.isArray(n.events)) for (const ev of n.events as OperatorEvent[]) yield ev;
+      }
+    } finally {
+      off();
+      offEnd();
+      opts.signal?.removeEventListener("abort", onAbort);
+      if (subscribed) this.rpc.request("events/unsubscribe", { subscription }, { timeoutMs: 5000 }).catch(() => {});
+    }
+  }
+
+  /**
+   * Watches one pane on this connection (`pane/subscribe`): a snapshot,
+   * then its raw output, resizes and the end. For stdio connections,
+   * which have no separate pane stream; the host must offer it
+   * (`paneStreams`). `pane` is a `pane_list` id, bare or
+   * `<session>/<pane>`. Viewing only: type with `paneSend` / `paneKeys`.
+   */
+  async paneStream(pane: string, opts: PaneStreamOptions = {}): Promise<PaneStream> {
+    if (!this.paneStreams) throw new JonggrangError("Invalid", "this host does not serve pane streams on the operator connection (pane/subscribe)");
+    const sub = new PaneSub(this.rpc);
+    try {
+      const args: Record<string, unknown> = { pane };
+      if (opts.scrollbackLines !== undefined) args.scrollback_lines = opts.scrollbackLines;
+      const r = (await this.rpc.request("pane/subscribe", args, { signal: opts.signal })) as { stream?: unknown; pane?: unknown };
+      if (!r || typeof r.stream !== "string") throw new JonggrangError("Protocol", "pane/subscribe: no stream id in the reply");
+      return sub.start(r.stream, typeof r.pane === "string" ? r.pane : pane, opts.signal);
+    } catch (e) {
+      sub.stop();
+      throw e;
+    }
+  }
+
   /** Ends the stream (every view of it). */
   close(): void {
     this.rpc.close();
+  }
+}
+
+/** Options of `Operator.open`. */
+export interface OpenOptions {
+  /** Write the stream header `JGT\x01` first (default true; false on stdio). */
+  header?: boolean;
+  /** Opt in to server push of events (`jonggrang/events`). */
+  push?: boolean;
+}
+
+/** Options of `Operator.paneStream`. */
+export interface PaneStreamOptions {
+  /** History lines in the snapshot (host default 1000, at most 10000). */
+  scrollbackLines?: number;
+  /** Aborting it stops watching. */
+  signal?: AbortSignal;
+}
+
+/** The pane's cursor in a snapshot. */
+export interface PaneCursor {
+  row: number;
+  col: number;
+  visible?: boolean;
+}
+
+/** The first event of a pane stream: the pane's size, cursor, scrollback and screen (ANSI rows). */
+export interface PaneSnapshot {
+  cols: number;
+  rows: number;
+  alternate_screen?: boolean;
+  cursor?: PaneCursor | null;
+  scrollback?: string;
+  screen: string;
+  title?: string | null;
+  [key: string]: JsonValue | PaneCursor | null | undefined;
+}
+
+/**
+ * What a pane stream delivers (the Rust SDK's `PaneEvent`): `snapshot`
+ * first (render at its size), `data` (raw VT output from where the
+ * snapshot ends), `resize`, and last `exit` (the pane is gone) or
+ * `lagged` (this viewer fell behind: open a new stream). A host error
+ * mid-stream is thrown as a `Refused` error.
+ */
+export type PaneEvent =
+  | { kind: "snapshot"; snapshot: PaneSnapshot }
+  | { kind: "data"; data: Uint8Array }
+  | { kind: "resize"; cols: number; rows: number }
+  | { kind: "exit" }
+  | { kind: "lagged" };
+
+/** The capability keys and the push notification of the operator server. */
+export const EVENTS_CAPABILITY = "jonggrang/events";
+export const PANE_CAPABILITY = "jonggrang/pane";
+export const EVENTS_NOTIFICATION = "notifications/jonggrang/events";
+export const PANE_OUTPUT = "pane/output";
+
+let subscriptionSeq = 0;
+
+function experimental(info: InitializeResult, key: string): Record<string, unknown> | undefined {
+  const caps = info.capabilities as { experimental?: Record<string, unknown> } | null | undefined;
+  const v = caps && typeof caps === "object" ? caps.experimental?.[key] : undefined;
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+/** A push queue read by an async loop; `end(error)` finishes it. */
+class Queue<T> {
+  private items: T[] = [];
+  private waiter: ((v: void) => void) | null = null;
+  private ended = false;
+  private error: unknown = undefined;
+
+  push(v: T): void {
+    if (this.ended) return;
+    this.items.push(v);
+    this.wake();
+  }
+
+  end(error?: unknown): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.error = error;
+    this.wake();
+  }
+
+  get done(): boolean {
+    return this.ended && this.items.length === 0;
+  }
+
+  private wake(): void {
+    const w = this.waiter;
+    this.waiter = null;
+    w?.();
+  }
+
+  /** The next item; `null` at the end; throws the end's error. */
+  async next(): Promise<T | null> {
+    for (;;) {
+      const v = this.items.shift();
+      if (v !== undefined) return v;
+      if (this.ended) {
+        if (this.error !== undefined) throw this.error;
+        return null;
+      }
+      await new Promise<void>((r) => (this.waiter = r));
+    }
+  }
+}
+
+function fromB64(s: string): Uint8Array {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** One `pane/output` notification as an event; `undefined` for kinds this SDK does not know. */
+export function decodePaneOutput(p: Record<string, unknown>): PaneEvent | JonggrangError | undefined {
+  switch (p.kind) {
+    case "snapshot": {
+      const snap = p.snapshot as PaneSnapshot | undefined;
+      if (!snap || typeof snap !== "object" || typeof snap.cols !== "number" || typeof snap.rows !== "number") {
+        return new JonggrangError("Protocol", "pane snapshot: malformed");
+      }
+      return { kind: "snapshot", snapshot: snap };
+    }
+    case "data":
+      if (typeof p.b64 !== "string") return new JonggrangError("Protocol", "pane data: no b64");
+      try {
+        return { kind: "data", data: fromB64(p.b64) };
+      } catch (e) {
+        return new JonggrangError("Protocol", "pane data: bad base64", { cause: e });
+      }
+    case "resize":
+      if (typeof p.cols !== "number" || typeof p.rows !== "number") return new JonggrangError("Protocol", "bad resize");
+      return { kind: "resize", cols: p.cols, rows: p.rows };
+    case "exit":
+      return { kind: "exit" };
+    case "lagged":
+      return { kind: "lagged" };
+    case "error":
+      return new JonggrangError("Refused", typeof p.message === "string" ? p.message : "pane stream error");
+    default:
+      return undefined;
+  }
+}
+
+/** The listener side of one `pane/subscribe`: buffers output that arrives before the reply names the stream. */
+class PaneSub {
+  private early: Record<string, unknown>[] = [];
+  private id: string | null = null;
+  private q = new Queue<PaneEvent>();
+  private offs: (() => void)[] = [];
+
+  constructor(private rpc: Rpc) {
+    this.offs.push(
+      rpc.on(PANE_OUTPUT, (p) => {
+        if (this.id === null) {
+          if (this.early.length < 1024) this.early.push(p);
+        } else if (p.stream === this.id) this.feed(p);
+      }),
+      rpc.onEnd((e) => this.q.end(e)),
+    );
+  }
+
+  private feed(p: Record<string, unknown>): void {
+    const ev = decodePaneOutput(p);
+    if (ev === undefined) return;
+    if (ev instanceof JonggrangError) {
+      this.q.end(ev);
+      this.stop();
+      return;
+    }
+    this.q.push(ev);
+    if (ev.kind === "exit" || ev.kind === "lagged") {
+      this.q.end();
+      this.stop();
+    }
+  }
+
+  start(id: string, pane: string, signal?: AbortSignal): PaneStream {
+    this.id = id;
+    for (const p of this.early.splice(0)) if (p.stream === id) this.feed(p);
+    return new PaneStream(id, pane, this.q, this, this.rpc, signal);
+  }
+
+  stop(): void {
+    for (const off of this.offs.splice(0)) off();
+  }
+
+  get ended(): boolean {
+    return this.offs.length === 0;
+  }
+}
+
+/**
+ * A pane being watched over the operator connection: `for await` its
+ * events, or `next()`. `close()` (or the signal) stops watching with
+ * `pane/unsubscribe`; the pane keeps running.
+ */
+export class PaneStream implements AsyncIterable<PaneEvent> {
+  private closed = false;
+
+  /** @internal */
+  constructor(
+    /** The host's stream id. */
+    readonly stream: string,
+    /** The pane watched, as the host names it. */
+    readonly pane: string,
+    private q: Queue<PaneEvent>,
+    private sub: PaneSub,
+    private rpc: Rpc,
+    private signal?: AbortSignal,
+  ) {
+    if (signal) {
+      if (signal.aborted) this.close();
+      else signal.addEventListener("abort", () => this.close(), { once: true });
+    }
+  }
+
+  /** The next event; `null` after the last one. Throws a host error or a closed connection. */
+  next(): Promise<PaneEvent | null> {
+    return this.q.next();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<PaneEvent> {
+    try {
+      for (;;) {
+        const ev = await this.q.next();
+        if (ev === null) return;
+        yield ev;
+      }
+    } finally {
+      this.close();
+    }
+  }
+
+  /** Stops watching (idempotent). */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    const live = !this.sub.ended;
+    this.sub.stop();
+    this.q.end();
+    if (live) this.rpc.request("pane/unsubscribe", { stream: this.stream }, { timeoutMs: 5000 }).catch(() => {});
   }
 }

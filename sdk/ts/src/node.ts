@@ -1,10 +1,12 @@
-/** Node, Bun and Deno extras: a file store. */
+/** Node, Bun and Deno extras: a file store and the operator over stdio. */
 import { mkdir, readFile, writeFile, rename, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { fromHex, hex } from "./bytes.js";
 import { JonggrangError } from "./errors.js";
 import { type Machine, Store } from "./store.js";
+
+export { spawnOperator, operatorArgs, ChildChannel, type StdioOptions } from "./stdio.js";
 
 /**
  * Keeps the key (`device.key`, hex, 0600) and the paired hosts

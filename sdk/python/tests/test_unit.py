@@ -461,3 +461,168 @@ def test_pair_cancel_and_machine_lite_roundtrip(tmp_path):
     assert jg.Machine.from_json({"name": "o", "id": TICKET_HOST, "ticket": TICKET, "mode": "full"}).lite == []
     with pytest.raises(jg.InvalidError, match="lite only"):
         asyncio.run(c.operator(jg.Machine(name="o", id=TICKET_HOST, ticket=TICKET, mode="full", transport="iroh")))
+
+
+# --- the operator over stdio (a fake `jonggrang mcp --operator`) ---
+
+FAKE = Path(__file__).resolve().parent / "fake_operator.py"
+
+
+class Fake:
+    def __init__(self, tmp: Path, *flags: str) -> None:
+        self.log = tmp / "log"
+        self.flags = list(flags)
+
+    def read(self) -> list:
+        if not self.log.exists():
+            return []
+        return [json.loads(l) for l in self.log.read_text().splitlines() if l]
+
+    async def open(self, **kw):
+        kw.setdefault("kill_after", 0.3)
+        return await jg.spawn_operator(
+            sys.executable, [str(FAKE), "mcp", "--operator", "--log", str(self.log), *self.flags], **kw)
+
+    async def until(self, f, secs: float = 3.0) -> bool:
+        end = asyncio.get_running_loop().time() + secs
+        while asyncio.get_running_loop().time() < end:
+            if f(self.read()):
+                return True
+            await asyncio.sleep(0.02)
+        return f(self.read())
+
+
+def test_operator_args() -> None:
+    assert jg.operator_args() == ["mcp", "--operator"]
+    assert jg.operator_args("read-only", "s", ["/a", "/b"], ["x"], "/r") == [
+        "mcp", "--operator", "--mode", "read-only", "--session", "s", "--project", "/a",
+        "--project", "/b", "--allow-session", "x", "--root", "/r"]
+
+
+def test_stdio_initialize_push_and_out_of_order(tmp_path: Path) -> None:
+    async def run() -> None:
+        f = Fake(tmp_path)
+        async with await f.open() as op:
+            assert op.mode == "read-only"
+            assert op.push_events and op.pane_streams
+            init = [m for m in f.read() if m.get("method") == "initialize"][0]
+            assert init["params"]["capabilities"] == {"experimental": {"jonggrang/events": {}}}
+            order: list = []
+
+            async def call(name: str) -> None:
+                order.append(await op.call(name))
+
+            await asyncio.gather(call("slow"), call("team_status"))
+            assert order == ['{"ok": true}', '"slow"']
+        async with await f.open(push=False) as op:
+            assert not op.push_events
+
+    asyncio.run(run())
+
+
+def test_stdio_pushed_events_and_unsubscribe(tmp_path: Path) -> None:
+    async def run() -> None:
+        f = Fake(tmp_path)
+        async with await f.open() as base:
+            op = base.with_project("/p")
+            got = []
+            evs = op.events(kinds=["task", "review"], cursor="old")
+            async for ev in evs:
+                got.append(ev["kind"])
+                if len(got) == 4:
+                    break
+            await evs.aclose()
+            assert got == ["reset", "task.added", "task.done", "review.approved"]
+            assert op.cursor == "c3"
+            sub = [m for m in f.read() if m.get("method") == "events/subscribe"][0]["params"]
+            assert {k: v for k, v in sub.items() if k != "subscription"} == {
+                "cursor": "old", "kinds": ["task", "review"], "project": "/p"}
+            assert await f.until(lambda log: any(
+                m.get("method") == "events/unsubscribe" and m["params"]["subscription"] == sub["subscription"]
+                for m in log))
+
+    asyncio.run(run())
+
+
+def test_stdio_cancelled_long_poll_notifies(tmp_path: Path) -> None:
+    async def run() -> None:
+        f = Fake(tmp_path)
+        async with await f.open(push=False) as op:
+            t = asyncio.ensure_future(op.call("events_wait", {"timeout": 30}))
+            assert await f.until(lambda log: any((m.get("params") or {}).get("name") == "events_wait" for m in log))
+            t.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t
+            rid = [m for m in f.read() if (m.get("params") or {}).get("name") == "events_wait"][0]["id"]
+            assert await f.until(lambda log: any(
+                m.get("method") == "notifications/cancelled" and m["params"]["requestId"] == rid for m in log))
+
+    asyncio.run(run())
+
+
+def test_stdio_pane_streams(tmp_path: Path) -> None:
+    async def run() -> None:
+        f = Fake(tmp_path)
+        async with await f.open() as op:
+            s = await op.pane_stream("w1:p2", scrollback_lines=50)
+            assert s.pane == "w1:p2"
+            evs = [ev async for ev in s]
+            assert evs[0].kind == "snapshot" and evs[0].snapshot["screen"] == "$ "
+            assert (evs[0].cols, evs[0].snapshot["scrollback_lines"]) == (80, 50)
+            assert evs[1:] == [jg.PaneEvent("data", data=b"hi\r\n"), jg.PaneEvent("resize", cols=100, rows=30),
+                               jg.PaneEvent("exit")]
+            assert await s.next() is None
+
+            lag = [ev.kind async for ev in await op.pane_stream("w1:lag")]
+            assert lag == ["snapshot", "data", "resize", "lagged"]
+
+            kinds = []
+            with pytest.raises(jg.Refused, match="candi went away"):
+                async for ev in await op.pane_stream("w1:err"):
+                    kinds.append(ev.kind)
+            assert kinds == ["snapshot", "data", "resize"]
+
+            with pytest.raises(jg.RpcError):
+                await op.pane_stream("nope")
+            assert not any(m.get("method") == "pane/unsubscribe" for m in f.read())
+
+            async with await op.pane_stream("w1:live") as live:
+                assert (await live.next()).kind == "snapshot"
+            assert await f.until(lambda log: any(
+                m.get("method") == "pane/unsubscribe" and m["params"]["stream"] == live.stream for m in log))
+
+            s2 = await op.pane_stream("w1:live")
+            for _ in range(3):
+                await s2.next()
+        with pytest.raises(jg.Closed):
+            await s2.next()
+
+    asyncio.run(run())
+
+
+def test_stdio_close_kills_stubborn_child_and_reports_failures(tmp_path: Path) -> None:
+    async def run() -> None:
+        f = Fake(tmp_path, "--stubborn")
+        op = await f.open()
+        pid = f.read()[0]["pid"]
+        await op.close()
+        assert await f.until(lambda log: any(m.get("eof") for m in log))
+        with pytest.raises(OSError):
+            os.kill(pid, 0)
+        with pytest.raises(jg.Closed):
+            await op.ping()
+
+        bad = Fake(tmp_path, "--fail")
+        with pytest.raises(jg.Closed, match=r"exit status 3.*no such project"):
+            await bad.open()
+        with pytest.raises(jg.Unreachable, match="not found"):
+            await jg.spawn_operator("/nonexistent/jonggrang")
+
+    asyncio.run(run())
+
+
+def test_decode_pane_output() -> None:
+    assert jg.decode_pane_output({"kind": "resize", "cols": 1, "rows": 2}) == jg.PaneEvent("resize", cols=1, rows=2)
+    assert jg.decode_pane_output({"kind": "new"}) is None
+    assert isinstance(jg.decode_pane_output({"kind": "snapshot"}), jg.ProtocolError)
+    assert isinstance(jg.decode_pane_output({"kind": "error", "message": "x"}), jg.Refused)

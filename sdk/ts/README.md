@@ -103,6 +103,54 @@ op.close();
   `ClientTransport`, an object with `open(kind)` that returns a byte
   channel. iroh in wasm will plug in there.
 
+## On the same machine: stdio
+
+Node only (`jonggrang-sdk/node`): `spawnOperator` runs
+`jonggrang mcp --operator` as a child process and speaks JSON-RPC on its
+stdin and stdout. It needs no pairing and no tunnel.
+
+```ts
+import { spawnOperator } from "jonggrang-sdk/node";
+
+const op = await spawnOperator({ mode: "read-only", projects: ["/home/me/code/app"] });
+console.log(await op.teamStatus());
+
+// Watch a pane over the same pipe (pane/subscribe, then pane/output).
+const pane = await op.paneStream("w1:p2", { scrollbackLines: 500 });
+for await (const ev of pane) {
+  if (ev.kind === "snapshot") term.reset(ev.snapshot.cols, ev.snapshot.rows, ev.snapshot.screen);
+  else if (ev.kind === "data") term.write(ev.data); // raw VT bytes
+  else if (ev.kind === "resize") term.resize(ev.cols, ev.rows);
+} // ends after "exit" or "lagged"; a host error throws Refused
+
+// Pushed, not polled: one events/subscribe, then notifications.
+for await (const ev of op.events({ kinds: ["task"] })) console.log(ev);
+op.close();
+```
+
+- **Options**: `command` (default `jonggrang`), `mode`, `session`,
+  `projects`, `allowSessions` and `root` become the server's flags. `args`
+  replaces the whole argument list, for example
+  `{ command: "ssh", args: ["host", "jonggrang", "mcp", "--operator"] }`.
+  Other options are `cwd`, `env`, `clientName` and `killAfterMs`.
+- **Events**: `spawnOperator` opts in to server push (`push: false` turns
+  it off). When the host grants push (`op.pushEvents`), `op.events(...)`
+  takes the same options as before but runs over `events/subscribe`.
+  Leaving the loop, or aborting `signal`, sends `events/unsubscribe`.
+  Aborting any call, or its timeout, sends `notifications/cancelled`,
+  which ends a pending `events_wait` on the host.
+- **Pane streams**: `op.paneStream(pane, {scrollbackLines, signal})`
+  yields `PaneEvent`s, the same events as the Rust SDK's pane stream:
+  `snapshot`, `data` (`Uint8Array`), `resize`, then `exit` or `lagged`.
+  `close()`, leaving the loop or aborting `signal` stops watching.
+  Watching is view-only: type with `paneSend` / `paneKeys`.
+  `op.paneStreams` says whether the host serves pane streams.
+- **Close**: `op.close()` closes the child's stdin, fails pending calls
+  with `Closed`, and kills the child if it is still running after
+  `killAfterMs` (default 2000). If the child fails, the error includes its
+  exit status and the tail of its stderr. A missing program gives
+  `Unreachable`.
+
 ## Examples
 
 - [`examples/node-status.mjs`](examples/node-status.mjs): pairs, then
@@ -116,7 +164,10 @@ op.close();
 `test/unit.test.mjs` checks the protocol constants against the spec,
 compares the lite handshake byte for byte with
 [`sdk/c/tests/lite_vectors.txt`](../c/tests/lite_vectors.txt) and checks
-that every spec tool has a typed method.
+that every spec tool has a typed method. `test/stdio.test.mjs` runs the
+stdio operator against a fake server (`test/fake-operator.mjs`). It covers
+push events, pane streams, cancel, out-of-order replies and killing the
+child.
 
 `test/integration.test.mjs` starts a real host: the tunnel daemon from
 `crates/jg-tunnel/examples/lite_host.rs` with the built `jonggrang`, plus a
