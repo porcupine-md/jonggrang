@@ -274,6 +274,7 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | Autostart at login | [sessions.md](sessions.md) | autostart_status | autostart enable and disable install a user service on the host: done by the user there. |
 | Disk use and jonggrang clean | [guards.md](guards.md) | disk_status | clean itself deletes build output and gate dirs on the host: run it there. |
 | jonggrang open (links to the machine you sit at) | [remote.md](remote.md) | settings_get (open policy) | open acts on the machine you sit at; a remote client opens its own links. |
+| Install jonggrang on a remote host | [remote.md#installing-jonggrang-on-the-host](remote.md#installing-jonggrang-on-the-host) | - | not remote: it copies a binary and runs it on another machine over the user's own ssh; run `jonggrang machine install` locally |
 | Automatic agent resume | [teams.md](teams.md) | settings_get (resume_agents); team_up resumes |  |
 | Agent messages and link bus | [teams.md](teams.md) | agent_prompt, events_wait, link_list, link_send (to name@peer only) | link_send to a local agent as a team member: only agents (the operator is not one); agent_prompt types into an agent's pane. |
 

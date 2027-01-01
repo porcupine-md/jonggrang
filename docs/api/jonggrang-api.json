@@ -539,6 +539,12 @@
         "local_only": "open acts on the machine you sit at; a remote client opens its own links."
       },
       {
+        "api": "-",
+        "docs": "remote.md#installing-jonggrang-on-the-host",
+        "feature": "Install jonggrang on a remote host",
+        "local_only": "not remote: it copies a binary and runs it on another machine over the user's own ssh; run `jonggrang machine install` locally"
+      },
+      {
         "api": "settings_get (resume_agents); team_up resumes",
         "docs": "teams.md",
         "feature": "Automatic agent resume",
