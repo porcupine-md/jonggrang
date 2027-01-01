@@ -7,6 +7,142 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.53.0] - 2027-01-01
+
+`--ask` now really asks: Claude workers no longer run filesystem Bash
+commands silently, and a restarted worker keeps asking. An operator
+client reaches the agents and candi tools of every running project
+whatever session its connection was opened on, sees stacked permission
+prompts, gets an interactive terminal, typed results and machine error
+codes, and more events. The operator protocol version did not change:
+the new tools, arguments, fields and events are additions.
+
+### Security
+
+- Under `jonggrang up --ask`, Claude Code workers could run filesystem
+  Bash commands in the project (`mkdir`, `rm -rf`, …) with no prompt,
+  because `--ask` launched Claude with `--permission-mode acceptEdits`,
+  which auto-approves them. Fixed: `--ask` now launches Claude with
+  `--permission-mode default` plus a per-run `--allowedTools` that
+  allows only edits inside the project (`Edit(/<root>/**)`) and, by
+  default, jonggrang's own MCP tools; every other Bash command, other
+  MCP servers' tools and edits outside the project (or in `.claude/`
+  and `.git/`) ask. Codex under `--ask` uses `--ask-for-approval
+  untrusted` instead of `on-request`. No harness's PreToolUse hook reply
+  grants a permission. What `--ask` prompts for, per harness, is in
+  [Security](docs/security.md) and [Agents](docs/agents.md).
+- `--ask` was lost when a worker restarted: the board's fresh session
+  after `task_done` (and the other relaunches) came up with bypass
+  permissions on. Fixed: the mode is recorded in the ledger (for the
+  team at `up`, for each agent at every launch) and kept by every
+  restart path: fresh session after a task, context restart, restart on
+  a new binary, watchdog reclaim, `agent restart` / `agent add` from the
+  CLI, the lead's tools and the operator API, and autoscale. A restart
+  never escalates to full automation. `up` keeps a recorded `--ask`
+  until `jonggrang down`; the new `up --yolo` drops it. `team_status`
+  `permission_mode` shows the launch's mode after a restart.
+
+### Added
+
+- `--ask`: jonggrang's own MCP tools (`mcp__jonggrang__*`) are
+  pre-allowed for Claude agents, on the launch command line for that run
+  only (never in `~/.claude`), so they no longer prompt once per tool
+  per agent. Team key `ask.allow_jonggrang_tools` (default `true`;
+  `false` restores the prompts), readable through the operator's
+  `team_get` (`team.ask`) and not settable remotely.
+- Stacked permission prompts: hook calls are matched by `tool_use_id`
+  and tracked in flight, so parallel tool calls that stack prompts show
+  as `needs_input` with `pending: N` (in `team_status` and the
+  `agent.state` detail) instead of staying `working`. A pane-scan
+  fallback reads the screen of an agent that has been `working` with
+  quiet hooks for 20 s (at most once per 10 s) and sets `needs_input`
+  (`options_source: "pane"`) when a prompt is on screen.
+- Operator interactive terminal: `pane_open_shell` (a shell pane, with
+  `cwd`), `pane_write` (raw bytes) and `pane_resize` (locks the pane's
+  size until it closes). Panes the connection opened itself take
+  `pane_send`, `pane_keys`, `pane_write` and `pane_close` with no
+  confirm; the local user's own panes keep the confirm and are never
+  resized remotely.
+- Typed SDK results: output schemas in the spec for `files_list`,
+  `grep`, the `git_*` read tools, `host_info` and `session_*`,
+  generated as Rust structs, TypeScript interfaces and Python
+  TypedDicts. `host_info` reports `uptime_secs` on macOS too.
+- Structured operator error codes: every JSON-RPC error and tool error
+  result carries `data.code` (`not_found`, `refused`, `confirm_denied`,
+  `confirm_nobody`, `not_running`, `unsupported`, `mode`,
+  `invalid_args`, `conflict`, `busy`, `internal`), listed as
+  `operator.error_codes` in the spec and exposed by every SDK
+  (`Error::code()` in Rust, `.code` in TypeScript and Python). The
+  message text is unchanged.
+- Operator `ping` tool (read-only): `{server_time_ms, version}`, to
+  measure latency.
+- Events: `project.opened` / `project.closed {project, session,
+  workspace}` when a project's team starts or stops in scope, and
+  candi's own toasts as `host.notify` with `source: "candi"` (the
+  operator's `notify` tool is `source: "notify"`), one line per toast.
+  `gate_log` falls back to the last 64 KiB of the task's gate output
+  kept in the ledger (`source: ledger`) when the log file is gone, e.g.
+  for a gate run in another checkout.
+- `jonggrang machine install <ssh-target> [--version X] [--json]`:
+  install or update jonggrang as `~/.local/bin/jonggrang` on another
+  host over ssh, copying this binary when the OS/arch and version match
+  or downloading the release for the host, checked against
+  `SHA256SUMS`. It never downgrades without `--version`. Local only:
+  never offered over the operator API.
+- Lite tunnel multiplexing: a lite connection can carry several streams
+  (negotiated in the handshake), so detaching a terminal or closing a
+  pane stream closes only that stream, as over iroh. The Rust SDK shares
+  one multiplexed connection per device and host.
+
+### Changed
+
+- Operator agent-scoped calls (`agent_interrupt`, `agent_prompt`,
+  `agent_stop`, `agent_restart`) resolve the candi session from the
+  agent's project, not the connection's own session, and fail with
+  `not_running` (`not running: project <p>'s candi session <s> is
+  stopped …`) when that session is stopped.
+- `workspace_*`, `tab_*`, `layout_get`, `notify`,
+  `notifications/mark_seen` and `candi_call` take `session` / `project`.
+  With neither, they (and an unfiltered `events_wait` /
+  `events/subscribe`) use the connection's own session when it runs,
+  else the one running session of a project in scope, else a
+  `not_running` error naming the candidates.
+- Agent state goes `idle` (detail text `interrupted`) within a few
+  seconds of `agent_interrupt` or esc, from the harness's interrupt
+  marker in its transcript (Claude Code, Codex, Pi), instead of staying
+  `working` for 20 s or more.
+- An agent stays `working` while a tool call is in flight (a PreToolUse
+  without its PostToolUse, for up to 30 minutes), so a long Bash command
+  no longer shows `idle`. After 30 minutes with no hook activity, no
+  busy pane and no prompt on screen, the state goes `idle` with text
+  `no hook activity`.
+- `pane.process` `exited` events no longer carry `exit_code` (it was
+  always null: the shell reaps foreground jobs).
+
+### Docs
+
+- [Security](docs/security.md#--ask-mode) and
+  [Agents](docs/agents.md) say exactly what `--ask` prompts for per
+  harness, that it is kept across restarts, and cover stacked prompts,
+  tool calls in flight and interrupted turns.
+- [Operator MCP](docs/operator-mcp.md) covers the interactive terminal,
+  session resolution, error codes and cursor retention (the last 32
+  cursors per server process); [Protocol](docs/protocol.md#lite-multiplexing)
+  covers lite multiplexing; [Remote](docs/remote.md#installing-jonggrang-on-the-host)
+  covers `machine install`.
+
+### Known limits
+
+- opencode transcripts stay `supported: false`.
+- The Codex `untrusted` ask mode was not tested against a real codex.
+- Under `--ask`, Claude's own read-only Bash commands (`ls`, `cat`,
+  `date` …) still run without a prompt, and user allow rules in
+  `~/.claude` or the project's `.claude` settings still skip prompts.
+  Pi and opencode have no permission prompts, so `--ask` adds nothing
+  there.
+- Project events come up to ~2 s late.
+- The Python and TypeScript lite transports do not multiplex yet.
+
 ## [0.52.0] - 2027-01-01
 
 An operator client now sees what an agent is asking and what it is doing
@@ -2013,6 +2149,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.53.0]: https://github.com/porcupine-md/jonggrang/compare/v0.52.0...v0.53.0
 [0.52.0]: https://github.com/porcupine-md/jonggrang/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/porcupine-md/jonggrang/compare/v0.50.0...v0.51.0
 [0.50.0]: https://github.com/porcupine-md/jonggrang/compare/v0.49.0...v0.50.0

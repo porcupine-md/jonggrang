@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jonggrang-sdk"
-version = "0.52.0"
+version = "0.53.0"
 description = "Drive a jonggrang host from Python: pairing and the operator API over the lite transport"
 readme = "README.md"
 requires-python = ">=3.9"
