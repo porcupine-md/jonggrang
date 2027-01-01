@@ -11,7 +11,7 @@
 //! `mark_seen` writes that line, so it is also the event for the change.
 
 use crate::operator::Operator;
-use crate::operator_candi::Space;
+use crate::operator_candi::{load_running, pane_target, space_arg, Space};
 use crate::operator_events::{host_events_all, host_log, host_visible, op_projects, PaneExtras};
 use crate::{opt_str, pretty, tool, ToolOut};
 use serde_json::{json, Map, Value};
@@ -38,7 +38,9 @@ pub(crate) fn notifications_def() -> Value {
         "What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.",
         json!({
             "n": {"type": "integer", "description": "How many toasts. Default 50, at most 500."},
-            "unseen_only": {"type": "boolean", "description": "Only unseen toasts. Default false."}
+            "unseen_only": {"type": "boolean", "description": "Only unseen toasts. Default false."},
+            "session": {"type": "string", "description": "candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope."},
+            "project": {"type": "string", "description": "Project name or root path: look in the candi session that runs it. Not with session."}
         }),
         &[],
     )
@@ -49,10 +51,12 @@ pub(crate) fn mark_seen_def() -> Value {
         "mark_seen",
         "Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all.",
         json!({
-            "pane": {"type": "string", "description": "One pane (see pane_list)."},
+            "pane": {"type": "string", "description": "One pane (see pane_list): bare, or qualified with its session (`jg-api/w1:p1`)."},
             "workspace": {"type": "string", "description": "Every unseen pane of this workspace (id or label)."},
             "notifications": {"type": "boolean", "description": "Every toast in scope up to now. Default false."},
-            "all": {"type": "boolean", "description": "Every unseen pane in scope and every toast. Default false."}
+            "all": {"type": "boolean", "description": "Every unseen pane in scope and every toast. Default false."},
+            "session": {"type": "string", "description": "candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope."},
+            "project": {"type": "string", "description": "Project name or root path: look in the candi session that runs it. Not with session."}
         }),
         &[],
     )
@@ -162,7 +166,7 @@ fn toasts(op: &Operator, sp: &Space, n: usize) -> Result<Vec<Value>, String> {
 /// unseen records.
 fn unseen_panes(op: &Operator, sp: &Space) -> Result<Vec<(Value, Value)>, String> {
     let all = sp.panes(op)?;
-    let extras = PaneExtras::load_records(op);
+    let extras = PaneExtras::load_records_in(op, &sp.session);
     Ok(all
         .into_iter()
         .filter(|p| pane_unseen(p, extras.records(s(p, "pane_id"))))
@@ -192,7 +196,7 @@ pub(crate) fn notifications(op: &Operator, args: &Map<String, Value>) -> ToolOut
             .min(NOTIFICATIONS_MAX),
     } as usize;
     let unseen_only = flag(args, "unseen_only")?;
-    let sp = Space::load(op)?;
+    let sp = space_arg(op, args)?;
     let panes: Vec<Value> = unseen_panes(op, &sp)?.into_iter().map(|(_, v)| v).collect();
     let mut list = toasts(op, &sp, n)?;
     let unseen = list
@@ -217,7 +221,13 @@ pub(crate) fn mark_seen(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     if pane.is_none() && ws.is_none() && !toasts_too {
         return Err("pass pane, workspace, notifications: true or all: true".into());
     }
-    let sp = Space::load(op)?;
+    let (sp, pane) = match &pane {
+        Some(_) => {
+            let (session, id) = pane_target(op, args)?;
+            (load_running(op, &session)?, Some(id))
+        }
+        None => (space_arg(op, args)?, None),
+    };
     let mut targets: Vec<String> = vec![];
     if let Some(id) = &pane {
         let p = sp.pane(op, id)?;
@@ -242,7 +252,7 @@ pub(crate) fn mark_seen(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         }
     }
     for id in &targets {
-        op.candi("pane.mark_seen", json!({"pane_id": id}))?;
+        sp.call(op, "pane.mark_seen", json!({"pane_id": id}))?;
     }
     let mut marked = 0;
     if toasts_too {
@@ -251,16 +261,17 @@ pub(crate) fn mark_seen(op: &Operator, args: &Map<String, Value>) -> ToolOut {
             .filter(|t| t.get("seen") == Some(&json!(false)))
             .count();
     }
+    let panes: Vec<String> = targets.iter().map(|id| sp.client_id(id)).collect();
     if let Some(log) = host_log(op) {
         if toasts_too || !targets.is_empty() {
             crate::operator_events::host_emit(
                 &log,
                 "seen",
-                json!({"panes": targets, "notifications": toasts_too,
+                json!({"panes": panes, "notifications": toasts_too,
                        "client": op.client.borrow().clone(),
                        "scope": {"projects": op_projects(op)}}),
             );
         }
     }
-    Ok(pretty(&json!({"panes": targets, "notifications": marked})))
+    Ok(pretty(&json!({"panes": panes, "notifications": marked})))
 }

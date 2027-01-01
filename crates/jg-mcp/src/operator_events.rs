@@ -175,7 +175,7 @@ pub(crate) fn def() -> Value {
             "projects": {"type": "array", "items": {"type": "string"}, "description": "Only events of these projects (names or root paths); with project, of any of them."},
             "kinds": {"type": "array", "items": {"type": "string"}, "description": "Only these kinds or kind prefixes, e.g. [\"pane.agent_status_changed\", \"task\"]."},
             "pane": {"type": "string", "description": "Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session)."},
-            "session": {"type": "string", "description": "Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it."},
+            "session": {"type": "string", "description": "Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: with one project the session that runs it, else the own session while it runs; when it is stopped, the one running session of a project in scope (several running: pass session or project)."},
             "output": {"type": "string", "description": "With pane: wait until the pane's recent output matches this regular expression (pane.output_matched)."}
         }),
         &[],
@@ -203,8 +203,8 @@ pub(crate) struct PaneExtras {
 
 impl PaneExtras {
     /// Only the OSC 7501 records (no process info).
-    pub(crate) fn load_records(op: &Operator) -> PaneExtras {
-        let mut x = PaneExtras::load(op, &[]);
+    pub(crate) fn load_records_in(op: &Operator, session: &str) -> PaneExtras {
+        let mut x = PaneExtras::load_in(op, session, &[]);
         x.procs.clear();
         x
     }
@@ -219,12 +219,8 @@ impl PaneExtras {
         crate::operator_seen::pane_unseen(pane, self.records(s(pane, "pane_id")))
     }
 
-    pub(crate) fn load(op: &Operator, panes: &[Value]) -> PaneExtras {
-        let own = op.cfg.session.clone();
-        PaneExtras::load_in(op, &own, panes)
-    }
-
-    /// [`PaneExtras::load`] for candi session `session`.
+    /// OSC 7501 records and process info of `panes` in candi session
+    /// `session`.
     pub(crate) fn load_in(op: &Operator, session: &str, panes: &[Value]) -> PaneExtras {
         let mut records = HashMap::new();
         if let Ok(r) = op.candi_in(session, "pane.program_status", json!({})) {
@@ -1006,6 +1002,20 @@ impl Filter {
         })
     }
 
+    /// With no session of its own (no `session`, qualified `pane`, or one
+    /// running `project`), watch [`default_session`]: the operator's own
+    /// while it runs, else the one running session of a project in
+    /// scope; Err `not running: …` when none or several run.
+    ///
+    /// [`default_session`]: crate::operator_candi::default_session
+    pub(crate) fn watch_default(&mut self, op: &Operator) -> Result<(), String> {
+        if self.session.is_none() {
+            let d = crate::operator_candi::default_session(op)?;
+            self.session = Some(d).filter(|d| *d != op.cfg.session);
+        }
+        Ok(())
+    }
+
     /// The candi session this filter watches.
     pub(crate) fn session<'a>(&'a self, op: &'a Operator) -> &'a str {
         self.session.as_deref().unwrap_or(&op.cfg.session)
@@ -1162,7 +1172,8 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
             .ok_or("timeout must be a whole number of seconds")?
             .min(TIMEOUT_MAX),
     };
-    let filter = Filter::from_args(op, args)?;
+    let mut filter = Filter::from_args(op, args)?;
+    filter.watch_default(op)?;
     let output = opt_str(args, "output")?.filter(|o| !o.is_empty());
     let start = Instant::now();
     let deadline = start + Duration::from_secs(timeout);
@@ -1280,7 +1291,8 @@ pub(crate) fn subscribe(op: &Operator, params: &Value) -> Result<Value, RpcErr> 
         Value::Null => &empty,
         _ => return Err(bad("events/subscribe: params must be an object")),
     };
-    let filter = Filter::from_args(op, args).map_err(bad)?;
+    let mut filter = Filter::from_args(op, args).map_err(bad)?;
+    filter.watch_default(op).map_err(bad)?;
     let id = opt_str(args, "subscription")
         .map_err(bad)?
         .filter(|s| !s.trim().is_empty());

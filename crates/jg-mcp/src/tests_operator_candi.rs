@@ -1477,4 +1477,143 @@ mod cross_session {
         .unwrap();
         assert_eq!(q["queued"], true);
     }
+
+    /// Session-scoped tools (workspace_*, tab_*, layout_get, notify,
+    /// notifications, mark_seen, candi_call, events_wait) take `project` /
+    /// `session`; with neither and the connection's own session stopped
+    /// they go to the one running session of a project in scope.
+    #[test]
+    fn session_tools_follow_project_not_a_stopped_connection() {
+        let w = World::new();
+        let (c, r) = (
+            |s: &str, m: &str, p: Value| w.candi(s, m, p),
+            |a: &[String]| w.cli(a),
+        );
+        let mut conf = cfg(Mode::Full, vec![]);
+        conf.candi_call = true;
+        let op = Operator::new(conf, &r).with_session_candi(&c);
+        let call = |tool: &str, a: Value| -> Result<Value, String> {
+            op.call(tool, &args(a))
+                .map(|o| serde_json::from_str(&o).unwrap_or_else(|_| json!(o)))
+        };
+
+        // Own session running: project / session name another session.
+        for a in [json!({"project": "beta"}), json!({"session": OTHER})] {
+            let v = call("workspace_list", a.clone()).unwrap();
+            assert_eq!(v["session"], OTHER, "{a}");
+            assert_eq!(v["workspaces"][0]["project"], w.beta.display().to_string());
+        }
+        let mut a = args(json!({"tab": "w2:t2", "project": "beta"}));
+        op.call("tab_focus", &a).unwrap();
+        assert_eq!(w.other.methods(), ["tab.focus"]);
+        assert!(w.own.methods().is_empty());
+        a.insert("session".into(), json!(STRAY));
+        a.remove("project");
+        let e = op.call("tab_focus", &a).unwrap_err();
+        assert!(e.contains("outside this operator's scope"), "{e}");
+        // Default while it runs: the own session, as before.
+        assert_eq!(
+            call("workspace_list", json!({})).unwrap()["session"],
+            SESSION
+        );
+        op.call("notify", &args(json!({"title": "hi"}))).unwrap();
+        assert_eq!(w.own.methods(), ["notification.show"]);
+        w.own.calls.borrow_mut().clear();
+        w.other.calls.borrow_mut().clear();
+
+        // The connection's own session stopped: beta's is the only other
+        // running one, so every call without project / session goes there.
+        w.down.borrow_mut().push(SESSION);
+        assert_eq!(call("workspace_list", json!({})).unwrap()["session"], OTHER);
+        let tabs = call("tab_list", json!({})).unwrap();
+        assert_eq!(tabs["tabs"].as_array().unwrap().len(), 4);
+        let l = call("layout_get", json!({"tab": "w1:t1"})).unwrap();
+        assert_eq!(l["panes"], json!(["w1:p1", "w1:pB"]));
+        for (tool, a) in [
+            ("workspace_focus", json!({"workspace": "w1"})),
+            ("workspace_close", json!({"workspace": "w2"})),
+            ("tab_create", json!({"workspace": "w1", "label": "x"})),
+            ("tab_rename", json!({"tab": "w1:t2", "label": "y"})),
+            ("tab_move", json!({"tab": "w1:t2", "position": 1})),
+            ("tab_close", json!({"tab": "w1:t2"})),
+            ("notify", json!({"title": "hi"})),
+            (
+                "candi_call",
+                json!({"method": "pane.scroll", "params": {"pane_id": "w1:p1"}}),
+            ),
+        ] {
+            call(tool, a).unwrap_or_else(|e| panic!("{tool}: {e}"));
+        }
+        assert_eq!(
+            w.other.methods(),
+            [
+                "workspace.focus",
+                "workspace.close",
+                "tab.create",
+                "tab.rename",
+                "tab.move",
+                "tab.close",
+                "notification.show",
+                "pane.scroll"
+            ]
+        );
+        call("notifications", json!({})).unwrap();
+        w.other.panes.borrow_mut()[0]["agent_status"] = json!("done");
+        let seen = call("mark_seen", json!({"all": true})).unwrap();
+        assert_eq!(seen["panes"], json!([format!("{OTHER}/w1:p1")]));
+        let seen = call("mark_seen", json!({"pane": format!("{OTHER}/w1:p2")})).unwrap();
+        assert_eq!(seen["panes"], json!([format!("{OTHER}/w1:p2")]));
+        let marks: Vec<Value> = w
+            .other
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(m, _)| m == "pane.mark_seen")
+            .map(|(_, p)| p["pane_id"].clone())
+            .collect();
+        assert_eq!(marks, [json!("w1:p1"), json!("w1:p2")]);
+        // events_wait with no filter watches beta's session too.
+        let ev = call("events_wait", json!({"timeout": 0})).unwrap();
+        assert!(ev["cursor"].is_string(), "{ev}");
+        w.other.panes.borrow_mut()[0]["agent_status"] = json!("working");
+        let ev = call(
+            "events_wait",
+            json!({"timeout": 0, "cursor": ev["cursor"], "kinds": ["pane.agent_status_changed"]}),
+        )
+        .unwrap();
+        assert_eq!(ev["events"][0]["session"], OTHER, "{ev}");
+        assert_eq!(ev["events"][0]["pane"], format!("{OTHER}/w1:p1"));
+        assert!(w.own.methods().is_empty());
+
+        // A session named but stopped: said plainly.
+        w.down.borrow_mut().push(OTHER);
+        let e = op
+            .call("tab_list", &args(json!({"session": OTHER})))
+            .unwrap_err();
+        assert_eq!(
+            e,
+            format!("not running: candi session {OTHER} is stopped (start it with session_create or jonggrang up)")
+        );
+        assert_eq!(error_code(&e), "not_running");
+        // No session runs at all: every tool refuses the same way.
+        let want = format!(
+            "not running: this operator's candi session {SESSION} is stopped and no project in scope runs in another (start it with session_create or jonggrang up)"
+        );
+        for (tool, a) in [
+            ("workspace_list", json!({})),
+            ("workspace_focus", json!({"workspace": "w1"})),
+            ("tab_list", json!({})),
+            ("tab_focus", json!({"tab": "w1:t1"})),
+            ("layout_get", json!({"tab": "w1:t1"})),
+            ("notify", json!({"title": "hi"})),
+            ("notifications", json!({})),
+            ("mark_seen", json!({"all": true})),
+            ("candi_call", json!({"method": "pane.scroll"})),
+            ("events_wait", json!({"timeout": 0})),
+        ] {
+            let e = call(tool, a).unwrap_err();
+            assert_eq!(e, want, "{tool}");
+            assert_eq!(error_code(&e), "not_running", "{tool}");
+        }
+    }
 }

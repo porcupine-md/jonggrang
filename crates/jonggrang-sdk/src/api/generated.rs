@@ -2157,23 +2157,56 @@ impl Call<'_, ReportArgs> {
     }
 }
 
-/// The arguments of `workspace_list` (candi): Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
+/// The arguments of `workspace_list` (candi): Workspaces in scope of the operator's candi session (or of the session `session` / `project` names): id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct WorkspaceListArgs {}
+pub struct WorkspaceListArgs {
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
 
 impl WorkspaceListArgs {
     /// The required arguments; set optional ones with the setters.
     pub fn new() -> Self {
-        WorkspaceListArgs {}
+        WorkspaceListArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for WorkspaceListArgs {
     const NAME: &'static str = "workspace_list";
     type Output = WorkspaceList;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_json(Self::NAME, text)
+    }
+}
+
+impl Call<'_, WorkspaceListArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2183,6 +2216,12 @@ impl Tool for WorkspaceListArgs {
 pub struct WorkspaceFocusArgs {
     /// Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub workspace: String,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl WorkspaceFocusArgs {
@@ -2190,15 +2229,40 @@ impl WorkspaceFocusArgs {
     pub fn new(workspace: impl Into<String>) -> Self {
         WorkspaceFocusArgs {
             workspace: workspace.into(),
+            ..Default::default()
         }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for WorkspaceFocusArgs {
     const NAME: &'static str = "workspace_focus";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, WorkspaceFocusArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2208,6 +2272,12 @@ impl Tool for WorkspaceFocusArgs {
 pub struct WorkspaceCloseArgs {
     /// Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub workspace: String,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl WorkspaceCloseArgs {
@@ -2215,15 +2285,40 @@ impl WorkspaceCloseArgs {
     pub fn new(workspace: impl Into<String>) -> Self {
         WorkspaceCloseArgs {
             workspace: workspace.into(),
+            ..Default::default()
         }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for WorkspaceCloseArgs {
     const NAME: &'static str = "workspace_close";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, WorkspaceCloseArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2231,6 +2326,12 @@ impl Tool for WorkspaceCloseArgs {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TabListArgs {
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Workspace id or label (see workspace_list). Optional when only one is in scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -2243,6 +2344,16 @@ impl TabListArgs {
             ..Default::default()
         }
     }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
     /// Sets `workspace`: Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub fn workspace(mut self, workspace: impl Into<String>) -> Self {
         self.workspace = Some(workspace.into());
@@ -2253,12 +2364,23 @@ impl TabListArgs {
 impl Tool for TabListArgs {
     const NAME: &'static str = "tab_list";
     type Output = TabList;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_json(Self::NAME, text)
     }
 }
 
 impl Call<'_, TabListArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
     /// Sets `workspace`: Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub fn workspace(self, workspace: impl Into<String>) -> Self {
         self.map(|p| p.workspace(workspace))
@@ -2278,6 +2400,12 @@ pub struct TabCreateArgs {
     /// Tab label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Workspace id or label (see workspace_list). Optional when only one is in scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -2305,6 +2433,16 @@ impl TabCreateArgs {
         self.label = Some(label.into());
         self
     }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
     /// Sets `workspace`: Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub fn workspace(mut self, workspace: impl Into<String>) -> Self {
         self.workspace = Some(workspace.into());
@@ -2315,6 +2453,9 @@ impl TabCreateArgs {
 impl Tool for TabCreateArgs {
     const NAME: &'static str = "tab_create";
     type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_value(text)
     }
@@ -2333,6 +2474,14 @@ impl Call<'_, TabCreateArgs> {
     pub fn label(self, label: impl Into<String>) -> Self {
         self.map(|p| p.label(label))
     }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
     /// Sets `workspace`: Workspace id or label (see workspace_list). Optional when only one is in scope.
     pub fn workspace(self, workspace: impl Into<String>) -> Self {
         self.map(|p| p.workspace(workspace))
@@ -2345,20 +2494,53 @@ impl Call<'_, TabCreateArgs> {
 pub struct TabCloseArgs {
     /// Tab id or label (see tab_list).
     pub tab: String,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl TabCloseArgs {
     /// The required arguments; set optional ones with the setters.
     pub fn new(tab: impl Into<String>) -> Self {
-        TabCloseArgs { tab: tab.into() }
+        TabCloseArgs {
+            tab: tab.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for TabCloseArgs {
     const NAME: &'static str = "tab_close";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, TabCloseArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2368,20 +2550,53 @@ impl Tool for TabCloseArgs {
 pub struct TabFocusArgs {
     /// Tab id or label (see tab_list).
     pub tab: String,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl TabFocusArgs {
     /// The required arguments; set optional ones with the setters.
     pub fn new(tab: impl Into<String>) -> Self {
-        TabFocusArgs { tab: tab.into() }
+        TabFocusArgs {
+            tab: tab.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for TabFocusArgs {
     const NAME: &'static str = "tab_focus";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, TabFocusArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2393,6 +2608,12 @@ pub struct TabRenameArgs {
     pub label: String,
     /// Tab id or label (see tab_list).
     pub tab: String,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl TabRenameArgs {
@@ -2401,15 +2622,40 @@ impl TabRenameArgs {
         TabRenameArgs {
             label: label.into(),
             tab: tab.into(),
+            ..Default::default()
         }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for TabRenameArgs {
     const NAME: &'static str = "tab_rename";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, TabRenameArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2421,6 +2667,12 @@ pub struct TabMoveArgs {
     pub position: u64,
     /// Tab id or label (see tab_list).
     pub tab: String,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl TabMoveArgs {
@@ -2429,15 +2681,40 @@ impl TabMoveArgs {
         TabMoveArgs {
             position,
             tab: tab.into(),
+            ..Default::default()
         }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for TabMoveArgs {
     const NAME: &'static str = "tab_move";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
+    }
+}
+
+impl Call<'_, TabMoveArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2447,20 +2724,53 @@ impl Tool for TabMoveArgs {
 pub struct LayoutGetArgs {
     /// Tab id or label (see tab_list).
     pub tab: String,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl LayoutGetArgs {
     /// The required arguments; set optional ones with the setters.
     pub fn new(tab: impl Into<String>) -> Self {
-        LayoutGetArgs { tab: tab.into() }
+        LayoutGetArgs {
+            tab: tab.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
     }
 }
 
 impl Tool for LayoutGetArgs {
     const NAME: &'static str = "layout_get";
     type Output = LayoutInfo;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_json(Self::NAME, text)
+    }
+}
+
+impl Call<'_, LayoutGetArgs> {
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -2479,7 +2789,7 @@ pub struct SplitResizeArgs {
     /// The pane's new share of its split, 0.1 to 0.9.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ratio: Option<f64>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -2507,7 +2817,7 @@ impl SplitResizeArgs {
         self.ratio = Some(ratio);
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -2538,7 +2848,7 @@ impl Call<'_, SplitResizeArgs> {
     pub fn ratio(self, ratio: f64) -> Self {
         self.map(|p| p.ratio(ratio))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -2554,7 +2864,7 @@ pub struct PaneListArgs {
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// Workspace id or label (see workspace_list). Optional when only one is in scope.
@@ -2579,7 +2889,7 @@ impl PaneListArgs {
         self.project = Some(project.into());
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -2611,7 +2921,7 @@ impl Call<'_, PaneListArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -2642,7 +2952,7 @@ pub struct PaneReadArgs {
     /// Only the visible screen. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<bool>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -2680,7 +2990,7 @@ impl PaneReadArgs {
         self.screen = Some(screen);
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -2719,7 +3029,7 @@ impl Call<'_, PaneReadArgs> {
     pub fn screen(self, screen: bool) -> Self {
         self.map(|p| p.screen(screen))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -2739,7 +3049,7 @@ pub struct PaneSendArgs {
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -2763,7 +3073,7 @@ impl PaneSendArgs {
         self.project = Some(project.into());
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -2790,7 +3100,7 @@ impl Call<'_, PaneSendArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -2807,7 +3117,7 @@ pub struct PaneKeysArgs {
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -2826,7 +3136,7 @@ impl PaneKeysArgs {
         self.project = Some(project.into());
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -2849,7 +3159,7 @@ impl Call<'_, PaneKeysArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -2870,7 +3180,7 @@ pub struct PaneSplitArgs {
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -2898,7 +3208,7 @@ impl PaneSplitArgs {
         self.project = Some(project.into());
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -2929,7 +3239,7 @@ impl Call<'_, PaneSplitArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -2944,7 +3254,7 @@ pub struct PaneCloseArgs {
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -2962,7 +3272,7 @@ impl PaneCloseArgs {
         self.project = Some(project.into());
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -2985,7 +3295,7 @@ impl Call<'_, PaneCloseArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -3000,7 +3310,7 @@ pub struct PaneFocusArgs {
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -3018,7 +3328,7 @@ impl PaneFocusArgs {
         self.project = Some(project.into());
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -3041,7 +3351,7 @@ impl Call<'_, PaneFocusArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -3059,7 +3369,7 @@ pub struct PaneZoomArgs {
     /// Project name or root path: the pane is in the candi session that runs it. Not with session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -3082,7 +3392,7 @@ impl PaneZoomArgs {
         self.project = Some(project.into());
         self
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -3109,7 +3419,7 @@ impl Call<'_, PaneZoomArgs> {
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
     }
-    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+    /// Sets `session`: candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -3192,6 +3502,12 @@ pub struct NotifyArgs {
     /// Body text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl NotifyArgs {
@@ -3207,11 +3523,24 @@ impl NotifyArgs {
         self.body = Some(body.into());
         self
     }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
 }
 
 impl Tool for NotifyArgs {
     const NAME: &'static str = "notify";
     type Output = String;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_text(text)
     }
@@ -3222,6 +3551,14 @@ impl Call<'_, NotifyArgs> {
     pub fn body(self, body: impl Into<String>) -> Self {
         self.map(|p| p.body(body))
     }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
+    }
 }
 
 /// The arguments of `notifications` (candi): What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.
@@ -3231,6 +3568,12 @@ pub struct NotificationsArgs {
     /// How many toasts. Default 50, at most 500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<u64>,
+    /// Project name or root path: look in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Only unseen toasts. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unseen_only: Option<bool>,
@@ -3248,6 +3591,16 @@ impl NotificationsArgs {
         self.n = Some(n);
         self
     }
+    /// Sets `project`: Project name or root path: look in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
     /// Sets `unseen_only`: Only unseen toasts. Default false.
     pub fn unseen_only(mut self, unseen_only: bool) -> Self {
         self.unseen_only = Some(unseen_only);
@@ -3258,6 +3611,9 @@ impl NotificationsArgs {
 impl Tool for NotificationsArgs {
     const NAME: &'static str = "notifications";
     type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_value(text)
     }
@@ -3267,6 +3623,14 @@ impl Call<'_, NotificationsArgs> {
     /// Sets `n`: How many toasts. Default 50, at most 500.
     pub fn n(self, n: u64) -> Self {
         self.map(|p| p.n(n))
+    }
+    /// Sets `project`: Project name or root path: look in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
     /// Sets `unseen_only`: Only unseen toasts. Default false.
     pub fn unseen_only(self, unseen_only: bool) -> Self {
@@ -3284,9 +3648,15 @@ pub struct MarkSeenArgs {
     /// Every toast in scope up to now. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
-    /// One pane (see pane_list).
+    /// One pane (see pane_list): bare, or qualified with its session (`jg-api/w1:p1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// Project name or root path: look in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Every unseen pane of this workspace (id or label).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
@@ -3309,9 +3679,19 @@ impl MarkSeenArgs {
         self.notifications = Some(notifications);
         self
     }
-    /// Sets `pane`: One pane (see pane_list).
+    /// Sets `pane`: One pane (see pane_list): bare, or qualified with its session (`jg-api/w1:p1`).
     pub fn pane(mut self, pane: impl Into<String>) -> Self {
         self.pane = Some(pane.into());
+        self
+    }
+    /// Sets `project`: Project name or root path: look in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
         self
     }
     /// Sets `workspace`: Every unseen pane of this workspace (id or label).
@@ -3324,6 +3704,9 @@ impl MarkSeenArgs {
 impl Tool for MarkSeenArgs {
     const NAME: &'static str = "mark_seen";
     type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_value(text)
     }
@@ -3338,9 +3721,17 @@ impl Call<'_, MarkSeenArgs> {
     pub fn notifications(self, notifications: bool) -> Self {
         self.map(|p| p.notifications(notifications))
     }
-    /// Sets `pane`: One pane (see pane_list).
+    /// Sets `pane`: One pane (see pane_list): bare, or qualified with its session (`jg-api/w1:p1`).
     pub fn pane(self, pane: impl Into<String>) -> Self {
         self.map(|p| p.pane(pane))
+    }
+    /// Sets `project`: Project name or root path: look in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
     /// Sets `workspace`: Every unseen pane of this workspace (id or label).
     pub fn workspace(self, workspace: impl Into<String>) -> Self {
@@ -3370,7 +3761,7 @@ pub struct EventsWaitArgs {
     /// Only events of these projects (names or root paths); with project, of any of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<Vec<String>>,
-    /// Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+    /// Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: with one project the session that runs it, else the own session while it runs; when it is stopped, the one running session of a project in scope (several running: pass session or project).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// Seconds to wait for an event. Default 30, at most 60; 0 returns at once.
@@ -3415,7 +3806,7 @@ impl EventsWaitArgs {
         self.projects = Some(projects.into_iter().map(Into::into).collect());
         self
     }
-    /// Sets `session`: Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+    /// Sets `session`: Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: with one project the session that runs it, else the own session while it runs; when it is stopped, the one running session of a project in scope (several running: pass session or project).
     pub fn session(mut self, session: impl Into<String>) -> Self {
         self.session = Some(session.into());
         self
@@ -3463,7 +3854,7 @@ impl Call<'_, EventsWaitArgs> {
     pub fn projects(self, projects: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.map(|p| p.projects(projects))
     }
-    /// Sets `session`: Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+    /// Sets `session`: Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: with one project the session that runs it, else the own session while it runs; when it is stopped, the one running session of a project in scope (several running: pass session or project).
     pub fn session(self, session: impl Into<String>) -> Self {
         self.map(|p| p.session(session))
     }
@@ -3736,6 +4127,12 @@ pub struct CandiCallArgs {
     /// Its params object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
+    /// Project name or root path: act in the candi session that runs it. Not with session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl CandiCallArgs {
@@ -3751,11 +4148,24 @@ impl CandiCallArgs {
         self.params = Some(params);
         self
     }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
 }
 
 impl Tool for CandiCallArgs {
     const NAME: &'static str = "candi_call";
     type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
     fn decode(text: String) -> Result<Self::Output> {
         decode_value(text)
     }
@@ -3765,6 +4175,14 @@ impl Call<'_, CandiCallArgs> {
     /// Sets `params`: Its params object.
     pub fn params(self, params: Value) -> Self {
         self.map(|p| p.params(params))
+    }
+    /// Sets `project`: Project name or root path: act in the candi session that runs it. Not with session.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+    /// Sets `session`: candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+    pub fn session(self, session: impl Into<String>) -> Self {
+        self.map(|p| p.session(session))
     }
 }
 
@@ -5810,58 +6228,58 @@ impl<'a> Tools<'a> {
 
     // --- candi: The operator's candi session: workspaces, tabs and panes of the projects in scope. ---
 
-    /// `workspace_list`: Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
+    /// `workspace_list`: Workspaces in scope of the operator's candi session (or of the session `session` / `project` names): id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
     ///
-    /// Modes: read-only, control, full.
+    /// Modes: read-only, control, full. Optional: `project`, `session`.
     pub fn workspace_list(&self) -> Call<'a, WorkspaceListArgs> {
         Call::new(self.op, WorkspaceListArgs::new())
     }
 
     /// `workspace_focus`: Focus a workspace.
     ///
-    /// Modes: control, full.
+    /// Modes: control, full. Optional: `project`, `session`.
     pub fn workspace_focus(&self, workspace: impl Into<String>) -> Call<'a, WorkspaceFocusArgs> {
         Call::new(self.op, WorkspaceFocusArgs::new(workspace))
     }
 
     /// `workspace_close`: Close a workspace and every pane in it (a team's agents included; use team_down to stop a team cleanly). Needs the user's confirm in control mode.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it (closes a whole workspace and every pane in it).
+    /// Modes: control, full. Control mode: the host user confirms it (closes a whole workspace and every pane in it). Optional: `project`, `session`.
     pub fn workspace_close(&self, workspace: impl Into<String>) -> Call<'a, WorkspaceCloseArgs> {
         Call::new(self.op, WorkspaceCloseArgs::new(workspace))
     }
 
     /// `tab_list`: Tabs of the workspaces in scope (or of one): id, workspace, label, focused, pane count.
     ///
-    /// Modes: read-only, control, full. Optional: `workspace`.
+    /// Modes: read-only, control, full. Optional: `project`, `session`, `workspace`.
     pub fn tab_list(&self) -> Call<'a, TabListArgs> {
         Call::new(self.op, TabListArgs::new())
     }
 
     /// `tab_create`: Create a tab (with one shell pane) in a workspace.
     ///
-    /// Modes: control, full. Optional: `cwd`, `focus`, `label`, `workspace`.
+    /// Modes: control, full. Optional: `cwd`, `focus`, `label`, `project`, `session`, `workspace`.
     pub fn tab_create(&self) -> Call<'a, TabCreateArgs> {
         Call::new(self.op, TabCreateArgs::new())
     }
 
     /// `tab_close`: Close a tab and its panes. Needs the user's confirm in control mode when it holds a shell pane or the board.
     ///
-    /// Modes: control, full. Control mode: the host user confirms it when the tab holds a shell pane or the board.
+    /// Modes: control, full. Control mode: the host user confirms it when the tab holds a shell pane or the board. Optional: `project`, `session`.
     pub fn tab_close(&self, tab: impl Into<String>) -> Call<'a, TabCloseArgs> {
         Call::new(self.op, TabCloseArgs::new(tab))
     }
 
     /// `tab_focus`: Focus a tab.
     ///
-    /// Modes: control, full.
+    /// Modes: control, full. Optional: `project`, `session`.
     pub fn tab_focus(&self, tab: impl Into<String>) -> Call<'a, TabFocusArgs> {
         Call::new(self.op, TabFocusArgs::new(tab))
     }
 
     /// `tab_rename`: Rename a tab (its label).
     ///
-    /// Modes: control, full.
+    /// Modes: control, full. Optional: `project`, `session`.
     pub fn tab_rename(
         &self,
         label: impl Into<String>,
@@ -5872,14 +6290,14 @@ impl<'a> Tools<'a> {
 
     /// `tab_move`: Move a tab to another place among its workspace's tabs.
     ///
-    /// Modes: control, full.
+    /// Modes: control, full. Optional: `project`, `session`.
     pub fn tab_move(&self, position: u64, tab: impl Into<String>) -> Call<'a, TabMoveArgs> {
         Call::new(self.op, TabMoveArgs::new(position, tab))
     }
 
     /// `layout_get`: A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.
     ///
-    /// Modes: read-only, control, full.
+    /// Modes: read-only, control, full. Optional: `project`, `session`.
     pub fn layout_get(&self, tab: impl Into<String>) -> Call<'a, LayoutGetArgs> {
         Call::new(self.op, LayoutGetArgs::new(tab))
     }
@@ -5964,21 +6382,21 @@ impl<'a> Tools<'a> {
 
     /// `notify`: Show a candi notification (toast) to the user.
     ///
-    /// Modes: control, full. Optional: `body`.
+    /// Modes: control, full. Optional: `body`, `project`, `session`.
     pub fn notify(&self, title: impl Into<String>) -> Call<'a, NotifyArgs> {
         Call::new(self.op, NotifyArgs::new(title))
     }
 
     /// `notifications`: What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.
     ///
-    /// Modes: read-only, control, full. Optional: `n`, `unseen_only`.
+    /// Modes: read-only, control, full. Optional: `n`, `project`, `session`, `unseen_only`.
     pub fn notifications(&self) -> Call<'a, NotificationsArgs> {
         Call::new(self.op, NotificationsArgs::new())
     }
 
     /// `mark_seen`: Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all.
     ///
-    /// Modes: control, full. Optional: `all`, `notifications`, `pane`, `workspace`.
+    /// Modes: control, full. Optional: `all`, `notifications`, `pane`, `project`, `session`, `workspace`.
     pub fn mark_seen(&self) -> Call<'a, MarkSeenArgs> {
         Call::new(self.op, MarkSeenArgs::new())
     }
@@ -6210,7 +6628,7 @@ impl<'a> Tools<'a> {
 
     /// `candi_call`: Raw candi socket API call (escape hatch for methods with no tool of their own). Only with operator.candi_call: true and full mode. Dangerous, secret and identity methods are refused, and ids in params must be in scope.
     ///
-    /// Modes: full. Optional: `params`.
+    /// Modes: full. Optional: `params`, `project`, `session`.
     pub fn candi_call(&self, method: impl Into<String>) -> Call<'a, CandiCallArgs> {
         Call::new(self.op, CandiCallArgs::new(method))
     }
@@ -6569,7 +6987,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &[],
+        args: &["project", "session"],
         required: &[],
         output: "WorkspaceList",
     },
@@ -6578,7 +6996,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["workspace"],
+        args: &["project", "session", "workspace"],
         required: &["workspace"],
         output: "String",
     },
@@ -6587,7 +7005,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "always",
-        args: &["workspace"],
+        args: &["project", "session", "workspace"],
         required: &["workspace"],
         output: "String",
     },
@@ -6596,7 +7014,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &["workspace"],
+        args: &["project", "session", "workspace"],
         required: &[],
         output: "TabList",
     },
@@ -6605,7 +7023,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["cwd", "focus", "label", "workspace"],
+        args: &["cwd", "focus", "label", "project", "session", "workspace"],
         required: &[],
         output: "Value",
     },
@@ -6614,7 +7032,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "conditional",
-        args: &["tab"],
+        args: &["project", "session", "tab"],
         required: &["tab"],
         output: "String",
     },
@@ -6623,7 +7041,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["tab"],
+        args: &["project", "session", "tab"],
         required: &["tab"],
         output: "String",
     },
@@ -6632,7 +7050,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["label", "tab"],
+        args: &["label", "project", "session", "tab"],
         required: &["label", "tab"],
         output: "String",
     },
@@ -6641,7 +7059,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["position", "tab"],
+        args: &["position", "project", "session", "tab"],
         required: &["position", "tab"],
         output: "String",
     },
@@ -6650,7 +7068,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &["tab"],
+        args: &["project", "session", "tab"],
         required: &["tab"],
         output: "LayoutInfo",
     },
@@ -6751,7 +7169,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["body", "title"],
+        args: &["body", "project", "session", "title"],
         required: &["title"],
         output: "String",
     },
@@ -6760,7 +7178,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["read-only", "control", "full"],
         confirm: "never",
-        args: &["n", "unseen_only"],
+        args: &["n", "project", "session", "unseen_only"],
         required: &[],
         output: "Value",
     },
@@ -6769,7 +7187,14 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "candi",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["all", "notifications", "pane", "workspace"],
+        args: &[
+            "all",
+            "notifications",
+            "pane",
+            "project",
+            "session",
+            "workspace",
+        ],
         required: &[],
         output: "Value",
     },
@@ -6825,7 +7250,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "raw",
         modes: &["full"],
         confirm: "never",
-        args: &["method", "params"],
+        args: &["method", "params", "project", "session"],
         required: &["method"],
         output: "Value",
     },

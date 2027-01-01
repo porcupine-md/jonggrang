@@ -2432,12 +2432,27 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).",
-        "errors": [],
+        "description": "Workspaces in scope of the operator's candi session (or of the session `session` / `project` names): id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).",
+        "errors": [
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
+        ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
-          "properties": {},
+          "properties": {
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
+            }
+          },
           "required": [],
           "type": "object"
         },
@@ -2473,12 +2488,25 @@
         },
         "description": "Focus a workspace.",
         "errors": [
-          "no workspace <x> in this operator's scope (see workspace_list)"
+          "no workspace <x> in this operator's scope (see workspace_list)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
+            },
             "workspace": {
               "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
               "type": "string"
@@ -2507,12 +2535,25 @@
         },
         "description": "Close a workspace and every pane in it (a team's agents included; use team_down to stop a team cleanly). Needs the user's confirm in control mode.",
         "errors": [
-          "no workspace <x> in this operator's scope (see workspace_list)"
+          "no workspace <x> in this operator's scope (see workspace_list)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
+            },
             "workspace": {
               "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
               "type": "string"
@@ -2539,11 +2580,25 @@
           "control": "never"
         },
         "description": "Tabs of the workspaces in scope (or of one): id, workspace, label, focused, pane count.",
-        "errors": [],
+        "errors": [
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
+        ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
+            },
             "workspace": {
               "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
               "type": "string"
@@ -2579,7 +2634,13 @@
           "control": "never"
         },
         "description": "Create a tab (with one shell pane) in a workspace.",
-        "errors": [],
+        "errors": [
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
+        ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
@@ -2594,6 +2655,14 @@
             },
             "label": {
               "description": "Tab label.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
               "type": "string"
             },
             "workspace": {
@@ -2622,12 +2691,25 @@
         },
         "description": "Close a tab and its panes. Needs the user's confirm in control mode when it holds a shell pane or the board.",
         "errors": [
-          "no tab <x> in this operator's scope (see tab_list)"
+          "no tab <x> in this operator's scope (see tab_list)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
+            },
             "tab": {
               "description": "Tab id or label (see tab_list).",
               "type": "string"
@@ -2655,12 +2737,25 @@
         },
         "description": "Focus a tab.",
         "errors": [
-          "no tab <x> in this operator's scope (see tab_list)"
+          "no tab <x> in this operator's scope (see tab_list)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
+            },
             "tab": {
               "description": "Tab id or label (see tab_list).",
               "type": "string"
@@ -2688,7 +2783,12 @@
         },
         "description": "Rename a tab (its label).",
         "errors": [
-          "no tab <x> in this operator's scope (see tab_list)"
+          "no tab <x> in this operator's scope (see tab_list)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
@@ -2696,6 +2796,14 @@
           "properties": {
             "label": {
               "description": "The new label.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
               "type": "string"
             },
             "tab": {
@@ -2727,7 +2835,12 @@
         "description": "Move a tab to another place among its workspace's tabs.",
         "errors": [
           "no tab <x> in this operator's scope (see tab_list)",
-          "position must be 1 to <n> (the workspace's tab count)"
+          "position must be 1 to <n> (the workspace's tab count)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
@@ -2736,6 +2849,14 @@
             "position": {
               "description": "Its new place, 1 = first (tab_list order).",
               "type": "integer"
+            },
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
             },
             "tab": {
               "description": "Tab id or label (see tab_list).",
@@ -2765,12 +2886,25 @@
         },
         "description": "A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.",
         "errors": [
-          "no tab <x> in this operator's scope (see tab_list)"
+          "no tab <x> in this operator's scope (see tab_list)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
+            },
             "tab": {
               "description": "Tab id or label (see tab_list).",
               "type": "string"
@@ -2869,7 +3003,7 @@
               "type": "number"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -2937,7 +3071,7 @@
               "type": "string"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             },
             "workspace": {
@@ -3054,7 +3188,7 @@
               "type": "boolean"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3104,7 +3238,7 @@
               "type": "string"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             },
             "text": {
@@ -3162,7 +3296,7 @@
               "type": "string"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3358,7 +3492,7 @@
               "type": "string"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3403,7 +3537,7 @@
               "type": "string"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3447,7 +3581,7 @@
               "type": "string"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3500,7 +3634,7 @@
               "type": "string"
             },
             "session": {
-              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
+              "description": "candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.",
               "type": "string"
             }
           },
@@ -3580,13 +3714,27 @@
           "control": "never"
         },
         "description": "Show a candi notification (toast) to the user.",
-        "errors": [],
+        "errors": [
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
+        ],
         "group": "candi",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
             "body": {
               "description": "Body text.",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
               "type": "string"
             },
             "title": {
@@ -3617,7 +3765,12 @@
         "description": "What the user has not looked at yet: unseen panes (an agent that finished, or an OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify tool's host.notify and the board's notify.*), each with a seen flag. mark_seen marks them seen.",
         "errors": [
           "n must be a positive whole number",
-          "unseen_only must be true or false"
+          "unseen_only must be true or false",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "candi",
         "inputSchema": {
@@ -3626,6 +3779,14 @@
             "n": {
               "description": "How many toasts. Default 50, at most 500.",
               "type": "integer"
+            },
+            "project": {
+              "description": "Project name or root path: look in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
             },
             "unseen_only": {
               "description": "Only unseen toasts. Default false.",
@@ -3680,7 +3841,13 @@
         "errors": [
           "pass pane, workspace, notifications: true or all: true",
           "no pane <id> in this operator's scope (see pane_list)",
-          "no workspace <x> in this operator's scope (see workspace_list)"
+          "no workspace <x> in this operator's scope (see workspace_list)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session",
+          "pane <id> is in session <a>, not in session <b>"
         ],
         "group": "candi",
         "inputSchema": {
@@ -3695,7 +3862,15 @@
               "type": "boolean"
             },
             "pane": {
-              "description": "One pane (see pane_list).",
+              "description": "One pane (see pane_list): bare, or qualified with its session (`jg-api/w1:p1`).",
+              "type": "string"
+            },
+            "project": {
+              "description": "Project name or root path: look in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
               "type": "string"
             },
             "workspace": {
@@ -3713,7 +3888,7 @@
         "name": "mark_seen",
         "result": {
           "content": "json",
-          "description": "`{panes: [ids], notifications: n}`: the panes marked seen (the one named, or the unseen ones of the workspace / in scope) and how many unseen toasts became seen. candi then emits pane.agent_status_changed (done → idle) and pane.program_status_changed for each pane that changed; a host.seen event records the call.",
+          "description": "`{panes: [ids], notifications: n}`: the panes marked seen (bare ids in the own session, else qualified `<session>/<pane>`) (the one named, or the unseen ones of the workspace / in scope) and how many unseen toasts became seen. candi then emits pane.agent_status_changed (done → idle) and pane.program_status_changed for each pane that changed; a host.seen event records the call.",
           "example": {
             "notifications": 2,
             "panes": [
@@ -3730,7 +3905,11 @@
         "errors": [
           "output needs pane: the pane whose output to match",
           "session <name> is outside this operator's scope (no project in scope runs there)",
-          "pane <id> is in session <a>, not in session <b>"
+          "pane <id> is in session <a>, not in session <b>",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "project <name> is not running in a candi session"
         ],
         "group": "watching",
         "inputSchema": {
@@ -3767,7 +3946,7 @@
               "type": "array"
             },
             "session": {
-              "description": "Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.",
+              "description": "Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: with one project the session that runs it, else the own session while it runs; when it is stopped, the one running session of a project in scope (several running: pass session or project).",
               "type": "string"
             },
             "timeout": {
@@ -3786,7 +3965,7 @@
         "name": "events_wait",
         "result": {
           "content": "json",
-          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the operator's own session, or from the one `session`, a qualified `pane` or a single `project` names; those of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).",
+          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the one session `session`, a qualified `pane` or a single `project` names, else from the operator's own session while it runs; when it is stopped, from the one running session of a project in scope (with several running, pass `session` or `project`; none: `not running: …`). Events of a session other than the own of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).",
           "example": {
             "cursor": "c2",
             "events": [
@@ -4024,7 +4203,12 @@
         "description": "Raw candi socket API call (escape hatch for methods with no tool of their own). Only with operator.candi_call: true and full mode. Dangerous, secret and identity methods are refused, and ids in params must be in scope.",
         "errors": [
           "candi_call refused: it needs `candi_call: true` in the operator config and --mode full",
-          "candi_call refuses <method>: `<prefix>` is never exposed (docs/agent-control.md)"
+          "candi_call refuses <method>: `<prefix>` is never exposed (docs/agent-control.md)",
+          "not running: candi session <s> is stopped (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped and no project in scope runs in another (start it with session_create or jonggrang up)",
+          "not running: this operator's candi session <s> is stopped; pass project or session (running in scope: <a>, <b>)",
+          "session <name> is outside this operator's scope (no project in scope runs there)",
+          "project <name> is not running in a candi session"
         ],
         "group": "raw",
         "inputSchema": {
@@ -4037,6 +4221,14 @@
             "params": {
               "description": "Its params object.",
               "type": "object"
+            },
+            "project": {
+              "description": "Project name or root path: act in the candi session that runs it. Not with session.",
+              "type": "string"
+            },
+            "session": {
+              "description": "candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.",
+              "type": "string"
             }
           },
           "required": [

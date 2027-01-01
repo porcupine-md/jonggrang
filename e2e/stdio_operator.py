@@ -76,7 +76,10 @@ assert caps["jonggrang/events"]["push"] and caps["jonggrang/pane"]["stream"], ca
 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 print("ok initialize push=true pane_stream=true")
 
-call(2, "events_wait", {"project": root, "timeout": 50})
+# kinds: only task events, none of which happen before the cancel below;
+# unfiltered, any project event (an agent status, an operator.call) could
+# end the wait early and make the concurrency check flaky.
+call(2, "events_wait", {"project": root, "kinds": ["task"], "timeout": 50})
 time.sleep(0.3)
 t0 = time.time()
 call(3, "team_status", {"project": root})

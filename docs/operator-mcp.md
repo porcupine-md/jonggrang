@@ -151,6 +151,25 @@ scope, so an app that shows every project on a machine needs only one.
   (start it with session_create or jonggrang up)`. A queued prompt needs
   no running session. `agent_interrupt` answers with the `session` and the
   pane (qualified when it is not the own session).
+- **Session tools follow `project` / `session` too.** `workspace_list`,
+  `workspace_focus`, `workspace_close`, every `tab_*` tool, `layout_get`,
+  `notify`, `notifications`, `mark_seen` and `candi_call` take `session`,
+  or `project` (the session that runs it), like the pane tools; `mark_seen`
+  also takes a qualified `pane` and answers with qualified ids outside the
+  own session. `workspace_list` names the session it listed.
+- **A stopped connection session.** The connection's own session is the
+  default only while it runs. When it is stopped, a call that names no
+  session (no `session`, `project` or qualified id; `events_wait` and
+  `events/subscribe` without a filter included) goes to the one running
+  session that runs a project in scope, so a long-lived connection keeps
+  working with a single running team. With several running it fails with
+  `not running: this operator's candi session <s> is stopped; pass project
+  or session (running in scope: <a>, <b>)`; with none, `not running: this
+  operator's candi session <s> is stopped and no project in scope runs in
+  another (start it with session_create or jonggrang up)`. A named session
+  that is stopped: `not running: candi session <s> is stopped (…)`. All of
+  them have code `not_running`. `events_wait` does not merge events across
+  sessions: pass `session` or `project` to pick one.
 
 ## Connect an MCP client
 

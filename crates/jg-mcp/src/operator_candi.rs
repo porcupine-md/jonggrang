@@ -475,10 +475,70 @@ pub(crate) fn session_arg(op: &Operator, args: &Map<String, Value>) -> Result<St
     let name = match (session, project) {
         (Some(s), _) => s.trim().to_string(),
         (None, Some(p)) => project_session(op, &p)?,
-        (None, None) => return Ok(op.cfg.session.clone()),
+        (None, None) => return default_session(op),
     };
     session_in_scope(op, &name)?;
     Ok(name)
+}
+
+/// How to bring a stopped candi session back, for `not running: …` errors.
+const START_HINT: &str = "start it with session_create or jonggrang up";
+
+/// The session a call that names none (no `session`, `project` or
+/// qualified id) goes to: the operator connection's own session while it
+/// runs. When it is stopped: the one running session in scope that runs
+/// a project in scope, so a connection bound to a stale session still
+/// works with a single running team. Err `not running: …` when none runs,
+/// or when several do (pass `project` or `session` then).
+pub(crate) fn default_session(op: &Operator) -> Result<String, String> {
+    let own = op.cfg.session.clone();
+    match op.candi_in(&own, "workspace.list", json!({})) {
+        Ok(_) => return Ok(own),
+        Err(e) if !session_down(&e) => return Err(e),
+        Err(_) => {}
+    }
+    let mut running: Vec<String> = vec![];
+    for p in projects_in_scope(op).unwrap_or_default() {
+        let Some(name) = p.get("session").and_then(Value::as_str) else {
+            continue;
+        };
+        let live = p.get("running").and_then(Value::as_bool).unwrap_or(false);
+        if !live || name == own || !op.cfg.allows_session(name) || running.iter().any(|s| s == name)
+        {
+            continue;
+        }
+        if op.candi_in(name, "workspace.list", json!({})).is_ok() {
+            running.push(name.to_string());
+        }
+    }
+    match running.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!(
+            "not running: this operator's candi session {own} is stopped and no project in scope runs in another ({START_HINT})"
+        )),
+        many => Err(format!(
+            "not running: this operator's candi session {own} is stopped; pass project or session (running in scope: {})",
+            many.join(", ")
+        )),
+    }
+}
+
+/// [`Space::load_in`], with a stopped session said plainly.
+pub(crate) fn load_running(op: &Operator, session: &str) -> Result<Space, String> {
+    Space::load_in(op, session).map_err(|e| {
+        if session_down(&e) {
+            format!("not running: candi session {session} is stopped ({START_HINT})")
+        } else {
+            e
+        }
+    })
+}
+
+/// The space of the session a call names ([`session_arg`]: `session`,
+/// else `project`'s, else [`default_session`]).
+pub(crate) fn space_arg(op: &Operator, args: &Map<String, Value>) -> Result<Space, String> {
+    let session = session_arg(op, args)?;
+    load_running(op, &session)
 }
 
 /// Split a pane id a client passed: `<session>/<pane>` or a bare pane id
@@ -557,7 +617,7 @@ pub(crate) fn root_session(op: &Operator, root: &Path) -> Result<String, String>
             .iter()
             .find_map(|k| entry.get(*k).and_then(Value::as_str).map(str::to_string))
     });
-    let start = "start it with session_create or jonggrang up";
+    let start = START_HINT;
     let Some(session) = recorded.filter(|s| !s.trim().is_empty()) else {
         return Err(format!(
             "not running: project {label} has no candi session ({start})"
@@ -604,43 +664,46 @@ pub fn defs() -> Vec<ToolSpec> {
         prop("Workspace id or label (see workspace_list). Optional when only one is in scope.");
     let tab = prop("Tab id or label (see tab_list).");
     let pane = prop("Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`).");
-    let session = prop("candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.");
+    let session = prop("candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.");
     let project = prop("Project name or root path: the pane is in the candi session that runs it. Not with session.");
+    let in_session = prop("candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.");
+    let in_project =
+        prop("Project name or root path: act in the candi session that runs it. Not with session.");
     vec![
         spec("workspace_list", true, tool(
             "workspace_list",
-            "Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).",
-            json!({}), &[])),
+            "Workspaces in scope of the operator's candi session (or of the session `session` / `project` names): id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).",
+            json!({"session": in_session, "project": in_project}), &[])),
         spec("workspace_focus", false, tool(
             "workspace_focus", "Focus a workspace.",
-            json!({"workspace": ws}), &["workspace"])),
+            json!({"session": in_session, "project": in_project, "workspace": ws}), &["workspace"])),
         spec("workspace_close", false, tool(
             "workspace_close",
             "Close a workspace and every pane in it (a team's agents included; use team_down to stop a team cleanly). Needs the user's confirm in control mode.",
-            json!({"workspace": ws}), &["workspace"])),
+            json!({"session": in_session, "project": in_project, "workspace": ws}), &["workspace"])),
         spec("tab_list", true, tool(
             "tab_list", "Tabs of the workspaces in scope (or of one): id, workspace, label, focused, pane count.",
-            json!({"workspace": ws}), &[])),
+            json!({"session": in_session, "project": in_project, "workspace": ws}), &[])),
         spec("tab_create", false, tool(
             "tab_create", "Create a tab (with one shell pane) in a workspace.",
-            json!({"workspace": ws, "label": prop("Tab label."), "cwd": prop("Working directory of its shell."),
+            json!({"session": in_session, "project": in_project, "workspace": ws, "label": prop("Tab label."), "cwd": prop("Working directory of its shell."),
                    "focus": {"type": "boolean", "description": "Focus the new tab. Default false."}}), &[])),
         spec("tab_close", false, tool(
             "tab_close",
             "Close a tab and its panes. Needs the user's confirm in control mode when it holds a shell pane or the board.",
-            json!({"tab": tab}), &["tab"])),
+            json!({"session": in_session, "project": in_project, "tab": tab}), &["tab"])),
         spec("tab_focus", false, tool(
-            "tab_focus", "Focus a tab.", json!({"tab": tab}), &["tab"])),
+            "tab_focus", "Focus a tab.", json!({"session": in_session, "project": in_project, "tab": tab}), &["tab"])),
         spec("tab_rename", false, tool(
             "tab_rename", "Rename a tab (its label).",
-            json!({"tab": tab, "label": prop("The new label.")}), &["tab", "label"])),
+            json!({"session": in_session, "project": in_project, "tab": tab, "label": prop("The new label.")}), &["tab", "label"])),
         spec("tab_move", false, tool(
             "tab_move", "Move a tab to another place among its workspace's tabs.",
-            json!({"tab": tab, "position": {"type": "integer", "description": "Its new place, 1 = first (tab_list order)."}}), &["tab", "position"])),
+            json!({"session": in_session, "project": in_project, "tab": tab, "position": {"type": "integer", "description": "Its new place, 1 = first (tab_list order)."}}), &["tab", "position"])),
         spec("layout_get", true, tool(
             "layout_get",
             "A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset.",
-            json!({"tab": tab}), &["tab"])),
+            json!({"session": in_session, "project": in_project, "tab": tab}), &["tab"])),
         spec("split_resize", false, tool(
             "split_resize",
             "Resize a pane against its sibling in the split that holds it: set its share of that split (ratio) or grow / shrink it (delta).",
@@ -691,7 +754,7 @@ pub fn defs() -> Vec<ToolSpec> {
                    "board": {"type": "string", "enum": ["right", "bottom", "none"], "description": "Where the board goes."}}), &["tab"])),
         spec("notify", false, tool(
             "notify", "Show a candi notification (toast) to the user.",
-            json!({"title": prop("Title."), "body": prop("Body text.")}), &["title"])),
+            json!({"title": prop("Title."), "body": prop("Body text."), "session": in_session, "project": in_project}), &["title"])),
         spec("notifications", true, crate::operator_seen::notifications_def()),
         spec("mark_seen", false, crate::operator_seen::mark_seen_def()),
         spec("events_wait", true, crate::operator_events::def()),
@@ -713,7 +776,8 @@ pub fn defs() -> Vec<ToolSpec> {
             "candi_call",
             "Raw candi socket API call (escape hatch for methods with no tool of their own). Only with operator.candi_call: true and full mode. Dangerous, secret and identity methods are refused, and ids in params must be in scope.",
             json!({"method": prop("candi API method, e.g. \"pane.scroll\"."),
-                   "params": {"type": "object", "description": "Its params object."}}), &["method"])),
+                   "params": {"type": "object", "description": "Its params object."},
+                   "session": in_session, "project": in_project}), &["method"])),
     ]
     .into_iter()
     .chain(crate::operator_tty::defs())
@@ -723,9 +787,9 @@ pub fn defs() -> Vec<ToolSpec> {
 /// Run candi tool `name` if this module owns it (already gated).
 pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Option<ToolOut> {
     Some(match name {
-        "workspace_list" => workspace_list(op),
+        "workspace_list" => workspace_list(op, args),
         "workspace_focus" | "workspace_close" => (|| {
-            let sp = Space::load(op)?;
+            let sp = space_arg(op, args)?;
             let ws = sp.workspace(opt_str(args, "workspace")?.as_deref())?;
             sp.touch(op, &ws);
             let method = if name == "workspace_close" {
@@ -734,10 +798,10 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             } else {
                 "workspace.focus"
             };
-            done(op.candi(method, json!({"workspace_id": ws}))?)
+            done(sp.call(op, method, json!({"workspace_id": ws}))?)
         })(),
         "tab_list" => (|| {
-            let sp = Space::load(op)?;
+            let sp = space_arg(op, args)?;
             let want = opt_str(args, "workspace")?.filter(|w| !w.trim().is_empty());
             let only = match want {
                 Some(w) => Some(sp.workspace(Some(&w))?),
@@ -753,7 +817,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             Ok(pretty(&json!({"tabs": tabs})))
         })(),
         "tab_create" => (|| {
-            let sp = Space::load(op)?;
+            let sp = space_arg(op, args)?;
             let ws = sp.workspace(opt_str(args, "workspace")?.as_deref())?;
             sp.touch(op, &ws);
             let mut p = json!({"workspace_id": ws, "focus": args.get("focus").and_then(Value::as_bool).unwrap_or(false)});
@@ -762,10 +826,10 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
                     p[k] = json!(v);
                 }
             }
-            done(op.candi("tab.create", p)?)
+            done(sp.call(op, "tab.create", p)?)
         })(),
         "tab_close" | "tab_focus" => (|| {
-            let sp = Space::load(op)?;
+            let sp = space_arg(op, args)?;
             let t = sp.tab(op, &req_str(args, "tab")?)?;
             let id = s(&t, "tab_id").to_string();
             sp.touch(op, s(&t, "workspace_id"));
@@ -780,17 +844,17 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             } else {
                 "tab.focus"
             };
-            done(op.candi(method, json!({"tab_id": id}))?)
+            done(sp.call(op, method, json!({"tab_id": id}))?)
         })(),
         "tab_rename" | "tab_move" => (|| {
-            let sp = Space::load(op)?;
+            let sp = space_arg(op, args)?;
             let t = sp.tab(op, &req_str(args, "tab")?)?;
             let id = s(&t, "tab_id").to_string();
             let ws = s(&t, "workspace_id").to_string();
             sp.touch(op, &ws);
             if name == "tab_rename" {
                 let label = req_str(args, "label")?;
-                return done(op.candi("tab.rename", json!({"tab_id": id, "label": label}))?);
+                return done(sp.call(op, "tab.rename", json!({"tab_id": id, "label": label}))?);
             }
             let order: Vec<String> = sp
                 .tabs(op)?
@@ -821,7 +885,11 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             }
             // candi takes the insert slot before removing the tab.
             let insert = if from < to { to + 1 } else { to };
-            done(op.candi("tab.move", json!({"tab_id": id, "insert_index": insert}))?)
+            done(sp.call(
+                op,
+                "tab.move",
+                json!({"tab_id": id, "insert_index": insert}),
+            )?)
         })(),
         "layout_get" => layout_get(op, args),
         "split_resize" => split_resize(op, args),
@@ -853,7 +921,8 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             if let Some(b) = opt_str(args, "body")?.filter(|b| !b.is_empty()) {
                 p["body"] = json!(b);
             }
-            let out = done(op.candi("notification.show", p.clone())?);
+            let session = session_arg(op, args)?;
+            let out = done(op.candi_in(&session, "notification.show", p.clone())?);
             if let Some(log) = crate::operator_events::host_log(op) {
                 p["client"] = json!(op.client.borrow().clone());
                 p["scope"] = json!({"projects": crate::operator_events::op_projects(op)});
@@ -915,11 +984,11 @@ pub(crate) fn layout_view(r: &Value) -> Value {
 }
 
 fn layout_get(op: &Operator, args: &Map<String, Value>) -> ToolOut {
-    let sp = Space::load(op)?;
+    let sp = space_arg(op, args)?;
     let t = sp.tab(op, &req_str(args, "tab")?)?;
     let (id, ws, label) = (s(&t, "tab_id"), s(&t, "workspace_id"), s(&t, "label"));
     sp.touch(op, ws);
-    let mut v = layout_view(&op.candi("layout.export", json!({"tab_id": id}))?);
+    let mut v = layout_view(&sp.call(op, "layout.export", json!({"tab_id": id}))?);
     v["label"] = json!(label);
     v["preset"] = Value::Null;
     // A team tab's preset: what `jonggrang layout <tab>` prints.
@@ -1027,8 +1096,8 @@ fn done(v: Value) -> ToolOut {
     )
 }
 
-fn workspace_list(op: &Operator) -> ToolOut {
-    let sp = Space::load(op)?;
+fn workspace_list(op: &Operator, args: &Map<String, Value>) -> ToolOut {
+    let sp = space_arg(op, args)?;
     let ws: Vec<Value> = sp
         .workspaces
         .iter()
@@ -1044,9 +1113,7 @@ fn workspace_list(op: &Operator) -> ToolOut {
             v
         })
         .collect();
-    Ok(pretty(
-        &json!({"session": op.cfg.session, "workspaces": ws}),
-    ))
+    Ok(pretty(&json!({"session": sp.session, "workspaces": ws})))
 }
 
 /// `pane_list`: the panes of one session (the own one, or the one
@@ -1279,10 +1346,10 @@ fn candi_call(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err("params must be an object".into()),
     };
+    let sp = space_arg(op, args)?;
     let mut ids = vec![];
     ids_in(&params, &mut ids);
     if !ids.is_empty() {
-        let sp = Space::load(op)?;
         let ws = sp.ws_ids();
         let (mut tabs, mut panes) = (None, None);
         for (kind, id) in ids {
@@ -1310,5 +1377,5 @@ fn candi_call(op: &Operator, args: &Map<String, Value>) -> ToolOut {
             }
         }
     }
-    done(op.candi(&method, params)?)
+    done(sp.call(op, &method, params)?)
 }

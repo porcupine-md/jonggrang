@@ -832,11 +832,15 @@ int jg_op_report(jg_client *c, const jg_report_args *a, const char **text, size_
 
 /* --- candi --- */
 
-int jg_op_workspace_list(jg_client *c, const char **text, size_t *len)
+int jg_op_workspace_list(jg_client *c, const jg_workspace_list_args *a, const char **text, size_t *len)
 {
     jg_jw w;
     jg_call_begin(c, &w, "workspace_list");
     jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+        jg_jw_kstr(&w, "session", a->session);
+    }
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -850,6 +854,8 @@ int jg_op_workspace_focus(jg_client *c, const jg_workspace_focus_args *a, const 
     jg_call_begin(c, &w, "workspace_focus");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "workspace", a->workspace);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -863,6 +869,8 @@ int jg_op_workspace_close(jg_client *c, const jg_workspace_close_args *a, const 
     jg_call_begin(c, &w, "workspace_close");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "workspace", a->workspace);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 150000u, text, len);
 }
@@ -873,6 +881,8 @@ int jg_op_tab_list(jg_client *c, const jg_tab_list_args *a, const char **text, s
     jg_call_begin(c, &w, "tab_list");
     jg_jw_open(&w, '{');
     if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+        jg_jw_kstr(&w, "session", a->session);
         jg_jw_kstr(&w, "workspace", a->workspace);
     }
     jg_jw_close(&w, '}');
@@ -891,6 +901,8 @@ int jg_op_tab_create(jg_client *c, const jg_tab_create_args *a, const char **tex
             jg_jw_bool(&w, a->focus > 0);
         }
         jg_jw_kstr(&w, "label", a->label);
+        jg_jw_kstr(&w, "project", a->project);
+        jg_jw_kstr(&w, "session", a->session);
         jg_jw_kstr(&w, "workspace", a->workspace);
     }
     jg_jw_close(&w, '}');
@@ -906,6 +918,8 @@ int jg_op_tab_close(jg_client *c, const jg_tab_close_args *a, const char **text,
     jg_call_begin(c, &w, "tab_close");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "tab", a->tab);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 150000u, text, len);
 }
@@ -919,6 +933,8 @@ int jg_op_tab_focus(jg_client *c, const jg_tab_focus_args *a, const char **text,
     jg_call_begin(c, &w, "tab_focus");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "tab", a->tab);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -933,6 +949,8 @@ int jg_op_tab_rename(jg_client *c, const jg_tab_rename_args *a, const char **tex
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "label", a->label);
     jg_jw_kstr(&w, "tab", a->tab);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -949,6 +967,8 @@ int jg_op_tab_move(jg_client *c, const jg_tab_move_args *a, const char **text, s
         jg_jw_kint(&w, "position", a->position);
     }
     jg_jw_kstr(&w, "tab", a->tab);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -962,6 +982,8 @@ int jg_op_layout_get(jg_client *c, const jg_layout_get_args *a, const char **tex
     jg_call_begin(c, &w, "layout_get");
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "tab", a->tab);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -1167,6 +1189,8 @@ int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "title", a->title);
     jg_jw_kstr(&w, "body", a->body);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }
@@ -1180,6 +1204,8 @@ int jg_op_notifications(jg_client *c, const jg_notifications_args *a, const char
         if (a->n || a->has_n) {
             jg_jw_kint(&w, "n", a->n);
         }
+        jg_jw_kstr(&w, "project", a->project);
+        jg_jw_kstr(&w, "session", a->session);
         if (a->unseen_only) {
             jg_jw_key(&w, "unseen_only");
             jg_jw_bool(&w, a->unseen_only > 0);
@@ -1204,6 +1230,8 @@ int jg_op_mark_seen(jg_client *c, const jg_mark_seen_args *a, const char **text,
             jg_jw_bool(&w, a->notifications > 0);
         }
         jg_jw_kstr(&w, "pane", a->pane);
+        jg_jw_kstr(&w, "project", a->project);
+        jg_jw_kstr(&w, "session", a->session);
         jg_jw_kstr(&w, "workspace", a->workspace);
     }
     jg_jw_close(&w, '}');
@@ -1673,6 +1701,8 @@ int jg_op_candi_call(jg_client *c, const jg_candi_call_args *a, const char **tex
         jg_jw_raw(&w, a->params_json);
         w.need_comma = 1;
     }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_kstr(&w, "session", a->session);
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }

@@ -391,23 +391,33 @@ int jg_op_report(jg_client *c, const jg_report_args *a, const char **text, size_
 
 /* --- candi: The operator's candi session: workspaces, tabs and panes of the projects in scope. --- */
 
-/* workspace_list: Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD). Modes: read-only, control, full. */
-int jg_op_workspace_list(jg_client *c, const char **text, size_t *len);
+/* workspace_list: Workspaces in scope of the operator's candi session (or of the session `session` / `project` names): id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD). Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
+} jg_workspace_list_args;
+int jg_op_workspace_list(jg_client *c, const jg_workspace_list_args *a, const char **text, size_t *len);
 
 /* workspace_focus: Focus a workspace. Modes: control, full. */
 typedef struct {
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. Required. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_workspace_focus_args;
 int jg_op_workspace_focus(jg_client *c, const jg_workspace_focus_args *a, const char **text, size_t *len);
 
 /* workspace_close: Close a workspace and every pane in it (a team's agents included; use team_down to stop a team cleanly). Needs the user's confirm in control mode. Modes: control, full. Control mode: the host user confirms it (closes a whole workspace and every pane in it). */
 typedef struct {
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. Required. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_workspace_close_args;
 int jg_op_workspace_close(jg_client *c, const jg_workspace_close_args *a, const char **text, size_t *len);
 
 /* tab_list: Tabs of the workspaces in scope (or of one): id, workspace, label, focused, pane count. Modes: read-only, control, full. */
 typedef struct {
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
 } jg_tab_list_args;
 int jg_op_tab_list(jg_client *c, const jg_tab_list_args *a, const char **text, size_t *len);
@@ -417,6 +427,8 @@ typedef struct {
     const char *cwd; /* Working directory of its shell. */
     int focus; /* Focus the new tab. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
     const char *label; /* Tab label. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
 } jg_tab_create_args;
 int jg_op_tab_create(jg_client *c, const jg_tab_create_args *a, const char **text, size_t *len);
@@ -424,12 +436,16 @@ int jg_op_tab_create(jg_client *c, const jg_tab_create_args *a, const char **tex
 /* tab_close: Close a tab and its panes. Needs the user's confirm in control mode when it holds a shell pane or the board. Modes: control, full. Control mode: the host user confirms it when the tab holds a shell pane or the board. */
 typedef struct {
     const char *tab; /* Tab id or label (see tab_list). Required. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_tab_close_args;
 int jg_op_tab_close(jg_client *c, const jg_tab_close_args *a, const char **text, size_t *len);
 
 /* tab_focus: Focus a tab. Modes: control, full. */
 typedef struct {
     const char *tab; /* Tab id or label (see tab_list). Required. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_tab_focus_args;
 int jg_op_tab_focus(jg_client *c, const jg_tab_focus_args *a, const char **text, size_t *len);
 
@@ -437,6 +453,8 @@ int jg_op_tab_focus(jg_client *c, const jg_tab_focus_args *a, const char **text,
 typedef struct {
     const char *label; /* The new label. Required. */
     const char *tab; /* Tab id or label (see tab_list). Required. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_tab_rename_args;
 int jg_op_tab_rename(jg_client *c, const jg_tab_rename_args *a, const char **text, size_t *len);
 
@@ -445,12 +463,16 @@ typedef struct {
     long long position; /* Its new place, 1 = first (tab_list order). Required. Sent when nonzero or has_position is set. */
     int has_position;
     const char *tab; /* Tab id or label (see tab_list). Required. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_tab_move_args;
 int jg_op_tab_move(jg_client *c, const jg_tab_move_args *a, const char **text, size_t *len);
 
 /* layout_get: A tab's split tree: splits (direction, ratio, children) down to its panes, the pane ids in order, the zoomed and the focused pane, and for a team tab its layout preset. Modes: read-only, control, full. */
 typedef struct {
     const char *tab; /* Tab id or label (see tab_list). Required. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_layout_get_args;
 int jg_op_layout_get(jg_client *c, const jg_layout_get_args *a, const char **text, size_t *len);
 
@@ -462,7 +484,7 @@ typedef struct {
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
     double ratio; /* The pane's new share of its split, 0.1 to 0.9. Sent when nonzero or has_ratio is set. */
     int has_ratio;
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_split_resize_args;
 int jg_op_split_resize(jg_client *c, const jg_split_resize_args *a, const char **text, size_t *len);
 
@@ -470,7 +492,7 @@ int jg_op_split_resize(jg_client *c, const jg_split_resize_args *a, const char *
 typedef struct {
     int all_sessions; /* List the panes of every candi session in scope (the own one first). A session that cannot be reached is named in `unreachable`. Not with session or project. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
     const char *workspace; /* Workspace id or label (see workspace_list). Optional when only one is in scope. */
 } jg_pane_list_args;
 int jg_op_pane_list(jg_client *c, const jg_pane_list_args *a, const char **text, size_t *len);
@@ -485,7 +507,7 @@ typedef struct {
     int has_offset;
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
     int screen; /* Only the visible screen. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_read_args;
 int jg_op_pane_read(jg_client *c, const jg_pane_read_args *a, const char **text, size_t *len);
 
@@ -495,7 +517,7 @@ typedef struct {
     const char *text; /* Text to type. Required. */
     int enter; /* Press Enter after the text. Default true. 0: not sent, JG_TRUE, JG_FALSE. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_send_args;
 int jg_op_pane_send(jg_client *c, const jg_pane_send_args *a, const char **text, size_t *len);
 
@@ -504,7 +526,7 @@ typedef struct {
     const char *const *keys; /* Keys in order, e.g. ["ctrl+c"]. Required. NULL-terminated. */
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_keys_args;
 int jg_op_pane_keys(jg_client *c, const jg_pane_keys_args *a, const char **text, size_t *len);
 
@@ -514,7 +536,7 @@ typedef struct {
     const char *cwd; /* Working directory of the new shell. */
     const char *direction; /* Default right. One of: right, down. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_split_args;
 int jg_op_pane_split(jg_client *c, const jg_pane_split_args *a, const char **text, size_t *len);
 
@@ -522,7 +544,7 @@ int jg_op_pane_split(jg_client *c, const jg_pane_split_args *a, const char **tex
 typedef struct {
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_close_args;
 int jg_op_pane_close(jg_client *c, const jg_pane_close_args *a, const char **text, size_t *len);
 
@@ -530,7 +552,7 @@ int jg_op_pane_close(jg_client *c, const jg_pane_close_args *a, const char **tex
 typedef struct {
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_focus_args;
 int jg_op_pane_focus(jg_client *c, const jg_pane_focus_args *a, const char **text, size_t *len);
 
@@ -539,7 +561,7 @@ typedef struct {
     const char *pane; /* Pane id (see pane_list): bare (`w1:p1`, in the operator's own session, or in the one `session` / `project` names) or qualified with its session (`jg-api/w1:p1`). Required. */
     const char *mode; /* Default toggle. One of: toggle, on, off. */
     const char *project; /* Project name or root path: the pane is in the candi session that runs it. Not with session. */
-    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
+    const char *session; /* candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows. */
 } jg_pane_zoom_args;
 int jg_op_pane_zoom(jg_client *c, const jg_pane_zoom_args *a, const char **text, size_t *len);
 
@@ -556,6 +578,8 @@ int jg_op_layout_apply(jg_client *c, const jg_layout_apply_args *a, const char *
 typedef struct {
     const char *title; /* Title. Required. */
     const char *body; /* Body text. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_notify_args;
 int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_t *len);
 
@@ -563,6 +587,8 @@ int jg_op_notify(jg_client *c, const jg_notify_args *a, const char **text, size_
 typedef struct {
     long long n; /* How many toasts. Default 50, at most 500. Sent when nonzero or has_n is set. */
     int has_n;
+    const char *project; /* Project name or root path: look in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
     int unseen_only; /* Only unseen toasts. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
 } jg_notifications_args;
 int jg_op_notifications(jg_client *c, const jg_notifications_args *a, const char **text, size_t *len);
@@ -571,7 +597,9 @@ int jg_op_notifications(jg_client *c, const jg_notifications_args *a, const char
 typedef struct {
     int all; /* Every unseen pane in scope and every toast. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
     int notifications; /* Every toast in scope up to now. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
-    const char *pane; /* One pane (see pane_list). */
+    const char *pane; /* One pane (see pane_list): bare, or qualified with its session (`jg-api/w1:p1`). */
+    const char *project; /* Project name or root path: look in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
     const char *workspace; /* Every unseen pane of this workspace (id or label). */
 } jg_mark_seen_args;
 int jg_op_mark_seen(jg_client *c, const jg_mark_seen_args *a, const char **text, size_t *len);
@@ -617,7 +645,7 @@ typedef struct {
     const char *pane; /* Only events of this pane: bare, or qualified with its session (`jg-api/w1:p1`: watches that session). */
     const char *project; /* Only events of this project (name or root path); its candi events come from the session that runs it. */
     const char *const *projects; /* Only events of these projects (names or root paths); with project, of any of them. NULL-terminated. */
-    const char *session; /* Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it. */
+    const char *session; /* Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: with one project the session that runs it, else the own session while it runs; when it is stopped, the one running session of a project in scope (several running: pass session or project). */
     long long timeout; /* Seconds to wait for an event. Default 30, at most 60; 0 returns at once. Sent when nonzero or has_timeout is set. */
     int has_timeout;
 } jg_events_wait_args;
@@ -817,6 +845,8 @@ int jg_op_harness_status(jg_client *c, const char **text, size_t *len);
 typedef struct {
     const char *method; /* candi API method, e.g. "pane.scroll". Required. */
     const char *params_json; /* Its params object. Raw JSON object. */
+    const char *project; /* Project name or root path: act in the candi session that runs it. Not with session. */
+    const char *session; /* candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. */
 } jg_candi_call_args;
 int jg_op_candi_call(jg_client *c, const jg_candi_call_args *a, const char **text, size_t *len);
 

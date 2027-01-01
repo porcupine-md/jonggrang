@@ -146,16 +146,16 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   compact: { json: true, modes: ["control","full"], project: true },
   branch: { json: true, modes: ["read-only","control","full"], project: true },
   report: { json: true, modes: ["read-only","control","full"], project: true },
-  workspace_list: { json: true, modes: ["read-only","control","full"], project: false },
-  workspace_focus: { json: false, modes: ["control","full"], project: false },
-  workspace_close: { json: false, modes: ["control","full"], project: false },
-  tab_list: { json: true, modes: ["read-only","control","full"], project: false },
-  tab_create: { json: true, modes: ["control","full"], project: false },
-  tab_close: { json: false, modes: ["control","full"], project: false },
-  tab_focus: { json: false, modes: ["control","full"], project: false },
-  tab_rename: { json: false, modes: ["control","full"], project: false },
-  tab_move: { json: false, modes: ["control","full"], project: false },
-  layout_get: { json: true, modes: ["read-only","control","full"], project: false },
+  workspace_list: { json: true, modes: ["read-only","control","full"], project: true },
+  workspace_focus: { json: false, modes: ["control","full"], project: true },
+  workspace_close: { json: false, modes: ["control","full"], project: true },
+  tab_list: { json: true, modes: ["read-only","control","full"], project: true },
+  tab_create: { json: true, modes: ["control","full"], project: true },
+  tab_close: { json: false, modes: ["control","full"], project: true },
+  tab_focus: { json: false, modes: ["control","full"], project: true },
+  tab_rename: { json: false, modes: ["control","full"], project: true },
+  tab_move: { json: false, modes: ["control","full"], project: true },
+  layout_get: { json: true, modes: ["read-only","control","full"], project: true },
   split_resize: { json: true, modes: ["control","full"], project: true },
   pane_list: { json: true, modes: ["read-only","control","full"], project: true },
   pane_read: { json: false, modes: ["read-only","control","full"], project: true },
@@ -166,15 +166,15 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   pane_focus: { json: false, modes: ["control","full"], project: true },
   pane_zoom: { json: false, modes: ["control","full"], project: true },
   layout_apply: { json: true, modes: ["control","full"], project: true },
-  notify: { json: false, modes: ["control","full"], project: false },
-  notifications: { json: true, modes: ["read-only","control","full"], project: false },
-  mark_seen: { json: true, modes: ["control","full"], project: false },
+  notify: { json: false, modes: ["control","full"], project: true },
+  notifications: { json: true, modes: ["read-only","control","full"], project: true },
+  mark_seen: { json: true, modes: ["control","full"], project: true },
   events_wait: { json: true, modes: ["read-only","control","full"], project: true },
   events_history: { json: true, modes: ["read-only","control","full"], project: true },
   gate_log: { json: true, modes: ["read-only","control","full"], project: true },
   diff: { json: false, modes: ["read-only","control","full"], project: true },
   files_read: { json: false, modes: ["read-only","control","full"], project: true },
-  candi_call: { json: true, modes: ["full"], project: false },
+  candi_call: { json: true, modes: ["full"], project: true },
   pane_open_shell: { json: true, modes: ["control","full"], project: true },
   pane_write: { json: false, modes: ["control","full"], project: true },
   pane_resize: { json: true, modes: ["control","full"], project: true },
@@ -819,12 +819,28 @@ export interface ReportArgs {
  * Arguments of `workspace_list`.
  */
 export interface WorkspaceListArgs {
+  /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
 }
 
 /**
  * Arguments of `workspace_focus`.
  */
 export interface WorkspaceFocusArgs {
+  /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
   /**
    * Workspace id or label (see workspace_list). Optional when only one is in scope.
    */
@@ -836,6 +852,14 @@ export interface WorkspaceFocusArgs {
  */
 export interface WorkspaceCloseArgs {
   /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
+  /**
    * Workspace id or label (see workspace_list). Optional when only one is in scope.
    */
   workspace: string;
@@ -845,6 +869,14 @@ export interface WorkspaceCloseArgs {
  * Arguments of `tab_list`.
  */
 export interface TabListArgs {
+  /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
   /**
    * Workspace id or label (see workspace_list). Optional when only one is in scope.
    */
@@ -868,6 +900,14 @@ export interface TabCreateArgs {
    */
   label?: string;
   /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
+  /**
    * Workspace id or label (see workspace_list). Optional when only one is in scope.
    */
   workspace?: string;
@@ -878,6 +918,14 @@ export interface TabCreateArgs {
  */
 export interface TabCloseArgs {
   /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
+  /**
    * Tab id or label (see tab_list).
    */
   tab: string;
@@ -887,6 +935,14 @@ export interface TabCloseArgs {
  * Arguments of `tab_focus`.
  */
 export interface TabFocusArgs {
+  /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
   /**
    * Tab id or label (see tab_list).
    */
@@ -902,6 +958,14 @@ export interface TabRenameArgs {
    */
   label: string;
   /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
+  /**
    * Tab id or label (see tab_list).
    */
   tab: string;
@@ -916,6 +980,14 @@ export interface TabMoveArgs {
    */
   position: number;
   /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
+  /**
    * Tab id or label (see tab_list).
    */
   tab: string;
@@ -925,6 +997,14 @@ export interface TabMoveArgs {
  * Arguments of `layout_get`.
  */
 export interface LayoutGetArgs {
+  /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
   /**
    * Tab id or label (see tab_list).
    */
@@ -952,7 +1032,7 @@ export interface SplitResizeArgs {
    */
   ratio?: number;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
 }
@@ -970,7 +1050,7 @@ export interface PaneListArgs {
    */
   project?: string;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
   /**
@@ -1008,7 +1088,7 @@ export interface PaneReadArgs {
    */
   screen?: boolean;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
 }
@@ -1030,7 +1110,7 @@ export interface PaneSendArgs {
    */
   project?: string;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
   /**
@@ -1056,7 +1136,7 @@ export interface PaneKeysArgs {
    */
   project?: string;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
 }
@@ -1082,7 +1162,7 @@ export interface PaneSplitArgs {
    */
   project?: string;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
 }
@@ -1100,7 +1180,7 @@ export interface PaneCloseArgs {
    */
   project?: string;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
 }
@@ -1118,7 +1198,7 @@ export interface PaneFocusArgs {
    */
   project?: string;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
 }
@@ -1140,7 +1220,7 @@ export interface PaneZoomArgs {
    */
   project?: string;
   /**
-   * candi session of the pane (see pane_list's `session`). Default: the operator's own. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
+   * candi session of the pane (see pane_list's `session`). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope. Sessions in scope: the own one, those running a project in scope and those the operator config allows.
    */
   session?: string;
 }
@@ -1176,6 +1256,14 @@ export interface NotifyArgs {
    */
   body?: string;
   /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
+  /**
    * Title.
    */
   title: string;
@@ -1189,6 +1277,14 @@ export interface NotificationsArgs {
    * How many toasts. Default 50, at most 500.
    */
   n?: number;
+  /**
+   * Project name or root path: look in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
   /**
    * Only unseen toasts. Default false.
    */
@@ -1208,9 +1304,17 @@ export interface MarkSeenArgs {
    */
   notifications?: boolean;
   /**
-   * One pane (see pane_list).
+   * One pane (see pane_list): bare, or qualified with its session (`jg-api/w1:p1`).
    */
   pane?: string;
+  /**
+   * Project name or root path: look in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to look in (in scope). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
   /**
    * Every unseen pane of this workspace (id or label).
    */
@@ -1246,7 +1350,7 @@ export interface EventsWaitArgs {
    */
   projects?: string[];
   /**
-   * Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: the own session, or with one project the session that runs it.
+   * Watch the candi events of this session (in scope) instead of the operator's own; they then carry `session` and qualified pane ids. Default: with one project the session that runs it, else the own session while it runs; when it is stopped, the one running session of a project in scope (several running: pass session or project).
    */
   session?: string;
   /**
@@ -1343,6 +1447,14 @@ export interface CandiCallArgs {
    * Its params object.
    */
   params?: Record<string, unknown>;
+  /**
+   * Project name or root path: act in the candi session that runs it. Not with session.
+   */
+  project?: string;
+  /**
+   * candi session to act in (see session_list, or pane_list's `session`; in scope: the own one, those running a project in scope and those the operator config allows). Default: the operator's own while it runs; when it is stopped, the one running session of a project in scope.
+   */
+  session?: string;
 }
 
 /**
@@ -2237,7 +2349,7 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Workspaces of the operator's candi session in scope: id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
+   * Workspaces in scope of the operator's candi session (or of the session `session` / `project` names): id, number, label, focused, tab and pane counts, the project each belongs to and the git branch of its repo (branch; absent outside a repo or on a detached HEAD).
    *
    * Tool `workspace_list`; modes: read-only, control, full.
    * @returns `{session, workspaces: [{id, number, label, focused, tabs, panes, project?, branch?}]}`; `branch`: the git branch of the workspace's repo (absent outside a repo or on a detached HEAD).
@@ -2460,7 +2572,7 @@ export abstract class ToolMethods {
    * Mark panes and/or toasts seen, as looking at them in candi would: a pane's finished status becomes idle and its done/error records seen (pane.agent_status_changed / pane.program_status_changed follow), toasts up to now become seen (a host.seen event follows). Pass pane, workspace, notifications or all.
    *
    * Tool `mark_seen`; modes: control, full.
-   * @returns `{panes: [ids], notifications: n}`: the panes marked seen (the one named, or the unseen ones of the workspace / in scope) and how many unseen toasts became seen. candi then emits pane.agent_status_changed (done → idle) and pane.program_status_changed for each pane that changed; a host.seen event records the call.
+   * @returns `{panes: [ids], notifications: n}`: the panes marked seen (bare ids in the own session, else qualified `<session>/<pane>`) (the one named, or the unseen ones of the workspace / in scope) and how many unseen toasts became seen. candi then emits pane.agent_status_changed (done → idle) and pane.program_status_changed for each pane that changed; a host.seen event records the call.
    */
   markSeen(args?: MarkSeenArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("mark_seen", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -2470,7 +2582,7 @@ export abstract class ToolMethods {
    * Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
    *
    * Tool `events_wait`; modes: read-only, control, full.
-   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the operator's own session, or from the one `session`, a qualified `pane` or a single `project` names; those of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).
+   * @returns `{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the one session `session`, a qualified `pane` or a single `project` names, else from the operator's own session while it runs; when it is stopped, from the one running session of a project in scope (with several running, pass `session` or `project`; none: `not running: …`). Events of a session other than the own of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).
    */
   eventsWait(args?: EventsWaitArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("events_wait", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

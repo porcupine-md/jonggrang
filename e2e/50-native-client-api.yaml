@@ -42,7 +42,9 @@
 # closes it; a resize of the user's shell is refused and a write to it is
 # denied with confirm_nobody.
 # A stdio operator bound to a stale, never-started session interrupts the
-# lead of `other`: agent calls go to the agent's project's session (S-x).
+# lead of `other`: agent calls go to the agent's project's session (S-x);
+# so do its workspace_list, tab_list (by project) and an unfiltered
+# events_wait (the stopped own session falls back to the one running).
 name: native-client-api
 description: 'The desktop client API over a sandboxed tunnel (Rust SDK, iroh full + lite read-only): grant, host_info, pane stream, pane_read, layout tree, push events + reset, webhook, mark_seen, files/git, error codes, sessions, host tools'
 timeout: 420
@@ -384,6 +386,26 @@ steps:
           '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent_interrupt","arguments":{"agent":"lead"}}}'
         sleep 3; } | jonggrang mcp --operator --mode full --session "${E2E_SESSION}-stale" --project "$O"
     expect: '(?s)\\"interrupted\\": true.*\\"session\\": \\"${X}\\"'
+    timeout: 60
+  - name: the stale operator's session tools (workspace_list, tab_list by project, events_wait with no filter) go to S-x too
+    run: |
+      { printf '%s\n' \
+          '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"nc-stale2","version":"0"}}}' \
+          '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+          '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workspace_list","arguments":{}}}' \
+          '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tab_list","arguments":{"project":"'"$O"'"}}}' \
+          '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"events_wait","arguments":{"timeout":0}}}'
+        sleep 4; } | jonggrang mcp --operator --mode full --session "${E2E_SESSION}-stale" --project "$O" \
+        | python3 -c 'import sys,json
+      out={}
+      for l in sys.stdin:
+          m=json.loads(l)
+          if "id" not in m or m["id"]==1: continue
+          r=m.get("result",{}); t=r.get("content",[{}])[0].get("text","")
+          out[m["id"]]="%s %s %s" % (m["id"], "error" if r.get("isError") else "ok", t.replace("\n"," ")[:300])
+      for k in sorted(out): print(out[k])'
+    expect: '(?s)2 ok .*"session": "${X}".*3 ok .*"tabs": \[\s*\{.*4 ok .*"cursor"'
+    not_expect: '(?m)^\d+ error'
     timeout: 60
 
   # ---- sessions -------------------------------------------------------------------------------

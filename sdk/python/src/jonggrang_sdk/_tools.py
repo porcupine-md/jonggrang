@@ -27,7 +27,7 @@ TOOLS: Dict[str, Any] = {
     'board_hide': (True, True, {'project': 'project'}),
     'board_show': (True, True, {'project': 'project'}),
     'branch': (True, True, {'action': 'action', 'name': 'name', 'project': 'project', 'push': 'push'}),
-    'candi_call': (True, False, {'method': 'method', 'params': 'params'}),
+    'candi_call': (True, True, {'method': 'method', 'params': 'params', 'project': 'project', 'session': 'session'}),
     'compact': (True, True, {'action': 'action', 'project': 'project'}),
     'diff': (False, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
     'disk_status': (True, True, {'gates_only': 'gates_only', 'older_than': 'older_than', 'project': 'project'}),
@@ -49,17 +49,17 @@ TOOLS: Dict[str, Any] = {
     'host_info': (True, False, {}),
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
-    'layout_get': (True, False, {'tab': 'tab'}),
+    'layout_get': (True, True, {'project': 'project', 'session': 'session', 'tab': 'tab'}),
     'lease_keep': (True, True, {'project': 'project', 'reason': 'reason', 'request_id': 'request_id'}),
     'lease_release': (True, True, {'commit': 'commit', 'glob': 'glob', 'project': 'project', 'task': 'task'}),
     'lease_requests': (True, True, {'project': 'project'}),
     'link_list': (True, True, {'project': 'project'}),
     'link_send': (True, True, {'message': 'message', 'project': 'project', 'to': 'to'}),
-    'mark_seen': (True, False, {'all': 'all', 'notifications': 'notifications', 'pane': 'pane', 'workspace': 'workspace'}),
+    'mark_seen': (True, True, {'all': 'all', 'notifications': 'notifications', 'pane': 'pane', 'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
     'memory_get': (True, True, {'id': 'id', 'project': 'project'}),
     'memory_search': (True, True, {'limit': 'limit', 'path': 'path', 'project': 'project', 'query': 'query'}),
-    'notifications': (True, False, {'n': 'n', 'unseen_only': 'unseen_only'}),
-    'notify': (False, False, {'body': 'body', 'title': 'title'}),
+    'notifications': (True, True, {'n': 'n', 'project': 'project', 'session': 'session', 'unseen_only': 'unseen_only'}),
+    'notify': (False, True, {'body': 'body', 'project': 'project', 'session': 'session', 'title': 'title'}),
     'pane_close': (False, True, {'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_focus': (False, True, {'pane': 'pane', 'project': 'project', 'session': 'session'}),
     'pane_keys': (False, True, {'keys': 'keys', 'pane': 'pane', 'project': 'project', 'session': 'session'}),
@@ -89,12 +89,12 @@ TOOLS: Dict[str, Any] = {
     'session_rename': (True, False, {'name': 'name', 'session': 'session'}),
     'settings_get': (True, True, {'project': 'project'}),
     'split_resize': (True, True, {'delta': 'delta', 'pane': 'pane', 'project': 'project', 'ratio': 'ratio', 'session': 'session'}),
-    'tab_close': (False, False, {'tab': 'tab'}),
-    'tab_create': (True, False, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'workspace': 'workspace'}),
-    'tab_focus': (False, False, {'tab': 'tab'}),
-    'tab_list': (True, False, {'workspace': 'workspace'}),
-    'tab_move': (False, False, {'position': 'position', 'tab': 'tab'}),
-    'tab_rename': (False, False, {'label': 'label', 'tab': 'tab'}),
+    'tab_close': (False, True, {'project': 'project', 'session': 'session', 'tab': 'tab'}),
+    'tab_create': (True, True, {'cwd': 'cwd', 'focus': 'focus', 'label': 'label', 'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
+    'tab_focus': (False, True, {'project': 'project', 'session': 'session', 'tab': 'tab'}),
+    'tab_list': (True, True, {'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
+    'tab_move': (False, True, {'position': 'position', 'project': 'project', 'session': 'session', 'tab': 'tab'}),
+    'tab_rename': (False, True, {'label': 'label', 'project': 'project', 'session': 'session', 'tab': 'tab'}),
     'task_add': (False, True, {'accept': 'accept', 'agent': 'agent', 'deps': 'deps', 'goal': 'goal', 'id': 'id', 'paths': 'paths', 'profile': 'profile', 'project': 'project', 'reviews': 'reviews', 'role': 'role', 'title': 'title'}),
     'task_cancel': (False, True, {'project': 'project', 'reason': 'reason', 'replaced_by': 'replaced_by', 'task': 'task'}),
     'task_get': (True, True, {'id': 'id', 'project': 'project'}),
@@ -109,9 +109,9 @@ TOOLS: Dict[str, Any] = {
     'team_up': (True, True, {'project': 'project'}),
     'tunnel_devices': (True, False, {}),
     'tunnel_status': (True, False, {}),
-    'workspace_close': (False, False, {'workspace': 'workspace'}),
-    'workspace_focus': (False, False, {'workspace': 'workspace'}),
-    'workspace_list': (True, False, {}),
+    'workspace_close': (False, True, {'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
+    'workspace_focus': (False, True, {'project': 'project', 'session': 'session', 'workspace': 'workspace'}),
+    'workspace_list': (True, True, {'project': 'project', 'session': 'session'}),
 }
 
 
@@ -254,6 +254,8 @@ class _CandiCallParamsRequired(TypedDict):
 class CandiCallParams(_CandiCallParamsRequired, total=False):
     """Parameters of ``candi_call``."""
     params: Dict[str, Any]
+    project: str
+    session: str
 
 
 class _CompactParamsRequired(TypedDict):
@@ -490,6 +492,8 @@ class _LayoutGetParamsRequired(TypedDict):
 
 class LayoutGetParams(_LayoutGetParamsRequired, total=False):
     """Parameters of ``layout_get``."""
+    project: str
+    session: str
 
 
 class _LeaseKeepParamsRequired(TypedDict):
@@ -550,6 +554,8 @@ class MarkSeenParams(_MarkSeenParamsRequired, total=False):
     all: bool
     notifications: bool
     pane: str
+    project: str
+    session: str
     workspace: str
 
 
@@ -581,6 +587,8 @@ class _NotificationsParamsRequired(TypedDict):
 class NotificationsParams(_NotificationsParamsRequired, total=False):
     """Parameters of ``notifications``."""
     n: int
+    project: str
+    session: str
     unseen_only: bool
 
 
@@ -591,6 +599,8 @@ class _NotifyParamsRequired(TypedDict):
 class NotifyParams(_NotifyParamsRequired, total=False):
     """Parameters of ``notify``."""
     body: str
+    project: str
+    session: str
 
 
 class _PaneCloseParamsRequired(TypedDict):
@@ -891,6 +901,8 @@ class _TabCloseParamsRequired(TypedDict):
 
 class TabCloseParams(_TabCloseParamsRequired, total=False):
     """Parameters of ``tab_close``."""
+    project: str
+    session: str
 
 
 class _TabCreateParamsRequired(TypedDict):
@@ -902,6 +914,8 @@ class TabCreateParams(_TabCreateParamsRequired, total=False):
     cwd: str
     focus: bool
     label: str
+    project: str
+    session: str
     workspace: str
 
 
@@ -911,6 +925,8 @@ class _TabFocusParamsRequired(TypedDict):
 
 class TabFocusParams(_TabFocusParamsRequired, total=False):
     """Parameters of ``tab_focus``."""
+    project: str
+    session: str
 
 
 class _TabListParamsRequired(TypedDict):
@@ -919,6 +935,8 @@ class _TabListParamsRequired(TypedDict):
 
 class TabListParams(_TabListParamsRequired, total=False):
     """Parameters of ``tab_list``."""
+    project: str
+    session: str
     workspace: str
 
 
@@ -929,6 +947,8 @@ class _TabMoveParamsRequired(TypedDict):
 
 class TabMoveParams(_TabMoveParamsRequired, total=False):
     """Parameters of ``tab_move``."""
+    project: str
+    session: str
 
 
 class _TabRenameParamsRequired(TypedDict):
@@ -938,6 +958,8 @@ class _TabRenameParamsRequired(TypedDict):
 
 class TabRenameParams(_TabRenameParamsRequired, total=False):
     """Parameters of ``tab_rename``."""
+    project: str
+    session: str
 
 
 class _TaskAddParamsRequired(TypedDict):
@@ -1076,6 +1098,8 @@ class _WorkspaceCloseParamsRequired(TypedDict):
 
 class WorkspaceCloseParams(_WorkspaceCloseParamsRequired, total=False):
     """Parameters of ``workspace_close``."""
+    project: str
+    session: str
 
 
 class _WorkspaceFocusParamsRequired(TypedDict):
@@ -1084,6 +1108,8 @@ class _WorkspaceFocusParamsRequired(TypedDict):
 
 class WorkspaceFocusParams(_WorkspaceFocusParamsRequired, total=False):
     """Parameters of ``workspace_focus``."""
+    project: str
+    session: str
 
 
 class _WorkspaceListParamsRequired(TypedDict):
@@ -1092,6 +1118,8 @@ class _WorkspaceListParamsRequired(TypedDict):
 
 class WorkspaceListParams(_WorkspaceListParamsRequired, total=False):
     """Parameters of ``workspace_list``."""
+    project: str
+    session: str
 
 
 class AsyncTools:
@@ -1355,7 +1383,7 @@ class AsyncTools:
         """
         return await self._tool('branch', {'action': action, 'name': name, 'project': project, 'push': push}, True, True)
 
-    async def candi_call(self, method: str, *, params: Optional[Dict[str, Any]] = None) -> Any:
+    async def candi_call(self, method: str, *, params: Optional[Dict[str, Any]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Raw candi socket API call (escape hatch for methods with no tool of their own).
         Only with operator.candi_call: true and full mode. Dangerous, secret and
         identity methods are refused, and ids in params must be in scope.
@@ -1363,15 +1391,27 @@ class AsyncTools:
         Args:
             method: candi API method, e.g. "pane.scroll".
             params: Its params object.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
 
         Returns: candi's own result for `method` (docs/agent-control.md), or `(ok)`.
 
         Modes: full.
         Errors: candi_call refused: it needs `candi_call: true` in the operator config
         and --mode full; candi_call refuses <method>: `<prefix>` is never exposed
-        (docs/agent-control.md)
+        (docs/agent-control.md); not running: candi session <s> is stopped (start it
+        with session_create or jonggrang up); not running: this operator's candi session
+        <s> is stopped and no project in scope runs in another (start it with
+        session_create or jonggrang up); not running: this operator's candi session <s>
+        is stopped; pass project or session (running in scope: <a>, <b>); session <name>
+        is outside this operator's scope (no project in scope runs there); project
+        <name> is not running in a candi session
         """
-        return await self._tool('candi_call', {'method': method, 'params': params}, True, False)
+        return await self._tool('candi_call', {'method': method, 'params': params, 'project': project, 'session': session}, True, True)
 
     async def compact(self, *, action: Optional[Literal["on", "off", "status"]] = None, project: Optional[str] = None) -> Any:
         """Compact mode (`jonggrang compact --json`): on hides every worker and reviewer
@@ -1484,7 +1524,9 @@ class AsyncTools:
                 of any of them.
             session: Watch the candi events of this session (in scope) instead of the
                 operator's own; they then carry `session` and qualified pane ids.
-                Default: the own session, or with one project the session that runs it.
+                Default: with one project the session that runs it, else the own session
+                while it runs; when it is stopped, the one running session of a project
+                in scope (several running: pass session or project).
             timeout: Seconds to wait for an event. Default 30, at most 60; 0 returns at
                 once.
 
@@ -1496,14 +1538,22 @@ class AsyncTools:
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
         when set. `reset: true` when the cursor was unknown and the wait started over
         (also when it came from a wait on another candi session). candi events come from
-        the operator's own session, or from the one `session`, a qualified `pane` or a
-        single `project` names; those of another session also carry `session`, and their
-        `pane` is qualified (`<session>/<pane>`).
+        the one session `session`, a qualified `pane` or a single `project` names, else
+        from the operator's own session while it runs; when it is stopped, from the one
+        running session of a project in scope (with several running, pass `session` or
+        `project`; none: `not running: …`). Events of a session other than the own of
+        another session also carry `session`, and their `pane` is qualified
+        (`<session>/<pane>`).
 
         Modes: read-only, control, full.
         Errors: output needs pane: the pane whose output to match; session <name> is
         outside this operator's scope (no project in scope runs there); pane <id> is in
-        session <a>, not in session <b>
+        session <a>, not in session <b>; not running: candi session <s> is stopped
+        (start it with session_create or jonggrang up); not running: this operator's
+        candi session <s> is stopped and no project in scope runs in another (start it
+        with session_create or jonggrang up); not running: this operator's candi session
+        <s> is stopped; pass project or session (running in scope: <a>, <b>); project
+        <name> is not running in a candi session
         """
         return await self._tool('events_wait', {'cursor': cursor, 'kinds': kinds, 'output': output, 'pane': pane, 'project': project, 'projects': projects, 'session': session, 'timeout': timeout}, True, True)
 
@@ -1834,12 +1884,18 @@ class AsyncTools:
         """
         return await self._tool('layout_apply', {'board': board, 'preset': preset, 'project': project, 'tab': tab}, True, True)
 
-    async def layout_get(self, tab: str) -> Any:
+    async def layout_get(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """A tab's split tree: splits (direction, ratio, children) down to its panes, the
         pane ids in order, the zoomed and the focused pane, and for a team tab its
         layout preset.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `{tab, workspace, label, focused_pane, zoomed, panes, root, preset}`:
@@ -1851,9 +1907,15 @@ class AsyncTools:
         prints it), else null.
 
         Modes: read-only, control, full.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return await self._tool('layout_get', {'tab': tab}, True, False)
+        return await self._tool('layout_get', {'project': project, 'session': session, 'tab': tab}, True, True)
 
     async def lease_keep(self, request_id: int, reason: str, *, project: Optional[str] = None) -> Any:
         """Decline an open lease request for its holder, as the user: the holder keeps its
@@ -1976,7 +2038,7 @@ class AsyncTools:
         """
         return await self._tool('link_send', {'message': message, 'project': project, 'to': to}, True, True)
 
-    async def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+    async def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Mark panes and/or toasts seen, as looking at them in candi would: a pane's
         finished status becomes idle and its done/error records seen
         (pane.agent_status_changed / pane.program_status_changed follow), toasts up to
@@ -1986,21 +2048,34 @@ class AsyncTools:
         Args:
             all: Every unseen pane in scope and every toast. Default false.
             notifications: Every toast in scope up to now. Default false.
-            pane: One pane (see pane_list).
+            pane: One pane (see pane_list): bare, or qualified with its session (`jg-
+                api/w1:p1`).
+            project: Project name or root path: look in the candi session that runs it.
+                Not with session.
+            session: candi session to look in (in scope). Default: the operator's own
+                while it runs; when it is stopped, the one running session of a project
+                in scope.
             workspace: Every unseen pane of this workspace (id or label).
 
-        Returns: `{panes: [ids], notifications: n}`: the panes marked seen (the one
-        named, or the unseen ones of the workspace / in scope) and how many unseen
-        toasts became seen. candi then emits pane.agent_status_changed (done → idle) and
+        Returns: `{panes: [ids], notifications: n}`: the panes marked seen (bare ids in
+        the own session, else qualified `<session>/<pane>`) (the one named, or the
+        unseen ones of the workspace / in scope) and how many unseen toasts became seen.
+        candi then emits pane.agent_status_changed (done → idle) and
         pane.program_status_changed for each pane that changed; a host.seen event
         records the call.
 
         Modes: control, full.
         Errors: pass pane, workspace, notifications: true or all: true; no pane <id> in
         this operator's scope (see pane_list); no workspace <x> in this operator's scope
-        (see workspace_list)
+        (see workspace_list); not running: candi session <s> is stopped (start it with
+        session_create or jonggrang up); not running: this operator's candi session <s>
+        is stopped and no project in scope runs in another (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped;
+        pass project or session (running in scope: <a>, <b>); session <name> is outside
+        this operator's scope (no project in scope runs there); project <name> is not
+        running in a candi session; pane <id> is in session <a>, not in session <b>
         """
-        return await self._tool('mark_seen', {'all': all, 'notifications': notifications, 'pane': pane, 'workspace': workspace}, True, False)
+        return await self._tool('mark_seen', {'all': all, 'notifications': notifications, 'pane': pane, 'project': project, 'session': session, 'workspace': workspace}, True, True)
 
     async def memory_get(self, id: str, *, project: Optional[str] = None) -> Any:
         """One memory node with its links and older versions (`jonggrang memory show
@@ -2040,7 +2115,7 @@ class AsyncTools:
         """
         return await self._tool('memory_search', {'limit': limit, 'path': path, 'project': project, 'query': query}, True, True)
 
-    async def notifications(self, *, n: Optional[int] = None, unseen_only: Optional[bool] = None) -> Any:
+    async def notifications(self, *, n: Optional[int] = None, project: Optional[str] = None, session: Optional[str] = None, unseen_only: Optional[bool] = None) -> Any:
         """What the user has not looked at yet: unseen panes (an agent that finished, or an
         OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify
         tool's host.notify and the board's notify.*), each with a seen flag. mark_seen
@@ -2048,6 +2123,11 @@ class AsyncTools:
 
         Args:
             n: How many toasts. Default 50, at most 500.
+            project: Project name or root path: look in the candi session that runs it.
+                Not with session.
+            session: candi session to look in (in scope). Default: the operator's own
+                while it runs; when it is stopped, the one running session of a project
+                in scope.
             unseen_only: Only unseen toasts. Default false.
 
         Returns: `{panes: [...], notifications: [...], unseen_notifications}`. `panes`:
@@ -2060,22 +2140,42 @@ class AsyncTools:
         drops the rest).
 
         Modes: read-only, control, full.
-        Errors: n must be a positive whole number; unseen_only must be true or false
+        Errors: n must be a positive whole number; unseen_only must be true or false;
+        not running: candi session <s> is stopped (start it with session_create or
+        jonggrang up); not running: this operator's candi session <s> is stopped and no
+        project in scope runs in another (start it with session_create or jonggrang up);
+        not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return await self._tool('notifications', {'n': n, 'unseen_only': unseen_only}, True, False)
+        return await self._tool('notifications', {'n': n, 'project': project, 'session': session, 'unseen_only': unseen_only}, True, True)
 
-    async def notify(self, title: str, *, body: Optional[str] = None) -> str:
+    async def notify(self, title: str, *, body: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Show a candi notification (toast) to the user.
 
         Args:
             body: Body text.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             title: Title.
 
         Returns: `(ok)`.
 
         Modes: control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return await self._tool('notify', {'body': body, 'title': title}, False, False)
+        return await self._tool('notify', {'body': body, 'project': project, 'session': session, 'title': title}, False, True)
 
     async def pane_close(self, pane: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a pane. Closing a pane that is not an agent's (a shell, the board) needs
@@ -2088,8 +2188,9 @@ class AsyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -2112,8 +2213,9 @@ class AsyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -2141,8 +2243,9 @@ class AsyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -2173,8 +2276,9 @@ class AsyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
@@ -2250,8 +2354,9 @@ class AsyncTools:
                 runs it. Not with session.
             screen: Only the visible screen. Default false.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: The pane's last `lines` lines of output with scrollback, after skipping
         the newest `offset` lines (or only the visible screen with `screen: true`),
@@ -2303,8 +2408,9 @@ class AsyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
             text: Text to type.
 
         Returns: `(ok)`.
@@ -2330,8 +2436,9 @@ class AsyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: candi's `pane.split` result: the new pane.
 
@@ -2382,8 +2489,9 @@ class AsyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -2715,8 +2823,9 @@ class AsyncTools:
                 runs it. Not with session.
             ratio: The pane's new share of its split, 0.1 to 0.9.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: The tab's new layout, as layout_get shows it (without label and
         preset). The pane's share is kept within 0.1..0.9.
@@ -2730,92 +2839,166 @@ class AsyncTools:
         """
         return await self._tool('split_resize', {'delta': delta, 'pane': pane, 'project': project, 'ratio': ratio, 'session': session}, True, True)
 
-    async def tab_close(self, tab: str) -> str:
+    async def tab_close(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a tab and its panes. Needs the user's confirm in control mode when it
         holds a shell pane or the board.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return await self._tool('tab_close', {'tab': tab}, False, False)
+        return await self._tool('tab_close', {'project': project, 'session': session, 'tab': tab}, False, True)
 
-    async def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+    async def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Create a tab (with one shell pane) in a workspace.
 
         Args:
             cwd: Working directory of its shell.
             focus: Focus the new tab. Default false.
             label: Tab label.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: candi's `tab.create` result: the new tab (and its shell pane).
 
         Modes: control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return await self._tool('tab_create', {'cwd': cwd, 'focus': focus, 'label': label, 'workspace': workspace}, True, False)
+        return await self._tool('tab_create', {'cwd': cwd, 'focus': focus, 'label': label, 'project': project, 'session': session, 'workspace': workspace}, True, True)
 
-    async def tab_focus(self, tab: str) -> str:
+    async def tab_focus(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a tab.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return await self._tool('tab_focus', {'tab': tab}, False, False)
+        return await self._tool('tab_focus', {'project': project, 'session': session, 'tab': tab}, False, True)
 
-    async def tab_list(self, *, workspace: Optional[str] = None) -> Any:
+    async def tab_list(self, *, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Tabs of the workspaces in scope (or of one): id, workspace, label, focused, pane
         count.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `{tabs: [{id, workspace, label, focused, panes}]}`.
 
         Modes: read-only, control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return await self._tool('tab_list', {'workspace': workspace}, True, False)
+        return await self._tool('tab_list', {'project': project, 'session': session, 'workspace': workspace}, True, True)
 
-    async def tab_move(self, tab: str, position: int) -> str:
+    async def tab_move(self, tab: str, position: int, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Move a tab to another place among its workspace's tabs.
 
         Args:
             position: Its new place, 1 = first (tab_list order).
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)` (also when the tab is already there).
 
         Modes: control, full.
         Errors: no tab <x> in this operator's scope (see tab_list); position must be 1
-        to <n> (the workspace's tab count)
+        to <n> (the workspace's tab count); not running: candi session <s> is stopped
+        (start it with session_create or jonggrang up); not running: this operator's
+        candi session <s> is stopped and no project in scope runs in another (start it
+        with session_create or jonggrang up); not running: this operator's candi session
+        <s> is stopped; pass project or session (running in scope: <a>, <b>); session
+        <name> is outside this operator's scope (no project in scope runs there);
+        project <name> is not running in a candi session
         """
-        return await self._tool('tab_move', {'position': position, 'tab': tab}, False, False)
+        return await self._tool('tab_move', {'position': position, 'project': project, 'session': session, 'tab': tab}, False, True)
 
-    async def tab_rename(self, tab: str, label: str) -> str:
+    async def tab_rename(self, tab: str, label: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Rename a tab (its label).
 
         Args:
             label: The new label.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return await self._tool('tab_rename', {'label': label, 'tab': tab}, False, False)
+        return await self._tool('tab_rename', {'label': label, 'project': project, 'session': session, 'tab': tab}, False, True)
 
     async def task_add(self, title: str, *, accept: Optional[str] = None, agent: Optional[str] = None, deps: Optional[List[str]] = None, goal: Optional[str] = None, id: Optional[str] = None, paths: Optional[List[str]] = None, profile: Optional[str] = None, project: Optional[str] = None, reviews: Optional[List[str]] = None, role: Optional[str] = None) -> str:
         """Add a task to a project's board (as its lead would): a short kebab-case id,
@@ -3106,11 +3289,17 @@ class AsyncTools:
         """
         return await self._tool('tunnel_status', {}, True, False)
 
-    async def workspace_close(self, workspace: str) -> str:
+    async def workspace_close(self, workspace: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a workspace and every pane in it (a team's agents included; use team_down
         to stop a team cleanly). Needs the user's confirm in control mode.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
@@ -3118,36 +3307,72 @@ class AsyncTools:
 
         Modes: control, full.
         Confirm in control mode: always.
-        Errors: no workspace <x> in this operator's scope (see workspace_list)
+        Errors: no workspace <x> in this operator's scope (see workspace_list); not
+        running: candi session <s> is stopped (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped and no project in
+        scope runs in another (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped; pass project or session
+        (running in scope: <a>, <b>); session <name> is outside this operator's scope
+        (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return await self._tool('workspace_close', {'workspace': workspace}, False, False)
+        return await self._tool('workspace_close', {'project': project, 'session': session, 'workspace': workspace}, False, True)
 
-    async def workspace_focus(self, workspace: str) -> str:
+    async def workspace_focus(self, workspace: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a workspace.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no workspace <x> in this operator's scope (see workspace_list)
+        Errors: no workspace <x> in this operator's scope (see workspace_list); not
+        running: candi session <s> is stopped (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped and no project in
+        scope runs in another (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped; pass project or session
+        (running in scope: <a>, <b>); session <name> is outside this operator's scope
+        (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return await self._tool('workspace_focus', {'workspace': workspace}, False, False)
+        return await self._tool('workspace_focus', {'project': project, 'session': session, 'workspace': workspace}, False, True)
 
-    async def workspace_list(self) -> Any:
-        """Workspaces of the operator's candi session in scope: id, number, label, focused,
-        tab and pane counts, the project each belongs to and the git branch of its repo
-        (branch; absent outside a repo or on a detached HEAD).
+    async def workspace_list(self, *, project: Optional[str] = None, session: Optional[str] = None) -> Any:
+        """Workspaces in scope of the operator's candi session (or of the session `session`
+        / `project` names): id, number, label, focused, tab and pane counts, the project
+        each belongs to and the git branch of its repo (branch; absent outside a repo or
+        on a detached HEAD).
+
+        Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
 
         Returns: `{session, workspaces: [{id, number, label, focused, tabs, panes,
         project?, branch?}]}`; `branch`: the git branch of the workspace's repo (absent
         outside a repo or on a detached HEAD).
 
         Modes: read-only, control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return await self._tool('workspace_list', {}, True, False)
+        return await self._tool('workspace_list', {'project': project, 'session': session}, True, True)
 
 
 class SyncTools:
@@ -3413,7 +3638,7 @@ class SyncTools:
         """
         return self._run(self._op.branch(action=action, name=name, project=project, push=push))
 
-    def candi_call(self, method: str, *, params: Optional[Dict[str, Any]] = None) -> Any:
+    def candi_call(self, method: str, *, params: Optional[Dict[str, Any]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Raw candi socket API call (escape hatch for methods with no tool of their own).
         Only with operator.candi_call: true and full mode. Dangerous, secret and
         identity methods are refused, and ids in params must be in scope.
@@ -3421,15 +3646,27 @@ class SyncTools:
         Args:
             method: candi API method, e.g. "pane.scroll".
             params: Its params object.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
 
         Returns: candi's own result for `method` (docs/agent-control.md), or `(ok)`.
 
         Modes: full.
         Errors: candi_call refused: it needs `candi_call: true` in the operator config
         and --mode full; candi_call refuses <method>: `<prefix>` is never exposed
-        (docs/agent-control.md)
+        (docs/agent-control.md); not running: candi session <s> is stopped (start it
+        with session_create or jonggrang up); not running: this operator's candi session
+        <s> is stopped and no project in scope runs in another (start it with
+        session_create or jonggrang up); not running: this operator's candi session <s>
+        is stopped; pass project or session (running in scope: <a>, <b>); session <name>
+        is outside this operator's scope (no project in scope runs there); project
+        <name> is not running in a candi session
         """
-        return self._run(self._op.candi_call(method=method, params=params))
+        return self._run(self._op.candi_call(method=method, params=params, project=project, session=session))
 
     def compact(self, *, action: Optional[Literal["on", "off", "status"]] = None, project: Optional[str] = None) -> Any:
         """Compact mode (`jonggrang compact --json`): on hides every worker and reviewer
@@ -3542,7 +3779,9 @@ class SyncTools:
                 of any of them.
             session: Watch the candi events of this session (in scope) instead of the
                 operator's own; they then carry `session` and qualified pane ids.
-                Default: the own session, or with one project the session that runs it.
+                Default: with one project the session that runs it, else the own session
+                while it runs; when it is stopped, the one running session of a project
+                in scope (several running: pass session or project).
             timeout: Seconds to wait for an event. Default 30, at most 60; 0 returns at
                 once.
 
@@ -3554,14 +3793,22 @@ class SyncTools:
         lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data`
         when set. `reset: true` when the cursor was unknown and the wait started over
         (also when it came from a wait on another candi session). candi events come from
-        the operator's own session, or from the one `session`, a qualified `pane` or a
-        single `project` names; those of another session also carry `session`, and their
-        `pane` is qualified (`<session>/<pane>`).
+        the one session `session`, a qualified `pane` or a single `project` names, else
+        from the operator's own session while it runs; when it is stopped, from the one
+        running session of a project in scope (with several running, pass `session` or
+        `project`; none: `not running: …`). Events of a session other than the own of
+        another session also carry `session`, and their `pane` is qualified
+        (`<session>/<pane>`).
 
         Modes: read-only, control, full.
         Errors: output needs pane: the pane whose output to match; session <name> is
         outside this operator's scope (no project in scope runs there); pane <id> is in
-        session <a>, not in session <b>
+        session <a>, not in session <b>; not running: candi session <s> is stopped
+        (start it with session_create or jonggrang up); not running: this operator's
+        candi session <s> is stopped and no project in scope runs in another (start it
+        with session_create or jonggrang up); not running: this operator's candi session
+        <s> is stopped; pass project or session (running in scope: <a>, <b>); project
+        <name> is not running in a candi session
         """
         return self._run(self._op.events_wait(cursor=cursor, kinds=kinds, output=output, pane=pane, project=project, projects=projects, session=session, timeout=timeout))
 
@@ -3892,12 +4139,18 @@ class SyncTools:
         """
         return self._run(self._op.layout_apply(board=board, preset=preset, project=project, tab=tab))
 
-    def layout_get(self, tab: str) -> Any:
+    def layout_get(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """A tab's split tree: splits (direction, ratio, children) down to its panes, the
         pane ids in order, the zoomed and the focused pane, and for a team tab its
         layout preset.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `{tab, workspace, label, focused_pane, zoomed, panes, root, preset}`:
@@ -3909,9 +4162,15 @@ class SyncTools:
         prints it), else null.
 
         Modes: read-only, control, full.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return self._run(self._op.layout_get(tab=tab))
+        return self._run(self._op.layout_get(project=project, session=session, tab=tab))
 
     def lease_keep(self, request_id: int, reason: str, *, project: Optional[str] = None) -> Any:
         """Decline an open lease request for its holder, as the user: the holder keeps its
@@ -4034,7 +4293,7 @@ class SyncTools:
         """
         return self._run(self._op.link_send(message=message, project=project, to=to))
 
-    def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+    def mark_seen(self, *, all: Optional[bool] = None, notifications: Optional[bool] = None, pane: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Mark panes and/or toasts seen, as looking at them in candi would: a pane's
         finished status becomes idle and its done/error records seen
         (pane.agent_status_changed / pane.program_status_changed follow), toasts up to
@@ -4044,21 +4303,34 @@ class SyncTools:
         Args:
             all: Every unseen pane in scope and every toast. Default false.
             notifications: Every toast in scope up to now. Default false.
-            pane: One pane (see pane_list).
+            pane: One pane (see pane_list): bare, or qualified with its session (`jg-
+                api/w1:p1`).
+            project: Project name or root path: look in the candi session that runs it.
+                Not with session.
+            session: candi session to look in (in scope). Default: the operator's own
+                while it runs; when it is stopped, the one running session of a project
+                in scope.
             workspace: Every unseen pane of this workspace (id or label).
 
-        Returns: `{panes: [ids], notifications: n}`: the panes marked seen (the one
-        named, or the unseen ones of the workspace / in scope) and how many unseen
-        toasts became seen. candi then emits pane.agent_status_changed (done → idle) and
+        Returns: `{panes: [ids], notifications: n}`: the panes marked seen (bare ids in
+        the own session, else qualified `<session>/<pane>`) (the one named, or the
+        unseen ones of the workspace / in scope) and how many unseen toasts became seen.
+        candi then emits pane.agent_status_changed (done → idle) and
         pane.program_status_changed for each pane that changed; a host.seen event
         records the call.
 
         Modes: control, full.
         Errors: pass pane, workspace, notifications: true or all: true; no pane <id> in
         this operator's scope (see pane_list); no workspace <x> in this operator's scope
-        (see workspace_list)
+        (see workspace_list); not running: candi session <s> is stopped (start it with
+        session_create or jonggrang up); not running: this operator's candi session <s>
+        is stopped and no project in scope runs in another (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped;
+        pass project or session (running in scope: <a>, <b>); session <name> is outside
+        this operator's scope (no project in scope runs there); project <name> is not
+        running in a candi session; pane <id> is in session <a>, not in session <b>
         """
-        return self._run(self._op.mark_seen(all=all, notifications=notifications, pane=pane, workspace=workspace))
+        return self._run(self._op.mark_seen(all=all, notifications=notifications, pane=pane, project=project, session=session, workspace=workspace))
 
     def memory_get(self, id: str, *, project: Optional[str] = None) -> Any:
         """One memory node with its links and older versions (`jonggrang memory show
@@ -4098,7 +4370,7 @@ class SyncTools:
         """
         return self._run(self._op.memory_search(limit=limit, path=path, project=project, query=query))
 
-    def notifications(self, *, n: Optional[int] = None, unseen_only: Optional[bool] = None) -> Any:
+    def notifications(self, *, n: Optional[int] = None, project: Optional[str] = None, session: Optional[str] = None, unseen_only: Optional[bool] = None) -> Any:
         """What the user has not looked at yet: unseen panes (an agent that finished, or an
         OSC 7501 done/error record, nobody has seen) and the last n toasts (the notify
         tool's host.notify and the board's notify.*), each with a seen flag. mark_seen
@@ -4106,6 +4378,11 @@ class SyncTools:
 
         Args:
             n: How many toasts. Default 50, at most 500.
+            project: Project name or root path: look in the candi session that runs it.
+                Not with session.
+            session: candi session to look in (in scope). Default: the operator's own
+                while it runs; when it is stopped, the one running session of a project
+                in scope.
             unseen_only: Only unseen toasts. Default false.
 
         Returns: `{panes: [...], notifications: [...], unseen_notifications}`. `panes`:
@@ -4118,22 +4395,42 @@ class SyncTools:
         drops the rest).
 
         Modes: read-only, control, full.
-        Errors: n must be a positive whole number; unseen_only must be true or false
+        Errors: n must be a positive whole number; unseen_only must be true or false;
+        not running: candi session <s> is stopped (start it with session_create or
+        jonggrang up); not running: this operator's candi session <s> is stopped and no
+        project in scope runs in another (start it with session_create or jonggrang up);
+        not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.notifications(n=n, unseen_only=unseen_only))
+        return self._run(self._op.notifications(n=n, project=project, session=session, unseen_only=unseen_only))
 
-    def notify(self, title: str, *, body: Optional[str] = None) -> str:
+    def notify(self, title: str, *, body: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Show a candi notification (toast) to the user.
 
         Args:
             body: Body text.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             title: Title.
 
         Returns: `(ok)`.
 
         Modes: control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.notify(body=body, title=title))
+        return self._run(self._op.notify(body=body, project=project, session=session, title=title))
 
     def pane_close(self, pane: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a pane. Closing a pane that is not an agent's (a shell, the board) needs
@@ -4146,8 +4443,9 @@ class SyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -4170,8 +4468,9 @@ class SyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -4199,8 +4498,9 @@ class SyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -4231,8 +4531,9 @@ class SyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
@@ -4308,8 +4609,9 @@ class SyncTools:
                 runs it. Not with session.
             screen: Only the visible screen. Default false.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: The pane's last `lines` lines of output with scrollback, after skipping
         the newest `offset` lines (or only the visible screen with `screen: true`),
@@ -4361,8 +4663,9 @@ class SyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
             text: Text to type.
 
         Returns: `(ok)`.
@@ -4388,8 +4691,9 @@ class SyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: candi's `pane.split` result: the new pane.
 
@@ -4440,8 +4744,9 @@ class SyncTools:
             project: Project name or root path: the pane is in the candi session that
                 runs it. Not with session.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: `(ok)`.
 
@@ -4773,8 +5078,9 @@ class SyncTools:
                 runs it. Not with session.
             ratio: The pane's new share of its split, 0.1 to 0.9.
             session: candi session of the pane (see pane_list's `session`). Default: the
-                operator's own. Sessions in scope: the own one, those running a project
-                in scope and those the operator config allows.
+                operator's own while it runs; when it is stopped, the one running
+                session of a project in scope. Sessions in scope: the own one, those
+                running a project in scope and those the operator config allows.
 
         Returns: The tab's new layout, as layout_get shows it (without label and
         preset). The pane's share is kept within 0.1..0.9.
@@ -4788,92 +5094,166 @@ class SyncTools:
         """
         return self._run(self._op.split_resize(delta=delta, pane=pane, project=project, ratio=ratio, session=session))
 
-    def tab_close(self, tab: str) -> str:
+    def tab_close(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a tab and its panes. Needs the user's confirm in control mode when it
         holds a shell pane or the board.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)`.
 
         Modes: control, full.
         Confirm in control mode: conditional.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return self._run(self._op.tab_close(tab=tab))
+        return self._run(self._op.tab_close(project=project, session=session, tab=tab))
 
-    def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, workspace: Optional[str] = None) -> Any:
+    def tab_create(self, *, cwd: Optional[str] = None, focus: Optional[bool] = None, label: Optional[str] = None, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Create a tab (with one shell pane) in a workspace.
 
         Args:
             cwd: Working directory of its shell.
             focus: Focus the new tab. Default false.
             label: Tab label.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: candi's `tab.create` result: the new tab (and its shell pane).
 
         Modes: control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.tab_create(cwd=cwd, focus=focus, label=label, workspace=workspace))
+        return self._run(self._op.tab_create(cwd=cwd, focus=focus, label=label, project=project, session=session, workspace=workspace))
 
-    def tab_focus(self, tab: str) -> str:
+    def tab_focus(self, tab: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a tab.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return self._run(self._op.tab_focus(tab=tab))
+        return self._run(self._op.tab_focus(project=project, session=session, tab=tab))
 
-    def tab_list(self, *, workspace: Optional[str] = None) -> Any:
+    def tab_list(self, *, project: Optional[str] = None, session: Optional[str] = None, workspace: Optional[str] = None) -> Any:
         """Tabs of the workspaces in scope (or of one): id, workspace, label, focused, pane
         count.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `{tabs: [{id, workspace, label, focused, panes}]}`.
 
         Modes: read-only, control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.tab_list(workspace=workspace))
+        return self._run(self._op.tab_list(project=project, session=session, workspace=workspace))
 
-    def tab_move(self, tab: str, position: int) -> str:
+    def tab_move(self, tab: str, position: int, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Move a tab to another place among its workspace's tabs.
 
         Args:
             position: Its new place, 1 = first (tab_list order).
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)` (also when the tab is already there).
 
         Modes: control, full.
         Errors: no tab <x> in this operator's scope (see tab_list); position must be 1
-        to <n> (the workspace's tab count)
+        to <n> (the workspace's tab count); not running: candi session <s> is stopped
+        (start it with session_create or jonggrang up); not running: this operator's
+        candi session <s> is stopped and no project in scope runs in another (start it
+        with session_create or jonggrang up); not running: this operator's candi session
+        <s> is stopped; pass project or session (running in scope: <a>, <b>); session
+        <name> is outside this operator's scope (no project in scope runs there);
+        project <name> is not running in a candi session
         """
-        return self._run(self._op.tab_move(position=position, tab=tab))
+        return self._run(self._op.tab_move(position=position, project=project, session=session, tab=tab))
 
-    def tab_rename(self, tab: str, label: str) -> str:
+    def tab_rename(self, tab: str, label: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Rename a tab (its label).
 
         Args:
             label: The new label.
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             tab: Tab id or label (see tab_list).
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no tab <x> in this operator's scope (see tab_list)
+        Errors: no tab <x> in this operator's scope (see tab_list); not running: candi
+        session <s> is stopped (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped and no project in scope
+        runs in another (start it with session_create or jonggrang up); not running:
+        this operator's candi session <s> is stopped; pass project or session (running
+        in scope: <a>, <b>); session <name> is outside this operator's scope (no project
+        in scope runs there); project <name> is not running in a candi session
         """
-        return self._run(self._op.tab_rename(label=label, tab=tab))
+        return self._run(self._op.tab_rename(label=label, project=project, session=session, tab=tab))
 
     def task_add(self, title: str, *, accept: Optional[str] = None, agent: Optional[str] = None, deps: Optional[List[str]] = None, goal: Optional[str] = None, id: Optional[str] = None, paths: Optional[List[str]] = None, profile: Optional[str] = None, project: Optional[str] = None, reviews: Optional[List[str]] = None, role: Optional[str] = None) -> str:
         """Add a task to a project's board (as its lead would): a short kebab-case id,
@@ -5164,11 +5544,17 @@ class SyncTools:
         """
         return self._run(self._op.tunnel_status())
 
-    def workspace_close(self, workspace: str) -> str:
+    def workspace_close(self, workspace: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Close a workspace and every pane in it (a team's agents included; use team_down
         to stop a team cleanly). Needs the user's confirm in control mode.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
@@ -5176,33 +5562,69 @@ class SyncTools:
 
         Modes: control, full.
         Confirm in control mode: always.
-        Errors: no workspace <x> in this operator's scope (see workspace_list)
+        Errors: no workspace <x> in this operator's scope (see workspace_list); not
+        running: candi session <s> is stopped (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped and no project in
+        scope runs in another (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped; pass project or session
+        (running in scope: <a>, <b>); session <name> is outside this operator's scope
+        (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.workspace_close(workspace=workspace))
+        return self._run(self._op.workspace_close(project=project, session=session, workspace=workspace))
 
-    def workspace_focus(self, workspace: str) -> str:
+    def workspace_focus(self, workspace: str, *, project: Optional[str] = None, session: Optional[str] = None) -> str:
         """Focus a workspace.
 
         Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
             workspace: Workspace id or label (see workspace_list). Optional when only
                 one is in scope.
 
         Returns: `(ok)`.
 
         Modes: control, full.
-        Errors: no workspace <x> in this operator's scope (see workspace_list)
+        Errors: no workspace <x> in this operator's scope (see workspace_list); not
+        running: candi session <s> is stopped (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped and no project in
+        scope runs in another (start it with session_create or jonggrang up); not
+        running: this operator's candi session <s> is stopped; pass project or session
+        (running in scope: <a>, <b>); session <name> is outside this operator's scope
+        (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.workspace_focus(workspace=workspace))
+        return self._run(self._op.workspace_focus(project=project, session=session, workspace=workspace))
 
-    def workspace_list(self) -> Any:
-        """Workspaces of the operator's candi session in scope: id, number, label, focused,
-        tab and pane counts, the project each belongs to and the git branch of its repo
-        (branch; absent outside a repo or on a detached HEAD).
+    def workspace_list(self, *, project: Optional[str] = None, session: Optional[str] = None) -> Any:
+        """Workspaces in scope of the operator's candi session (or of the session `session`
+        / `project` names): id, number, label, focused, tab and pane counts, the project
+        each belongs to and the git branch of its repo (branch; absent outside a repo or
+        on a detached HEAD).
+
+        Args:
+            project: Project name or root path: act in the candi session that runs it.
+                Not with session.
+            session: candi session to act in (see session_list, or pane_list's
+                `session`; in scope: the own one, those running a project in scope and
+                those the operator config allows). Default: the operator's own while it
+                runs; when it is stopped, the one running session of a project in scope.
 
         Returns: `{session, workspaces: [{id, number, label, focused, tabs, panes,
         project?, branch?}]}`; `branch`: the git branch of the workspace's repo (absent
         outside a repo or on a detached HEAD).
 
         Modes: read-only, control, full.
+        Errors: not running: candi session <s> is stopped (start it with session_create
+        or jonggrang up); not running: this operator's candi session <s> is stopped and
+        no project in scope runs in another (start it with session_create or jonggrang
+        up); not running: this operator's candi session <s> is stopped; pass project or
+        session (running in scope: <a>, <b>); session <name> is outside this operator's
+        scope (no project in scope runs there); project <name> is not running in a candi
+        session
         """
-        return self._run(self._op.workspace_list())
+        return self._run(self._op.workspace_list(project=project, session=session))
