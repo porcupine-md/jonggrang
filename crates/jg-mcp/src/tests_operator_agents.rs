@@ -405,8 +405,15 @@ fn agent_prompt_queues_for_a_busy_agent_and_the_queue_tools_manage_it() {
     let cli = Cli {
         calls: RefCell::new(vec![]),
     };
-    let r = |a: &[String]| cli.run(a);
-    let op = Operator::new(cfg(Mode::Full, vec![root.clone()]), &r);
+    let candi = Candi {
+        calls: RefCell::new(vec![]),
+    };
+    let (c, r) = (
+        |m: &str, p: Value| candi.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    // A prompt typed now checks the project's candi session runs.
+    let op = Operator::new(cfg(Mode::Full, vec![root.clone()]), &r).with_candi(&c);
 
     // Idle (no state reported): typed now through `jonggrang pane prompt`.
     let v = json_of(op.call("agent_prompt", &args(json!({"agent": "a2", "text": "hi"}))));

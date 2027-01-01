@@ -140,6 +140,17 @@ scope, so an app that shows every project on a machine needs only one.
 - **Lazy.** The server connects to another session's candi socket on the
   first call that needs it and keeps the connection; a failed call drops
   it, and the next one dials again.
+- **Agents follow their project.** Every agent-scoped tool
+  (`agent_interrupt`, `agent_prompt` when it types the prompt now,
+  `agent_stop`, `agent_restart`) goes to the candi session the agent's
+  project runs in (its `.jonggrang/runtime.json`), never to the
+  connection's own session unless the project runs there. A connection
+  bound to a stale, stopped session still reaches the agents of a running
+  project. When the project's session is stopped the call fails with code
+  `not_running`: `not running: project <p>'s candi session <s> is stopped
+  (start it with session_create or jonggrang up)`. A queued prompt needs
+  no running session. `agent_interrupt` answers with the `session` and the
+  pane (qualified when it is not the own session).
 
 ## Connect an MCP client
 
@@ -742,7 +753,9 @@ For a client that shows agents live (the desktop app):
   and the board types it once the agent is idle. `agent_prompt_list`,
   `agent_prompt_cancel {id}` and `agent_prompt_send_now {id, interrupt?}`
   manage the queue (`agent.prompt` events follow each prompt);
-  `agent_interrupt {agent}` presses esc in the agent's pane (no confirm).
+  `agent_interrupt {agent}` presses esc in the agent's pane (no confirm),
+  in the candi session its project runs in
+  ([Panes in other sessions](#panes-in-other-sessions)).
 - `harness_status` (read-only; summarised in `host_info.harnesses`): per
   harness installed, path, version (`--version`, 5 s timeout, cached 10
   minutes) and `logged_in` (true, false or "unknown"), decided only from the
@@ -941,7 +954,8 @@ never resizes the pane; type with `pane_send` / `pane_keys`.
 of the projects in scope, oldest first: the ledger's board events as
 above and the host events this operator may see, in the same shapes. It
 has no cursor; start `events_wait` or `events/subscribe` without one to
-go on from now. Filters: `project`, `projects`, `kinds`.
+go on from now. Filters: `project`, `projects`, `kinds`. It reads only
+ledgers, so it works while the operator's own candi session is stopped.
 
 ## candi_call
 
@@ -1008,9 +1022,12 @@ exist.
   machine-readable code: `unknown_tool`, `mode`, `confirm_denied`,
   `confirm_timeout`, `confirm_nobody`, `project_not_found`,
   `project_ambiguous`, `no_board`, `out_of_scope`, `refused`,
-  `bad_argument`, `not_found`, `rate_limited`, `unsupported`, `failed`
+  `bad_argument`, `not_found`, `rate_limited`, `not_running`,
+  `unsupported`, `failed`
   (the table is `ERROR_CODES` in crates/jg-mcp/src/operator.rs). The text
   stays the same; show it to the user.
+- `not_running`: an agent-scoped call whose project's candi session is
+  stopped; nothing was sent. Start it (`session_create`, `jonggrang up`).
 - `unsupported`: a tool that forwards a candi API method (e.g.
   mark_seen's `pane.mark_seen`) reached a host whose candi is older and
   does not know the method. The text is `unsupported: this host's candi

@@ -1137,6 +1137,10 @@ mod cross_session {
         own: Fake,
         other: Fake,
         stray: Fake,
+        /// Sessions whose candi server is stopped.
+        down: RefCell<Vec<&'static str>>,
+        /// Every CLI call but `projects --json`.
+        runs: RefCell<Vec<Vec<String>>>,
     }
 
     impl World {
@@ -1151,10 +1155,15 @@ mod cross_session {
                 own: Fake::new(),
                 other: Fake::new(),
                 stray: Fake::new(),
+                down: RefCell::new(vec![]),
+                runs: RefCell::new(vec![]),
             }
         }
 
         fn candi(&self, session: &str, method: &str, params: Value) -> Result<Value, String> {
+            if self.down.borrow().contains(&session) {
+                return Err(format!("candi is not running (session {session})"));
+            }
             let fake = match session {
                 SESSION => &self.own,
                 OTHER => &self.other,
@@ -1179,6 +1188,7 @@ mod cross_session {
                         .to_string(),
                 );
             }
+            self.runs.borrow_mut().push(argv.to_vec());
             Ok("(ok)".into())
         }
     }
@@ -1383,5 +1393,88 @@ mod cross_session {
         );
         let e = check_scope(&op, &format!("{STRAY}/w1:p1")).unwrap_err();
         assert!(e.contains("outside this operator's scope"), "{e}");
+    }
+
+    /// Agent-scoped calls go to the session the agent's project runs in:
+    /// an operator bound to a stale, stopped session still interrupts,
+    /// prompts and stops an agent of a running project.
+    #[test]
+    fn agent_calls_use_the_project_session_not_the_connection() {
+        let w = World::new();
+        w.down.borrow_mut().push(SESSION);
+        jg_core::SqliteLedger::open(&w.beta)
+            .unwrap()
+            .register_agent(AgentInfo {
+                id: "a2".into(),
+                name: "worker-1".into(),
+                aliases: vec![],
+                role: Role::Worker,
+                kind: "claude".into(),
+                pane_id: Some("w1:p1".into()),
+                status: "idle".into(),
+                context_used: None,
+                last_seen: 0,
+            })
+            .unwrap();
+        let (c, r) = (
+            |s: &str, m: &str, p: Value| w.candi(s, m, p),
+            |a: &[String]| w.cli(a),
+        );
+        let op = Operator::new(cfg(Mode::Full, vec![]), &r).with_session_candi(&c);
+        let beta = |extra: Value| {
+            let mut a = args(json!({"project": "beta", "agent": "worker-1"}));
+            a.extend(args(extra));
+            a
+        };
+
+        let v: Value =
+            serde_json::from_str(&op.call("agent_interrupt", &beta(json!({}))).unwrap()).unwrap();
+        assert_eq!(v["interrupted"], true);
+        assert_eq!(v["session"], OTHER);
+        assert_eq!(v["pane"], format!("{OTHER}/w1:p1"));
+        let calls = w.other.calls.borrow().clone();
+        let (_, p) = calls.iter().find(|(m, _)| m == "pane.send_keys").unwrap();
+        assert_eq!(p["pane_id"], "w1:p1");
+        assert_eq!(p["keys"], json!(["esc"]));
+
+        op.call("agent_prompt", &beta(json!({"text": "go", "queue": false})))
+            .unwrap();
+        op.call("agent_stop", &beta(json!({}))).unwrap();
+        op.call("agent_restart", &beta(json!({}))).unwrap();
+        let runs = w.runs.borrow().clone();
+        let cmds: Vec<&str> = runs.iter().map(|a| a[2].as_str()).collect();
+        assert_eq!(cmds, ["pane", "agent", "agent"], "{runs:?}");
+        assert!(runs.iter().all(|a| a[1] == w.beta.display().to_string()));
+        // events_history reads ledgers: the stopped own session is no bar.
+        op.call("events_history", &args(json!({"project": "beta"})))
+            .unwrap();
+
+        // The project's own session stopped: a clear refusal, nothing sent.
+        w.down.borrow_mut().push(OTHER);
+        w.runs.borrow_mut().clear();
+        let want = format!(
+            "not running: project beta's candi session {OTHER} is stopped (start it with session_create or jonggrang up)"
+        );
+        for (tool, extra) in [
+            ("agent_interrupt", json!({})),
+            ("agent_prompt", json!({"text": "go", "queue": false})),
+            ("agent_stop", json!({})),
+            ("agent_restart", json!({})),
+        ] {
+            let e = op.call(tool, &beta(extra)).unwrap_err();
+            assert_eq!(e, want, "{tool}");
+            assert_eq!(error_code(&e), "not_running");
+        }
+        assert!(w.runs.borrow().is_empty());
+        // A queued prompt needs no candi: it waits in the ledger.
+        let q: Value = serde_json::from_str(
+            &op.call(
+                "agent_prompt",
+                &beta(json!({"text": "later", "queue": true})),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q["queued"], true);
     }
 }

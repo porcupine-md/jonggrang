@@ -674,6 +674,24 @@ pub(crate) fn transcript_events(a: &Snap, b: &Snap) -> Vec<Value> {
 
 /// The project roots in scope that have a board: the session's projects
 /// and the allowlist.
+/// The projects in scope by the ledger alone (no candi): the allowlist,
+/// else every project `jonggrang projects` lists in scope.
+fn ledger_roots(op: &Operator) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = if op.cfg.projects.is_empty() {
+        crate::operator_tools::projects_in_scope(op)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| p.get("path").and_then(Value::as_str).map(PathBuf::from))
+            .collect()
+    } else {
+        op.cfg.projects.clone()
+    };
+    roots.sort();
+    roots.dedup();
+    roots.retain(|r| r.join(".jonggrang").is_dir());
+    roots
+}
+
 pub(crate) fn scope_roots(op: &Operator, sp: &Space) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = sp.project_of.values().cloned().collect();
     roots.extend(op.cfg.projects.iter().cloned());
@@ -1395,9 +1413,14 @@ pub(crate) fn history(op: &Operator, args: &Map<String, Value>) -> ToolOut {
         return Err("events_history takes no pane: it returns ledger and host events".into());
     }
     let filter = Filter::from_args(op, args)?;
-    let sp = Space::load(op)?;
+    // Ledger events need no candi: a connection whose own session is
+    // stopped still reads the history of every project in scope.
+    let roots = match Space::load(op) {
+        Ok(sp) => scope_roots(op, &sp),
+        Err(_) => ledger_roots(op),
+    };
     let mut events: Vec<Value> = vec![];
-    for root in scope_roots(op, &sp) {
+    for root in roots {
         let root_s = root.display().to_string();
         if !filter.projects.is_empty() && !filter.projects.contains(&root_s) {
             continue;

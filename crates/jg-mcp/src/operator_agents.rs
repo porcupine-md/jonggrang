@@ -233,21 +233,28 @@ pub(crate) fn enqueue(b: &Board, args: &Map<String, Value>) -> ToolOut {
     })))
 }
 
+/// Press esc in the agent's pane, in the candi session its project runs
+/// in (never the connection's own session by default).
 fn interrupt(op: &Operator, args: &Map<String, Value>) -> ToolOut {
-    let b = Board::open(&crate::operator_tools::resolve(op, args, false)?)?;
+    let root = crate::operator_tools::resolve(op, args, false)?;
+    let b = Board::open(&root)?;
     let a = agent_of(&b, args)?;
     let pane = a
         .pane_id
         .clone()
         .filter(|p| !p.is_empty() && a.status != "gone")
         .ok_or_else(|| format!("agent {} has no pane (gone or not started)", a.name))?;
+    let target = crate::operator_candi::agent_pane(op, &root, &pane)?;
+    let (session, own) = (target.0.session.clone(), target.0.own);
     let mut keys = Map::new();
-    keys.insert("pane".into(), json!(pane));
     keys.insert("keys".into(), json!(["esc"]));
-    crate::operator_candi::pane_action(op, "pane_keys", &keys)?;
-    Ok(pretty(
-        &json!({"interrupted": true, "agent": a.id, "name": a.name, "pane": pane}),
-    ))
+    crate::operator_candi::pane_action_on(op, "pane_keys", &keys, target)?;
+    let mut out = json!({"interrupted": true, "agent": a.id, "name": a.name, "pane": pane,
+                         "session": session});
+    if !own {
+        out["pane"] = json!(format!("{session}/{pane}"));
+    }
+    Ok(pretty(&out))
 }
 
 // ---- harness_status ------------------------------------------------------

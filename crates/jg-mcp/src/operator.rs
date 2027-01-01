@@ -115,6 +115,10 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         "Too many calls or too much at once: retry later.",
     ),
     (
+        "not_running",
+        "The candi session of the agent's project is stopped: start it with session_create or `jonggrang up`.",
+    ),
+    (
         "unsupported",
         "The host's candi is older and lacks the candi API method the tool needs: upgrade jonggrang on the host.",
     ),
@@ -132,6 +136,8 @@ pub fn error_code(text: &str) -> &'static str {
         "unknown_tool"
     } else if t.starts_with("unsupported:") {
         "unsupported"
+    } else if t.starts_with("not running:") {
+        "not_running"
     } else if has("runs in read-only mode")
         || has("read-only mode allows")
         || has("candi_call refused: it needs")

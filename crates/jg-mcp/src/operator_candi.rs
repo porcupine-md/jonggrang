@@ -528,6 +528,64 @@ pub(crate) fn pane_in_scope(
     Ok((sp, id, p))
 }
 
+/// Does this candi error say the session's server is down?
+fn session_down(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    e.contains("not running") || e.contains("not reachable")
+}
+
+/// The candi session an agent-scoped call on the project at `root` (in
+/// scope) goes to: the session the project's `.jonggrang/runtime.json`
+/// records, else the `session` (running) or `last_session` that
+/// `jonggrang projects` has for it. Never the connection's own session
+/// unless the project runs there: a connection bound to a stale, stopped
+/// session still reaches the agents of a running project. Err
+/// `not running: …` when that session is stopped.
+pub(crate) fn root_session(op: &Operator, root: &Path) -> Result<String, String> {
+    let label = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.display().to_string());
+    let recorded = runtime_of(root).map(|(s, _, _)| s).or_else(|| {
+        let same = |p: &Value| {
+            p.get("path").and_then(Value::as_str).is_some_and(|path| {
+                std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)) == root
+            })
+        };
+        let entry = projects_in_scope(op).ok()?.into_iter().find(same)?;
+        ["session", "last_session"]
+            .iter()
+            .find_map(|k| entry.get(*k).and_then(Value::as_str).map(str::to_string))
+    });
+    let start = "start it with session_create or jonggrang up";
+    let Some(session) = recorded.filter(|s| !s.trim().is_empty()) else {
+        return Err(format!(
+            "not running: project {label} has no candi session ({start})"
+        ));
+    };
+    match op.candi_in(&session, "workspace.list", json!({})) {
+        Ok(_) => Ok(session),
+        Err(e) if session_down(&e) => Err(format!(
+            "not running: project {label}'s candi session {session} is stopped ({start})"
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// An agent's pane for an agent-scoped call: the project's running
+/// session ([`root_session`]), its space and the pane (which must exist
+/// there). `pane` is the bare candi pane id the ledger records.
+pub(crate) fn agent_pane(
+    op: &Operator,
+    root: &Path,
+    pane: &str,
+) -> Result<(Space, String, Value), String> {
+    let session = root_session(op, root)?;
+    let sp = Space::load_in(op, &session)?;
+    let p = sp.pane(op, pane)?;
+    Ok((sp, pane.to_string(), p))
+}
+
 fn prop(d: &str) -> Value {
     json!({"type": "string", "description": d})
 }
@@ -1117,6 +1175,16 @@ fn page(text: &str, offset: usize) -> String {
 
 pub(crate) fn pane_action(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
     let (sp, id, p) = pane_in_scope(op, args)?;
+    pane_action_on(op, name, args, (sp, id, p))
+}
+
+/// [`pane_action`] on a pane already resolved (space, bare id, pane).
+pub(crate) fn pane_action_on(
+    op: &Operator,
+    name: &str,
+    args: &Map<String, Value>,
+    (sp, id, p): (Space, String, Value),
+) -> ToolOut {
     sp.touch(op, s(&p, "workspace_id"));
     op.confirm(name, candi_confirm(name, Target::Pane(sp.kind(&p))))?;
     let (method, params) = match name {

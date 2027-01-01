@@ -202,6 +202,8 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             let root = resolve(op, args, false)?;
             let agent = req_str(args, "agent")?;
             let cmd = name.trim_start_matches("agent_");
+            // The project's own candi session, not the connection's.
+            crate::operator_candi::root_session(op, &root)?;
             cli_at(op, &root, &["agent", cmd, "--json", "--", agent.as_str()])
         }
         "agent_prompt" => {
@@ -215,6 +217,9 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             if queue {
                 return crate::operator_agents::enqueue(&Board::open(&root)?, args);
             }
+            // Typed in now: the project's candi session must run (a queued
+            // prompt waits in the ledger and needs none).
+            crate::operator_candi::root_session(op, &root)?;
             let wait = match args.get("wait") {
                 None | Some(Value::Null) => 20,
                 Some(v) => v.as_u64().ok_or("wait must be a whole number of seconds")?,

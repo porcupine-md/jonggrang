@@ -1204,6 +1204,10 @@ fn refusal_texts_map_to_codes() {
             "unsupported: this host's candi (0.48.0) lacks pane.mark_seen; upgrade jonggrang on the host",
             "unsupported",
         ),
+        (
+            "not running: project beta's candi session s1 is stopped (start it with session_create or jonggrang up)",
+            "not_running",
+        ),
     ] {
         assert_eq!(error_code(text), code, "{text}");
     }

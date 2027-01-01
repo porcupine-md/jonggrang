@@ -36,6 +36,8 @@
 # `jonggrang mcp --operator` directly): team_status answers while an
 # events_wait waits, notifications/cancelled ends it, events/subscribe
 # pushes a task.added, and pane/subscribe streams a pane as `pane/output`.
+# A stdio operator bound to a stale, never-started session interrupts the
+# lead of `other`: agent calls go to the agent's project's session (S-x).
 name: native-client-api
 description: 'The desktop client API over a sandboxed tunnel (Rust SDK, iroh full + lite read-only): grant, host_info, pane stream, pane_read, layout tree, push events + reset, webhook, mark_seen, files/git, error codes, sessions, host tools'
 timeout: 420
@@ -364,6 +366,15 @@ steps:
     run: python3 "$E2E_DIR/stdio_operator.py" "$E2E_ROOT" "$S" "$P1" "nc-stdio-${E2E_ID}"
     expect: '(?s)ok initialize push=true pane_stream=true.*ok concurrent .*ok cancel .*ok push task\.added nc-stdio-.*ok pane snapshot .*ok pane data STDIO-42-nc-stdio-.*ok pane unsubscribed.*ok closed'
     timeout: 120
+  - name: an operator bound to a stale, stopped session still interrupts the lead of project other (its session S-x)
+    run: |
+      { printf '%s\n' \
+          '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"nc-stale","version":"0"}}}' \
+          '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+          '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent_interrupt","arguments":{"agent":"lead"}}}'
+        sleep 3; } | jonggrang mcp --operator --mode full --session "${E2E_SESSION}-stale" --project "$O"
+    expect: '(?s)\\"interrupted\\": true.*\\"session\\": \\"${X}\\"'
+    timeout: 60
 
   # ---- sessions -------------------------------------------------------------------------------
   - name: session_create, session_rename, session_kill (delete) on a sandbox session
