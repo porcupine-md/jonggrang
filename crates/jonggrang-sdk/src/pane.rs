@@ -41,15 +41,32 @@ pub enum PaneEvent {
     Lagged,
 }
 
-/// The events of [`crate::Session::pane_stream`]: a
-/// [`futures_core::Stream`] of `Result<PaneEvent>`, or [`PaneStream::next`]
-/// without a stream library. Dropping it (or [`PaneStream::close`]) stops
-/// watching.
+/// The events of [`crate::Session::pane_stream`] or
+/// [`crate::Operator::pane_stream`]: a [`futures_core::Stream`] of
+/// `Result<PaneEvent>`, or [`PaneStream::next`] without a stream library.
+/// Dropping it (or [`PaneStream::close`]) stops watching.
 #[derive(Debug)]
 pub struct PaneStream {
     rx: mpsc::Receiver<Result<PaneEvent>>,
     task: tokio::task::JoinHandle<()>,
-    conn: Conn,
+    stop: Stop,
+}
+
+/// How dropping a [`PaneStream`] stops it.
+pub(crate) enum Stop {
+    /// Its own connection (the tunnel's pane stream): close it.
+    Conn(Conn),
+    /// A `pane/subscribe` stream on an operator: run this (unsubscribe).
+    Call(Option<Box<dyn FnOnce() + Send>>),
+}
+
+impl std::fmt::Debug for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stop::Conn(c) => f.debug_tuple("Conn").field(c).finish(),
+            Stop::Call(_) => f.write_str("Call"),
+        }
+    }
 }
 
 impl PaneStream {
@@ -77,17 +94,31 @@ impl PaneStream {
                     Ok(None) => Err(c.error(Error::Closed("the pane stream ended".into())).await),
                     Err(e) => Err(c.error(Error::Closed(e.to_string())).await),
                 };
-                let last = !matches!(
-                    ev,
-                    Ok(PaneEvent::Snapshot(_) | PaneEvent::Data(_) | PaneEvent::Resize { .. })
-                );
+                let last = is_last(&ev);
                 if tx.send(ev).await.is_err() || last {
                     c.close(close::DONE, "done");
                     return;
                 }
             }
         });
-        Ok(PaneStream { rx, task, conn })
+        Ok(PaneStream {
+            rx,
+            task,
+            stop: Stop::Conn(conn),
+        })
+    }
+
+    /// A stream fed by a task of the caller's (`pane/output` notifications).
+    pub(crate) fn from_parts(
+        rx: mpsc::Receiver<Result<PaneEvent>>,
+        task: tokio::task::JoinHandle<()>,
+        stop: Box<dyn FnOnce() + Send>,
+    ) -> PaneStream {
+        PaneStream {
+            rx,
+            task,
+            stop: Stop::Call(Some(stop)),
+        }
     }
 
     /// The next event; `None` after the last one ([`PaneEvent::Exit`],
@@ -98,6 +129,57 @@ impl PaneStream {
 
     /// Stops watching (the pane keeps running).
     pub fn close(self) {}
+}
+
+/// One `pane/output` notification's params as an event (the same events
+/// as the frames of the tunnel's pane stream); `None` for kinds this SDK
+/// does not know.
+pub(crate) fn decode_output(p: &serde_json::Value) -> Option<Result<PaneEvent>> {
+    use data_encoding::BASE64;
+    let kind = p.get("kind").and_then(serde_json::Value::as_str)?;
+    let num = |k: &str| {
+        p.get(k)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+    };
+    Some(match kind {
+        "snapshot" => p
+            .get("snapshot")
+            .cloned()
+            .ok_or_else(|| Error::Protocol("pane snapshot: missing".into()))
+            .and_then(|s| {
+                serde_json::from_value(s)
+                    .map_err(|e| Error::Protocol(format!("pane snapshot: {e}")))
+            })
+            .map(PaneEvent::Snapshot),
+        "data" => p
+            .get("b64")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|b| BASE64.decode(b.as_bytes()).ok())
+            .map(PaneEvent::Data)
+            .ok_or_else(|| Error::Protocol("bad pane data notification".into())),
+        "resize" => match (num("cols"), num("rows")) {
+            (Some(cols), Some(rows)) => Ok(PaneEvent::Resize { cols, rows }),
+            _ => Err(Error::Protocol("bad pane resize notification".into())),
+        },
+        "exit" => Ok(PaneEvent::Exit),
+        "lagged" => Ok(PaneEvent::Lagged),
+        "error" => Err(Error::Refused(
+            p.get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("pane stream failed")
+                .to_string(),
+        )),
+        _ => return None,
+    })
+}
+
+/// True for the events after which a pane stream has ended.
+pub(crate) fn is_last(ev: &Result<PaneEvent>) -> bool {
+    !matches!(
+        ev,
+        Ok(PaneEvent::Snapshot(_) | PaneEvent::Data(_) | PaneEvent::Resize { .. })
+    )
 }
 
 /// One frame as an event; `None` for tags this SDK does not know
@@ -128,7 +210,14 @@ impl futures_core::Stream for PaneStream {
 impl Drop for PaneStream {
     fn drop(&mut self) {
         self.task.abort();
-        self.conn.close(close::DONE, "done");
+        match &mut self.stop {
+            Stop::Conn(c) => c.close(close::DONE, "done"),
+            Stop::Call(f) => {
+                if let Some(f) = f.take() {
+                    f()
+                }
+            }
+        }
     }
 }
 
@@ -167,5 +256,50 @@ mod tests {
             Some(Err(Error::Refused(m))) if m == "no pane"
         ));
         assert!(decode(99, vec![]).is_none());
+    }
+
+    #[test]
+    fn notifications_decode_to_events() {
+        use serde_json::json;
+        let snap = json!({"stream": "p1", "pane": "w1:p2", "kind": "snapshot",
+            "snapshot": {"cols": 80, "rows": 24, "screen": "$ "}});
+        match decode_output(&snap) {
+            Some(Ok(PaneEvent::Snapshot(s))) => assert_eq!((s.cols, s.screen.as_str()), (80, "$ ")),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            decode_output(&json!({"kind": "data", "b64": "aGk="}))
+                .unwrap()
+                .unwrap(),
+            PaneEvent::Data(b"hi".to_vec())
+        );
+        assert_eq!(
+            decode_output(&json!({"kind": "resize", "cols": 100, "rows": 30}))
+                .unwrap()
+                .unwrap(),
+            PaneEvent::Resize {
+                cols: 100,
+                rows: 30
+            }
+        );
+        assert_eq!(
+            decode_output(&json!({"kind": "exit", "code": 0}))
+                .unwrap()
+                .unwrap(),
+            PaneEvent::Exit
+        );
+        assert_eq!(
+            decode_output(&json!({"kind": "lagged"})).unwrap().unwrap(),
+            PaneEvent::Lagged
+        );
+        assert!(matches!(
+            decode_output(&json!({"kind": "error", "message": "candi gone"})),
+            Some(Err(Error::Refused(m))) if m == "candi gone"
+        ));
+        assert!(matches!(
+            decode_output(&json!({"kind": "data", "b64": "!!"})),
+            Some(Err(Error::Protocol(_)))
+        ));
+        assert!(decode_output(&json!({"kind": "future"})).is_none());
     }
 }

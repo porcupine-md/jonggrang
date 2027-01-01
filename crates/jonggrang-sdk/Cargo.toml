@@ -19,7 +19,12 @@ include = ["src/**", "examples/**", "README.md", "Cargo.toml"]
 # Desktop and server defaults: the iroh transport with tls-auto, iroh's
 # extras (port mapping, metrics, the fast Apple datapath) and local network
 # discovery (mdns).
-default = ["tls-auto", "desktop", "mdns"]
+default = ["tls-auto", "desktop", "mdns", "stdio"]
+# The stdio transport: a local operator server in a child process
+# (`jonggrang mcp --operator`), no pairing and no network
+# (Operator::stdio, OperatorCommand). Needs process spawning: not for
+# ESP32 or mobile builds.
+stdio = ["tokio/process"]
 # The iroh transport (pair/connect by ticket, the terminal). Needs a TLS
 # crypto provider: tls-ring, tls-rustcrypto or Client::with_crypto_provider.
 # Without it the crate still builds the lite transport (no iroh at all).
@@ -112,7 +117,7 @@ required-features = ["iroh"]
 
 [[example]]
 name = "native"
-required-features = ["iroh"]
+required-features = ["iroh", "stdio"]
 
 [[test]]
 name = "daemon"
@@ -125,3 +130,8 @@ required-features = ["iroh"]
 [[test]]
 name = "events"
 required-features = ["iroh"]
+
+# A fake operator child (python3) on the stdio transport.
+[[test]]
+name = "stdio"
+required-features = ["stdio"]

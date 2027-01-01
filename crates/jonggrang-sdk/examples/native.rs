@@ -18,10 +18,18 @@
 //! Results print as `key=value` lines or JSON; failures print
 //! `error <kind>: …` (`code=<code>` for a tool error) and exit 1.
 //! Uses jonggrang's own tunnel dir (XDG_CONFIG_HOME) for the key and machines.
+//!
+//! The machine `stdio` is the stdio transport instead: a local
+//! `jonggrang mcp --operator` child (`$JONGGRANG_BIN`, default `jonggrang`
+//! on PATH; mode `$NATIVE_MODE`, default the server's), no pairing. Pane
+//! streams then come over the operator connection (`pane/subscribe`).
 
 use std::time::{Duration, Instant};
 
-use jonggrang_sdk::{Client, Error, EventFilter, FileStore, PaneEvent, PaneOptions};
+use jonggrang_sdk::{
+    Client, Error, EventFilter, FileStore, Mode, Operator, OperatorCommand, PaneEvent, PaneOptions,
+    PaneStream, Session,
+};
 use serde_json::{json, Value};
 
 #[tokio::main]
@@ -78,15 +86,32 @@ async fn run() -> jonggrang_sdk::Result<()> {
         std::process::exit(2);
     }
     let (machine, project, cmd, rest) = (&args[0], &args[1], args[2].as_str(), &args[3..]);
-    let store = FileStore::jonggrang_default()?;
-    let client = Client::new(store.load_or_create_key()?)
-        .with_client_name("native-e2e")
-        .with_mdns(false);
-    let session = client.connect(&store.machine(machine)?).await?;
-    let op = session.operator().await?.with_project(project.clone());
+    let (session, op) = if machine == "stdio" {
+        let mut c = OperatorCommand::new().client_name("native-e2e");
+        if let Ok(bin) = std::env::var("JONGGRANG_BIN") {
+            c = c.binary(bin);
+        }
+        if let Ok(m) = std::env::var("NATIVE_MODE") {
+            let m: Mode = m
+                .parse()
+                .map_err(|_| Error::Invalid(format!("NATIVE_MODE {m}")))?;
+            c = c.mode(m);
+        }
+        (None, c.spawn().await?)
+    } else {
+        let store = FileStore::jonggrang_default()?;
+        let client = Client::new(store.load_or_create_key()?)
+            .with_client_name("native-e2e")
+            .with_mdns(false);
+        let session = client.connect(&store.machine(machine)?).await?;
+        let op = session.operator().await?;
+        (Some(session), op)
+    };
+    let op = op.with_project(project.clone());
     let out = match cmd {
         "info" => {
-            println!("transport={}", session.transport());
+            let transport = session.as_ref().map_or("stdio", |s| s.transport());
+            println!("transport={transport}");
             match op.grant() {
                 Some(g) => println!(
                     "grant mode={} session={} device={}",
@@ -97,6 +122,7 @@ async fn run() -> jonggrang_sdk::Result<()> {
                 None => println!("grant none"),
             }
             println!("push={}", op.pushes_events());
+            println!("pane_stream={}", op.streams_panes());
             println!("tools={}", op.tools().await?.len());
             let info = op.call("host_info", json!({})).await?;
             println!("host_info {info}");
@@ -118,26 +144,44 @@ async fn run() -> jonggrang_sdk::Result<()> {
             println!("{v}");
             Ok(())
         }
-        "stream" => stream(&session, &op, rest).await,
+        "stream" => stream(session.as_ref(), &op, rest).await,
         "push" => push(&op, rest).await,
         _ => Err(Error::Invalid(format!("unknown subcommand {cmd}"))),
     };
     op.close().await;
-    session.close().await;
+    if let Some(s) = session {
+        s.close().await;
+    }
     out
 }
 
+/// A pane stream over the session's own pane stream, or over the operator
+/// connection on the stdio transport.
+async fn watch(
+    session: Option<&Session>,
+    op: &Operator,
+    opts: PaneOptions,
+) -> jonggrang_sdk::Result<PaneStream> {
+    match session {
+        Some(s) => s.pane_stream_with(opts).await,
+        None => op.pane_stream_with(opts).await,
+    }
+}
+
 async fn stream(
-    session: &jonggrang_sdk::Session,
-    op: &jonggrang_sdk::Operator,
+    session: Option<&Session>,
+    op: &Operator,
     rest: &[String],
 ) -> jonggrang_sdk::Result<()> {
     let (Some(pane), Some(want)) = (rest.first(), rest.get(1)) else {
         return Err(Error::Invalid("stream PANE MATCH [TEXT]".into()));
     };
-    let mut s = session
-        .pane_stream_with(PaneOptions::new(pane.clone()).scrollback_lines(200))
-        .await?;
+    let mut s = watch(
+        session,
+        op,
+        PaneOptions::new(pane.clone()).scrollback_lines(200),
+    )
+    .await?;
     let (cols, rows) = match s.next().await {
         Some(Ok(PaneEvent::Snapshot(snap))) => {
             println!(
@@ -189,7 +233,7 @@ async fn stream(
     );
     drop(s);
     // A second viewer: the pane kept its size (watching never resizes it).
-    let mut again = session.pane_stream(pane).await?;
+    let mut again = watch(session, op, PaneOptions::new(pane.clone())).await?;
     match again.next().await {
         Some(Ok(PaneEvent::Snapshot(snap))) if snap.cols == cols && snap.rows == rows => {
             println!("size unchanged cols={cols} rows={rows}")

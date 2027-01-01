@@ -18,19 +18,39 @@ use tokio::sync::{mpsc, oneshot};
 use crate::api::{Tool, Tools};
 use crate::client::{Conn, StreamRead, StreamWrite};
 use crate::error::{close, tool_error, Error, Result};
+use crate::pane::{PaneOptions, PaneStream};
 use crate::wire;
 
 /// MCP protocol versions this SDK speaks, newest first.
 pub use jonggrang_sdk_core::rpc::MCP_VERSIONS;
 use jonggrang_sdk_core::rpc::{self, tools, ToolResult};
 
-type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
+/// Runs in the read loop with a successful result, before the caller
+/// sees it (so a `pane/subscribe` sink exists before its first
+/// notification is read).
+type Hook = Box<dyn FnOnce(&Value) + Send>;
+
+/// A call waiting for its reply.
+struct Waiter {
+    tx: oneshot::Sender<Result<Value>>,
+    on_ok: Option<Hook>,
+}
+
+type Pending = Arc<Mutex<Option<HashMap<u64, Waiter>>>>;
 /// Push subscriptions by id: where `notifications/jonggrang/events` go.
 /// `None` once the stream ended.
 type Sinks = Arc<Mutex<Option<HashMap<String, mpsc::UnboundedSender<Value>>>>>;
 
 /// The capability key of the push extension (`capabilities.experimental`).
 pub const EVENTS_CAPABILITY: &str = "jonggrang/events";
+
+/// The capability key of pane streams over the operator connection
+/// (`capabilities.experimental`, `{"stream": true}`).
+pub const PANE_CAPABILITY: &str = "jonggrang/pane";
+
+/// The notification carrying a `pane/subscribe` stream's output
+/// (`{stream, pane, kind, ...}`).
+pub const PANE_NOTIFICATION: &str = "pane/output";
 
 /// The notification carrying a push subscription's events
 /// (`{subscription, cursor, events, reset?}`).
@@ -111,8 +131,10 @@ struct Inner {
     confirms: tokio::sync::broadcast::Sender<ConfirmPending>,
     notifications: tokio::sync::broadcast::Sender<Notification>,
     sinks: Sinks,
+    panes: Sinks,
     next_sub: AtomicU32,
     push: bool,
+    pane_push: bool,
     reader: tokio::task::JoinHandle<()>,
 }
 
@@ -240,6 +262,7 @@ impl Operator {
         let (confirms, _) = tokio::sync::broadcast::channel(32);
         let (notifications, _) = tokio::sync::broadcast::channel(256);
         let sinks: Sinks = Arc::new(Mutex::new(Some(HashMap::new())));
+        let panes: Sinks = Arc::new(Mutex::new(Some(HashMap::new())));
         let reader = tokio::spawn(read_loop(
             conn.clone(),
             recv,
@@ -248,6 +271,7 @@ impl Operator {
                 confirms: confirms.clone(),
                 notifications: notifications.clone(),
                 sinks: sinks.clone(),
+                panes: panes.clone(),
             },
         ));
         let mut inner = Inner {
@@ -260,8 +284,10 @@ impl Operator {
             confirms,
             notifications,
             sinks,
+            panes,
             next_sub: AtomicU32::new(1),
             push: false,
+            pane_push: false,
             reader,
         };
         let init = request_on(
@@ -291,6 +317,12 @@ impl Operator {
             .and_then(|x| x.get("push"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        inner.pane_push = init
+            .pointer("/capabilities/experimental")
+            .and_then(|x| x.get(PANE_CAPABILITY))
+            .and_then(|x| x.get("stream"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         inner.grant = init
             .get("jonggrang")
             .and_then(|g| serde_json::from_value(g.clone()).ok());
@@ -299,6 +331,33 @@ impl Operator {
             inner: Arc::new(inner),
             project: None,
         })
+    }
+
+    /// Starts `cmd` (e.g. `jonggrang mcp --operator --mode read-only`) as a
+    /// child process and opens the operator on its stdin and stdout: the
+    /// stdio transport, for a client on the host itself (no pairing, no
+    /// network). Its stdin, stdout and stderr are replaced by pipes; the
+    /// child's stderr tail explains an early exit. The child is killed on
+    /// [`Operator::close`] or when the last handle is dropped. Events use
+    /// push and [`Operator::pane_stream`] watches panes, as over the
+    /// tunnel. [`crate::OperatorCommand`] builds the usual command.
+    #[cfg(feature = "stdio")]
+    pub async fn stdio(cmd: std::process::Command) -> Result<Operator> {
+        Operator::stdio_named(cmd, "jonggrang-sdk").await
+    }
+
+    /// As [`Operator::stdio`], with the `clientInfo.name` to send.
+    #[cfg(feature = "stdio")]
+    pub async fn stdio_named(cmd: std::process::Command, client_name: &str) -> Result<Operator> {
+        let (conn, stdin, stdout) = crate::stdio::spawn(cmd)?;
+        let conn = Conn::Stdio(conn);
+        match Operator::start(conn.clone(), Box::new(stdin), Box::new(stdout), client_name).await {
+            Ok(op) => Ok(op),
+            Err(e) => {
+                conn.close(close::DONE, "done");
+                Err(e)
+            }
+        }
     }
 
     /// The `initialize` result: `serverInfo`, `instructions`, `protocolVersion`.
@@ -337,6 +396,92 @@ impl Operator {
     /// [`Operator::events`] then subscribes instead of long-polling.
     pub fn pushes_events(&self) -> bool {
         self.inner.push
+    }
+
+    /// Whether the server streams panes over this connection
+    /// (`capabilities.experimental["jonggrang/pane"].stream`):
+    /// [`Operator::pane_stream`] works.
+    pub fn streams_panes(&self) -> bool {
+        self.inner.pane_push
+    }
+
+    /// Watches one candi pane through this operator connection
+    /// (`pane/subscribe`): the same [`crate::PaneEvent`]s as
+    /// [`crate::Session::pane_stream`] (a snapshot, then raw output,
+    /// resizes and the end), from `pane/output` notifications. Dropping the
+    /// stream unsubscribes. Works on any transport whose server advertises
+    /// it ([`Operator::streams_panes`]); the one way to watch a pane over
+    /// the stdio transport.
+    pub async fn pane_stream(&self, pane: &str) -> Result<PaneStream> {
+        self.pane_stream_with(PaneOptions::new(pane)).await
+    }
+
+    /// As [`Operator::pane_stream`], with the snapshot's scrollback size.
+    pub async fn pane_stream_with(&self, opts: PaneOptions) -> Result<PaneStream> {
+        if !PaneOptions::valid_pane(&opts.pane) {
+            return Err(Error::Invalid(format!("pane id {:?}", opts.pane)));
+        }
+        if !self.inner.pane_push {
+            return Err(Error::Refused(
+                "this operator server does not stream panes (no jonggrang/pane capability)".into(),
+            ));
+        }
+        let (sink_tx, mut sink) = mpsc::unbounded_channel();
+        let panes = self.inner.panes.clone();
+        let hook: Hook = Box::new(move |r: &Value| {
+            if let Some(id) = r.get("stream").and_then(Value::as_str) {
+                if let Some(m) = panes.lock().unwrap().as_mut() {
+                    m.insert(id.to_string(), sink_tx);
+                }
+            }
+        });
+        let params = serde_json::to_value(&opts).map_err(|e| Error::Invalid(e.to_string()))?;
+        let r = request_hooked(&self.inner, "pane/subscribe", params, Some(hook)).await?;
+        let Some(id) = r.get("stream").and_then(Value::as_str).map(str::to_string) else {
+            return Err(Error::Protocol(format!("pane/subscribe: no stream in {r}")));
+        };
+        let (tx, rx) = mpsc::channel(64);
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let op = self.clone();
+        let done = ended.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let ev = match sink.recv().await {
+                    Some(p) => match crate::pane::decode_output(&p) {
+                        Some(ev) => ev,
+                        None => continue,
+                    },
+                    None => Err(op
+                        .inner
+                        .conn
+                        .error(Error::Closed("operator stream ended".into()))
+                        .await),
+                };
+                let last = crate::pane::is_last(&ev);
+                if last {
+                    done.store(true, Ordering::Relaxed);
+                }
+                if tx.send(ev).await.is_err() || last {
+                    return;
+                }
+            }
+        });
+        let op = self.clone();
+        let stop = Box::new(move || {
+            let open = match op.inner.panes.lock().unwrap().as_mut() {
+                Some(m) => m.remove(&id).is_some(),
+                None => false,
+            };
+            if !open || ended.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    let _ = op.request("pane/unsubscribe", json!({"stream": id})).await;
+                });
+            }
+        });
+        Ok(PaneStream::from_parts(rx, task, stop))
     }
 
     /// A handle whose project-scoped calls name `project` (a name as
@@ -912,11 +1057,20 @@ async fn notify_on(inner: &Inner, method: &str, params: Value) -> Result<()> {
 }
 
 async fn request_on(inner: &Inner, method: &str, params: Value) -> Result<Value> {
+    request_hooked(inner, method, params, None).await
+}
+
+async fn request_hooked(
+    inner: &Inner,
+    method: &str,
+    params: Value,
+    on_ok: Option<Hook>,
+) -> Result<Value> {
     let id = u64::from(inner.next_id.fetch_add(1, Ordering::Relaxed));
     let (tx, rx) = oneshot::channel();
     let open = match inner.pending.lock().unwrap().as_mut() {
         Some(map) => {
-            map.insert(id, tx);
+            map.insert(id, Waiter { tx, on_ok });
             true
         }
         None => false,
@@ -956,6 +1110,7 @@ struct Routes {
     confirms: tokio::sync::broadcast::Sender<ConfirmPending>,
     notifications: tokio::sync::broadcast::Sender<Notification>,
     sinks: Sinks,
+    panes: Sinks,
 }
 
 impl Routes {
@@ -970,6 +1125,12 @@ impl Routes {
         } else if method == EVENTS_NOTIFICATION {
             if let Some(sub) = params.get("subscription").and_then(Value::as_str) {
                 if let Some(tx) = self.sinks.lock().unwrap().as_ref().and_then(|m| m.get(sub)) {
+                    let _ = tx.send(params.clone());
+                }
+            }
+        } else if method == PANE_NOTIFICATION {
+            if let Some(id) = params.get("stream").and_then(Value::as_str) {
+                if let Some(tx) = self.panes.lock().unwrap().as_ref().and_then(|m| m.get(id)) {
                     let _ = tx.send(params.clone());
                 }
             }
@@ -1001,17 +1162,21 @@ async fn read_loop(conn: Conn, recv: StreamRead, pending: Pending, routes: Route
             code: e.code,
             message: e.message,
         });
-        let tx = pending.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
-        if let Some(tx) = tx {
+        let w = pending.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
+        if let Some(Waiter { tx, on_ok }) = w {
+            if let (Ok(v), Some(f)) = (&result, on_ok) {
+                f(v);
+            }
             let _ = tx.send(result);
         }
     };
     routes.sinks.lock().unwrap().take();
+    routes.panes.lock().unwrap().take();
     let waiting = pending.lock().unwrap().take().unwrap_or_default();
     if waiting.is_empty() {
         return;
     }
-    for (_, tx) in waiting {
+    for (_, Waiter { tx, .. }) in waiting {
         let e = conn.error(Error::Closed(end.clone())).await;
         let _ = tx.send(Err(e));
     }

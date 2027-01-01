@@ -958,6 +958,9 @@ pub(crate) enum Conn {
     #[cfg(feature = "iroh")]
     Iroh(Connection),
     Lite(LiteConn),
+    /// A local operator server in a child process.
+    #[cfg(feature = "stdio")]
+    Stdio(crate::stdio::StdioConn),
 }
 
 impl Conn {
@@ -967,6 +970,11 @@ impl Conn {
             #[cfg(feature = "iroh")]
             Conn::Iroh(c) => c.close(code.into(), reason.as_bytes()),
             Conn::Lite(l) => l.close(code, reason),
+            #[cfg(feature = "stdio")]
+            Conn::Stdio(c) => {
+                let _ = (code, reason);
+                c.close()
+            }
         }
     }
 
@@ -976,6 +984,8 @@ impl Conn {
             #[cfg(feature = "iroh")]
             Conn::Iroh(c) => conn_error(c, fallback).await,
             Conn::Lite(l) => l.error(fallback).await,
+            #[cfg(feature = "stdio")]
+            Conn::Stdio(c) => c.error(fallback).await,
         }
     }
 }

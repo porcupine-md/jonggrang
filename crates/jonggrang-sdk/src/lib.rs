@@ -69,6 +69,8 @@ mod pane;
 // are built then, even where ring is used).
 #[cfg(any(feature = "tls-rustcrypto", feature = "tls-auto"))]
 mod rustcrypto;
+#[cfg(feature = "stdio")]
+mod stdio;
 mod terminal;
 pub mod wire;
 
@@ -79,9 +81,12 @@ pub use jonggrang_sdk_core::pair_uri::{PairTarget, PairUri, PairUriError, PAIR_U
 pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
 pub use operator::{
     ConfirmPending, EventFilter, EventStream, EventsPage, Grant, NewTask, Notification, Operator,
-    CONFIRM_PENDING, EVENTS_CAPABILITY, EVENTS_NOTIFICATION, MCP_VERSIONS,
+    CONFIRM_PENDING, EVENTS_CAPABILITY, EVENTS_NOTIFICATION, MCP_VERSIONS, PANE_CAPABILITY,
+    PANE_NOTIFICATION,
 };
 pub use pane::{PaneCursor, PaneEvent, PaneOptions, PaneSnapshot, PaneStream};
+#[cfg(feature = "stdio")]
+pub use stdio::OperatorCommand;
 pub use terminal::{TermEvent, TermOptions, TermReader, TermWriter, Terminal};
 
 /// The iroh crate this SDK is built on (for [`Ticket::addr`] and relay URLs).
