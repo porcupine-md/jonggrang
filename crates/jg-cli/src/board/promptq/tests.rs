@@ -93,6 +93,26 @@ fn board_promptq_waits_for_idle_then_delivers_in_order() {
 }
 
 #[test]
+fn board_promptq_delivers_to_a_blocked_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = setup(dir.path());
+    let status = Arc::new(Mutex::new(agent_info("w1:p2", "idle", None, true)));
+    let c = candi(dir.path(), status);
+    p.ledger
+        .set_agent_state("a2", AgentState::Blocked, StateDetail::default())
+        .unwrap();
+    p.ledger
+        .prompt_enqueue("worker-1", "lead", "here is what you need", false)
+        .unwrap();
+    round(&p, &c, "idle");
+    assert_eq!(
+        prompted(&c),
+        ["here is what you need"],
+        "a blocked agent waits at its prompt"
+    );
+}
+
+#[test]
 fn board_promptq_send_now_interrupts_a_busy_agent() {
     let dir = tempfile::tempdir().unwrap();
     let p = setup(dir.path());

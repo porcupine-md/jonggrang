@@ -134,7 +134,15 @@ fn promptq_due_follows_agent_state() {
     assert!(!due(&plain, Some(&st(Working, t)), true, None, t));
     assert!(!due(&plain, Some(&st(NeedsInput, t)), true, None, t));
     assert!(due(&answer, Some(&st(NeedsInput, t)), false, None, t));
-    assert!(!due(&plain, Some(&st(Blocked, t)), true, None, t));
+    assert!(
+        due(&plain, Some(&st(Blocked, t)), true, None, t),
+        "blocked waits at its prompt"
+    );
+    assert!(!due(&plain, Some(&st(Blocked, t)), false, None, t));
+    assert!(
+        !due(&plain, Some(&st(Blocked, t - 10)), true, Some(t), t + 1),
+        "stale blocked"
+    );
     assert!(!due(&plain, Some(&st(Failed, t)), true, None, t));
     // No state reported yet: the terminal decides.
     assert!(due(&plain, None, true, None, t));

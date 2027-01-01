@@ -25,8 +25,9 @@ separately (see [Operator API](api.md)).
 Each board round looks at the first prompt of every agent's queue. The
 prompt is delivered when:
 
-- the agent's [state](architecture.md#agent-state) is `idle` and its pane
-  waits at the prompt, or
+- the agent's [state](architecture.md#agent-state) is `idle` or `blocked`
+  (a blocked agent waits at its prompt too, often for exactly this prompt)
+  and its pane waits at the prompt, or
 - the agent is `needs_input` and the prompt is flagged as an **answer**, or
 - the prompt was sent with **send-now**.
 

@@ -206,7 +206,9 @@ pub fn due(
         return true;
     }
     let ok = match state.map(|s| s.state) {
-        Some(AgentState::Idle) => ready,
+        // A blocked agent waits at its prompt like an idle one, and is
+        // often waiting for exactly the prompt we hold.
+        Some(AgentState::Idle | AgentState::Blocked) => ready,
         Some(AgentState::NeedsInput) => head.answer,
         Some(_) => false,
         None => ready,
