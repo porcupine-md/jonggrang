@@ -120,7 +120,7 @@ teardown:                    # always run after the steps, best effort
 Steps run with `sh -c` in the sandbox repository. Checks poll every 100 ms
 until they hold or time out: no fixed sleeps. Variables, as `$NAME` in
 commands and `${NAME}` anywhere: `E2E_ROOT` (the repository), `E2E_SANDBOX`,
-`E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, `E2E_DIR` (the scenario file's directory, absolute: helper scripts kept next to the scenarios, such as `e2e/operator_mcp_client.py`, a stdio MCP client used by `operator-mcp`, run as `python3 $E2E_DIR/…`), `E2E_HARNESS` (the
+`E2E_RECORDS`, `E2E_SESSION`, `E2E_ID`, `E2E_BIN`, `E2E_DIR` (the scenario file's directory, absolute: helper scripts kept next to the scenarios, such as `e2e/operator_mcp_client.py`, a stdio MCP client used by `operator-mcp` and `agent-conversation`, run as `python3 $E2E_DIR/…`; with `--push` it opts in to server push and takes `@subscribe {params}`, `@await REGEX` (a pushed event) and `@sh COMMAND` lines between its tool calls; its header documents them), `E2E_HARNESS` (the
 `--real` harness, else `claude`; the scenario's `env` may use it), plus
 saved ones. Two
 hidden helpers for scenarios: `jonggrang e2e api METHOD [JSON]` (one raw
@@ -281,6 +281,7 @@ it leaves out.
 | `program-status-done-badge` | `e2e/46-program-status-done-badge.yaml` | An unseen OSC 7501 done record keeps the tab's ✓ after its program exits, until the pane is looked at |
 | `resume-fallback` | `e2e/44-resume-fallback.yaml` | The fallback of automatic resume: a resume of a session claude no longer has ("No conversation found") starts the agent fresh and logs `agent.resume_failed` |
 | `tunnel-forward-restart` | `e2e/43-tunnel-forward-restart.yaml` | `tunnel forward -L` reconnects after the host daemon restarts with relays and mDNS off: the restarted daemon keeps its UDP port, so the address in the client's saved ticket still works |
+| `agent-conversation` | `e2e/52-agent-conversation.yaml` | The desktop client's agent view over `jonggrang mcp --operator` ([operator MCP](operator-mcp.md), [transcripts](transcript.md)), about 40 s. worker-1's `claude` is a wrapper that runs `e2e/tty_log.py`, which logs every byte typed into its pane. Its state comes from hook payloads piped to `jonggrang hook` as worker-1, and its transcript is a Claude Code log in a sandbox `CLAUDE_CONFIG_DIR`. Checks: `agent_transcript` events and cursor, then only the new line with `after`; `agent.state` (working → needs_input with the text and answer keys → idle) and `agent.transcript` pushed over `events/subscribe` (`operator_mcp_client.py --push`) and in `team_status`; the prompt queue (busy → queued with id and position, list, cancel, `send_now` typed at once, the rest typed on idle, each exactly once); `agent_interrupt` types esc; `harness_status` (the fake's version, logged in from the presence of a sandbox credential file whose contents never show); `link send --root` lead ↔ lead between two sandbox projects. The tunnel transports are left to `native-client-api` |
 
 ```bash
 ./target/debug/jonggrang e2e run program-status open-url auto-resume tunnel-forward-cp

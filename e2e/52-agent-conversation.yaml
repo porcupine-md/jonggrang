@@ -1,0 +1,326 @@
+# The desktop client's P0 agent view, end to end over `jonggrang mcp
+# --operator` (stdio, e2e/operator_mcp_client.py with --push): an agent's
+# transcript, its state, its prompt queue, interrupting it, the harnesses
+# on the host, and lead-to-lead messages between two projects.
+#
+# Everything is the sandbox's: its XDG dirs, its candi session jg-e2e-<id>,
+# two scratch projects (the sandbox repo, with a team of a fake lead and
+# one worker, and `other`, a board only), and a Claude home in the sandbox
+# (CLAUDE_CONFIG_DIR, CODEX_HOME and PI_CODING_AGENT_DIR point there), so
+# neither the transcript nor the login check reads the real ~/.claude.
+#
+# The `claude` in the sandbox's bin/ is a wrapper: `--version` prints a
+# fake version; otherwise it reports its pane idle to candi every 2 s (as
+# in operator-mcp) and the lead runs the fake agent, while worker-1 runs
+# e2e/tty_log.py, which logs every byte typed into its pane
+# ($E2E_SANDBOX/tty.log), so deliveries and the esc are counted exactly.
+# worker-1's harness state comes from the real hook path: each step pipes
+# the payload Claude Code would send to `jonggrang hook --agent claude
+# <event>` as worker-1 (session_start, prompt_submit, notification, stop).
+# Its transcript is a Claude Code session log the steps append lines to.
+#
+# Checks:
+# - agent_transcript: user, assistant, tool_use and tool_result events
+#   with a cursor; a second call with `after` returns only the lines added
+#   since; the push of `agent.transcript` (events/subscribe) names that
+#   growth, and events_wait sees it too.
+# - state: working (prompt_submit) → needs_input with the prompt text and
+#   answer keys (a permission Notification) → idle (Stop), in team_status
+#   and as pushed `agent.state` events.
+# - prompt queue: agent_prompt to the working agent queues (queued_id,
+#   position); agent_prompt_list; cancel; send_now delivers at once while
+#   it works; the rest waits and is typed once the agent goes idle;
+#   every prompt exactly once, the cancelled one never.
+# - agent_interrupt presses esc in the agent's pane.
+# - harness_status: claude installed (the sandbox's bin/claude) with the
+#   fake version, logged in from the presence of the sandbox credential
+#   file, whose contents (a canary) never show; codex not logged in.
+# - `jonggrang link send --root <other> lead …` from the sandbox's lead to
+#   `other`'s lead and back: each arrives as `lead@<sender project>`.
+#
+# Left out: the tunnel transports (native-client-api covers the same
+# operator server over iroh and lite); a real harness's own hooks.
+name: agent-conversation
+description: 'Desktop P0 over mcp --operator: agent_transcript + cursor + agent.transcript push, agent state working/needs_input/idle + agent.state push, prompt queue (queue, cancel, send_now, delivery on idle exactly once), agent_interrupt, harness_status, cross-project link send'
+timeout: 360
+covers:
+  - "crates/jg-mcp/src/operator_agents.rs"
+  - "crates/jg-mcp/src/operator_events.rs"
+  - "crates/jg-core/src/agentstate.rs"
+  - "crates/jg-core/src/promptq.rs"
+  - "crates/jg-cli/src/board/promptq.rs"
+  - "crates/jg-hook/src/transcript.rs"
+  - "crates/jg-hook/src/harness/state.rs"
+  - "crates/jg-cli/src/link.rs"
+  - "e2e/52-agent-conversation.yaml"
+  - "e2e/operator_mcp_client.py"
+  - "e2e/tty_log.py"
+requires:
+  - {run: "command -v python3", reason: "needs python3 (the MCP client and the tty logger)"}
+files:
+  notes.txt: "agent conversation notes\n"
+env:
+  CLAUDE_CONFIG_DIR: '${E2E_SANDBOX}/claude-home'
+  CODEX_HOME: '${E2E_SANDBOX}/codex-home'
+  PI_CODING_AGENT_DIR: '${E2E_SANDBOX}/pi-home'
+  OTHER: '${E2E_SANDBOX}/other'
+  TTY: '${E2E_SANDBOX}/tty.log'
+  SID: 'conv-${E2E_ID}'
+  OP: 'python3 ${E2E_DIR}/operator_mcp_client.py'
+  SRV: 'jonggrang mcp --operator --session ${E2E_SESSION} --project ${E2E_ROOT}'
+  IN: '${E2E_SANDBOX}/in'
+  CANARY: 'canary-cred-${E2E_ID}'
+steps:
+  - name: a Claude home in the sandbox (credential canary); the claude wrapper; the boards
+    run: |
+      set -e
+      mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" "$IN" "$OTHER"
+      printf '{"e2e": "%s"}\n' "$CANARY" > "$CLAUDE_CONFIG_DIR/.credentials.json"
+      : > "$TTY"
+      cat > "$E2E_SANDBOX/bin/claude" <<EOF
+      #!/bin/sh
+      case "\$1" in --version) echo "9.8.7-e2e (Claude Code)"; exit 0;; esac
+      p=\$\$
+      (while kill -0 \$p 2>/dev/null && sleep 2; do XDG_CONFIG_HOME=$XDG_CONFIG_HOME CANDI_SESSION=$E2E_SESSION $E2E_BIN e2e api pane.report_agent "{\"pane_id\":\"\$CANDI_PANE_ID\",\"source\":\"e2e\",\"agent\":\"claude\",\"state\":\"idle\"}" >/dev/null 2>&1; done) &
+      if [ "\$JG_ROLE" = worker ]; then exec python3 "$E2E_DIR/tty_log.py" "$TTY"; fi
+      exec $E2E_BIN e2e fake-agent --kind claude -- "\$@"
+      EOF
+      chmod 755 "$E2E_SANDBOX/bin/claude"
+      jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers claude --no-files --no-git >/dev/null
+      (cd "$OTHER" && unset JG_ROOT && git init -q && jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers 0 --no-files --no-git >/dev/null)
+      echo ok
+    expect: ok
+
+  - name: the team (fake lead, worker-1 on the tty logger) in the sandbox session
+    run: jonggrang up -s "$E2E_SESSION" --no-files --no-git --settle-secs 1 >/dev/null && echo up
+    expect: up
+    timeout: 120
+  - agent: {name: worker-1, role: worker}
+  - pane: {agent: worker-1}
+    expect: 'e2e-tty: logging input'
+    timeout: 60
+  - name: worker-1's id
+    run: >-
+      jonggrang --json status | python3 -c 'import json,sys; d=json.load(sys.stdin);
+      print(" ".join(a["name"]+"="+a["id"] for a in d["agents"]))'
+    expect: 'worker-1=(\S+)'
+    save: WID
+
+  # ---- the transcript ------------------------------------------------------------------
+  - name: worker-1's SessionStart records its session; its transcript has a first exchange
+    run: |
+      set -e
+      D="$CLAUDE_CONFIG_DIR/projects/$(printf '%s' "$E2E_ROOT" | sed 's/[^A-Za-z0-9]/-/g')"
+      mkdir -p "$D"
+      echo "$D/$SID.jsonl" > "$E2E_SANDBOX/tpath"
+      cat > "$D/$SID.jsonl" <<EOF
+      {"type":"user","uuid":"u1-$E2E_ID","timestamp":"2027-01-01T10:00:00Z","sessionId":"$SID","message":{"role":"user","content":"please build it $E2E_ID"}}
+      {"type":"assistant","uuid":"a1-$E2E_ID","timestamp":"2027-01-01T10:00:01Z","sessionId":"$SID","message":{"role":"assistant","content":[{"type":"text","text":"building now"},{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"cargo build --release"}}]}}
+      {"type":"user","uuid":"r1-$E2E_ID","timestamp":"2027-01-01T10:00:02Z","sessionId":"$SID","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"Finished release","is_error":false}]}}
+      EOF
+      printf '%s' '{"hook_event_name":"SessionStart","session_id":"'"$SID"'","cwd":"'"$E2E_ROOT"'","source":"startup"}' | jonggrang hook --agent claude session_start
+      echo recorded
+    as: worker-1
+    expect: recorded
+  - name: agent_transcript - structured events and a cursor
+    run: |
+      $OP --out "$E2E_SANDBOX/t1" -- $SRV --mode read-only <<EOF
+      agent_transcript {"agent": "worker-1"}
+      EOF
+    expect: '(?s)"harness": "claude".*"supported": true'
+  - run: cat "$E2E_SANDBOX/t1/1-agent_transcript.txt"
+    expect: '(?s)"kind": "user".*please build it ${E2E_ID}.*"kind": "assistant".*building now.*"input_summary": "cargo build --release".*"kind": "tool_use".*"kind": "tool_result".*"ok": true'
+  - run: cat "$E2E_SANDBOX/t1/1-agent_transcript.txt"
+    expect: '"cursor": "(\d+\.\d+)"'
+    save: TCUR
+
+  - name: one push session - subscribe, state changes by hook, the transcript grows; agent.state and agent.transcript arrive
+    run: |
+      H="JG_AGENT=$WID JG_ROLE=worker jonggrang hook --agent claude"
+      T="$(cat "$E2E_SANDBOX/tpath")"
+      $OP --push --out "$E2E_SANDBOX/ps" -- $SRV --mode read-only <<EOF
+      @subscribe {"subscription": "conv", "kinds": ["agent"]}
+      @sh printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"$SID","cwd":"$E2E_ROOT","prompt":"go"}' | $H prompt_submit
+      @await "state": "working"
+      team_status {}
+      @sh printf '%s' '{"hook_event_name":"Notification","session_id":"$SID","cwd":"$E2E_ROOT","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash $E2E_ID"}' | $H notification
+      @await "state": "needs_input"
+      team_status {}
+      @sh printf '%s\n' '{"type":"assistant","uuid":"a2-$E2E_ID","timestamp":"2027-01-01T10:00:05Z","sessionId":"$SID","message":{"role":"assistant","content":[{"type":"text","text":"second turn $E2E_ID"}]}}' >> "$T"
+      @await "kind": "agent.transcript"
+      agent_transcript {"agent": "worker-1", "after": "$TCUR"}
+      @sh printf '%s' '{"hook_event_name":"Stop","session_id":"$SID","cwd":"$E2E_ROOT","last_assistant_message":"all done $E2E_ID"}' | $H stop
+      @await "state": "idle"
+      team_status {}
+      EOF
+    expect: '(?s)<<< 1 ok.*<<< 3 ok.*<<< 6 ok.*<<< 9 ok.*<<< 10 ok.*<<< 12 ok.*<<< 13 ok'
+    timeout: 120
+  - name: agent.state working, with the agent
+    run: cat "$E2E_SANDBOX/ps/3-await.txt"
+    expect: '"agent": "${WID}", .*"state": "working"\}, "kind": "agent\.state"'
+  - name: team_status - working
+    run: cat "$E2E_SANDBOX/ps/4-team_status.txt"
+    expect: '(?s)"name": "worker-1".*"state": "working"'
+  - name: agent.state needs_input with the prompt text and answer keys
+    run: cat "$E2E_SANDBOX/ps/6-await.txt"
+    expect: '(?s)"answer_keys": \["1", "2", "3"\].*"state": "needs_input"'
+  - run: cat "$E2E_SANDBOX/ps/6-await.txt"
+    expect: 'permission to use Bash ${E2E_ID}'
+  - name: team_status - needs_input with text and keys
+    run: cat "$E2E_SANDBOX/ps/7-team_status.txt"
+    expect: '(?s)"needs_input": \{\s*"answer_keys": \[\s*"1",\s*"2",\s*"3"\s*\],\s*"text": "Claude needs your permission to use Bash ${E2E_ID}"'
+  - name: the transcript grew - agent.transcript pushed with the new cursor
+    run: cat "$E2E_SANDBOX/ps/9-await.txt"
+    expect: '(?s)"agent": "${WID}".*"from": "${TCUR}".*"kind": "agent.transcript"'
+  - name: agent_transcript after the cursor - only the new line
+    run: cat "$E2E_SANDBOX/ps/10-agent_transcript.txt"
+    expect: '(?s)"events": \[\s*\{[^\]]*second turn ${E2E_ID}[^\]]*\}\s*\]'
+    not_expect: 'please build it|building now|Finished release'
+  - name: agent.state idle; team_status idle, no question
+    run: cat "$E2E_SANDBOX/ps/12-await.txt"
+    expect: '"state": "idle"'
+  - run: cat "$E2E_SANDBOX/ps/13-team_status.txt"
+    expect: '(?s)"name": "worker-1".*"state": "idle"'
+  - name: events_wait (pull) sees agent.transcript too
+    run: |
+      T="$(cat "$E2E_SANDBOX/tpath")"
+      $OP --out "$E2E_SANDBOX/ew" -- $SRV --mode read-only <<EOF
+      events_wait {"timeout": 0, "kinds": ["agent"]}
+      @sh printf '%s\n' '{"type":"assistant","uuid":"a3-$E2E_ID","timestamp":"2027-01-01T10:00:06Z","sessionId":"$SID","message":{"role":"assistant","content":[{"type":"text","text":"third $E2E_ID"}]}}' >> "$T"
+      events_wait {"cursor": "@cursor@", "timeout": 20, "kinds": ["agent.transcript"]}
+      EOF
+    expect: '(?s)>>> 3 events_wait\n.*"kind": "agent.transcript".*<<< 3 ok'
+    timeout: 60
+
+  # ---- the prompt queue ------------------------------------------------------------------
+  - name: worker-1 works again (prompt_submit)
+    run: printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"'"$SID"'","cwd":"'"$E2E_ROOT"'","prompt":"go"}' | jonggrang hook --agent claude prompt_submit
+    as: worker-1
+  - name: three prompts to the busy agent queue; list; cancel the second; send the third now
+    run: |
+      $OP --out "$E2E_SANDBOX/q" -- $SRV --mode control <<EOF
+      agent_prompt {"agent": "worker-1", "text": "qone-$E2E_ID"}
+      agent_prompt {"agent": "worker-1", "text": "qtwo-$E2E_ID"}
+      agent_prompt {"agent": "worker-1", "text": "qthree-$E2E_ID"}
+      agent_prompt_list {"agent": "worker-1"}
+      EOF
+    expect: '(?s)<<< 1 ok.*<<< 2 ok.*<<< 3 ok.*<<< 4 ok'
+    timeout: 60
+  - run: cat "$E2E_SANDBOX/q/1-agent_prompt.txt"
+    expect: '(?s)"position": 1,\s*"queued": true,\s*"queued_id": (\d+)'
+    save: Q1
+  - run: cat "$E2E_SANDBOX/q/2-agent_prompt.txt"
+    expect: '(?s)"position": 2,\s*"queued": true,\s*"queued_id": (\d+)'
+    save: Q2
+  - run: cat "$E2E_SANDBOX/q/3-agent_prompt.txt"
+    expect: '(?s)"position": 3,\s*"queued": true,\s*"queued_id": (\d+)'
+    save: Q3
+  - name: agent_prompt_list has all three in order
+    run: cat "$E2E_SANDBOX/q/4-agent_prompt_list.txt"
+    expect: '(?s)qone-${E2E_ID}.*qtwo-${E2E_ID}.*qthree-${E2E_ID}'
+  - name: nothing typed while it works
+    run: cat "$TTY"
+    not_expect: 'q(one|two|three)-${E2E_ID}'
+  - name: cancel the second, send the third now
+    run: |
+      $OP --out "$E2E_SANDBOX/q2" -- $SRV --mode control <<EOF
+      agent_prompt_cancel {"id": $Q2}
+      agent_prompt_send_now {"id": $Q3}
+      agent_prompt_list {"agent": "worker-1"}
+      EOF
+    expect: '(?s)"cancelled": true.*<<< 1 ok.*"sent_now": true.*<<< 2 ok.*<<< 3 ok'
+    timeout: 60
+  - name: send_now is typed while the agent still works
+    wait: cat "$TTY"
+    expect: 'qthree-${E2E_ID}'
+    timeout: 30
+  - name: the first still waits (the agent works); the cancelled one is gone
+    run: |
+      cat "$TTY"
+      $OP -- $SRV --mode read-only <<EOF
+      agent_prompt_list {"agent": "worker-1"}
+      EOF
+    expect: 'qone-${E2E_ID}'
+    not_expect: 'qtwo-${E2E_ID}|(?s)qone-${E2E_ID}.*qone-${E2E_ID}'
+  - name: the turn ends (Stop) - idle
+    run: printf '%s' '{"hook_event_name":"Stop","session_id":"'"$SID"'","cwd":"'"$E2E_ROOT"'","last_assistant_message":"ok"}' | jonggrang hook --agent claude stop
+    as: worker-1
+  - name: the queued prompt is delivered once the agent is idle
+    wait: cat "$TTY"
+    expect: 'qone-${E2E_ID}'
+    timeout: 60
+  - name: another turn with a fourth prompt queued and delivered on idle
+    run: |
+      printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"'"$SID"'","cwd":"'"$E2E_ROOT"'","prompt":"qone"}' | jonggrang hook --agent claude prompt_submit
+      $OP -- $SRV --mode control <<EOF
+      agent_prompt {"agent": "worker-1", "text": "qfour-$E2E_ID"}
+      EOF
+      printf '%s' '{"hook_event_name":"Stop","session_id":"'"$SID"'","cwd":"'"$E2E_ROOT"'","last_assistant_message":"ok"}' | jonggrang hook --agent claude stop
+    as: worker-1
+    expect: '"queued": true'
+    timeout: 60
+  - wait: cat "$TTY"
+    expect: 'qfour-${E2E_ID}'
+    timeout: 60
+  - name: every prompt typed exactly once, the cancelled one never; the queue is empty
+    run: |
+      for w in qone qtwo qthree qfour; do printf '%s=%s\n' "$w" "$(grep -o "$w-$E2E_ID" "$TTY" | wc -l)"; done
+      $OP -- $SRV --mode read-only <<EOF
+      agent_prompt_list {"agent": "worker-1"}
+      EOF
+    expect: '(?s)qone=1\nqtwo=0\nqthree=1\nqfour=1\n.*"prompts": \[\]'
+
+  # ---- interrupt -------------------------------------------------------------------------
+  - name: agent_interrupt presses esc in worker-1's pane
+    run: |
+      : > "$TTY"
+      $OP -- $SRV --mode control <<EOF
+      agent_interrupt {"agent": "worker-1"}
+      EOF
+    expect: '(?s)"interrupted": true.*"name": "worker-1"'
+    timeout: 60
+  - wait: cat "$TTY"
+    expect: '<esc>'
+    timeout: 20
+
+  # ---- harness_status ------------------------------------------------------------------------
+  - name: harness_status - the fake claude with its version, logged in by presence only
+    # opencode's login file is under XDG_DATA_HOME: keep it in the sandbox too.
+    # The other fakes don't answer --version: each costs harness_status its 5 s timeout.
+    env: {XDG_DATA_HOME: '${E2E_SANDBOX}/data'}
+    run: |
+      $OP --out "$E2E_SANDBOX/h" -- $SRV --mode read-only <<EOF
+      harness_status {}
+      host_info {}
+      EOF
+    expect: '(?s)"harness": "claude",.*"installed": true'
+    not_expect: 'canary-cred'
+    timeout: 60
+  - run: >-
+      python3 -c 'import json,sys; t=open(sys.argv[1]).read().rsplit("\n<<<",1)[0];
+      [print(h["harness"], h["installed"], h["logged_in"], h["path"], h["version"], h["how"], sep="|") for h in json.loads(t)["harnesses"]]'
+      "$E2E_SANDBOX/h/1-harness_status.txt"
+    expect: '(?m)^claude\|True\|True\|${E2E_SANDBOX}/bin/claude\|9\.8\.7-e2e \(Claude Code\)\|credential file ${CLAUDE_CONFIG_DIR}/\.credentials\.json$'
+  - run: >-
+      python3 -c 'import json,sys; t=open(sys.argv[1]).read().rsplit("\n<<<",1)[0];
+      [print(h["harness"], h["logged_in"], sep="|") for h in json.loads(t)["harnesses"]]'
+      "$E2E_SANDBOX/h/1-harness_status.txt"
+    expect: '(?m)^codex\|False$'
+  - name: host_info summarizes the harnesses
+    run: cat "$E2E_SANDBOX/h/2-host_info.txt"
+    expect: '(?s)"harnesses": \[.*"harness": "claude"'
+
+  # ---- lead to lead across two projects ------------------------------------------------------
+  - name: the sandbox's lead messages other's lead
+    run: jonggrang link send --root "$OTHER" lead "hello-other-${E2E_ID}"
+    as: lead
+  - run: cd "$OTHER" && unset JG_ROOT && JG_AGENT=lead JG_ROLE=lead jonggrang link inbox
+    expect: 'From "lead@repo":\s*hello-other-${E2E_ID}'
+  - name: other's lead answers back
+    run: cd "$OTHER" && unset JG_ROOT && JG_AGENT=lead JG_ROLE=lead jonggrang link send --root "$E2E_ROOT" lead "hello-back-${E2E_ID}"
+  - name: it reaches the sandbox's running lead (the board types it into its pane)
+    pane: {agent: lead}
+    expect: 'From "lead@other":\s*hello-back-${E2E_ID}'
+    timeout: 30
+teardown:
+  - run: jonggrang down --yes; true
