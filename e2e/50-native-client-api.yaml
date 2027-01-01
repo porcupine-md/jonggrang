@@ -188,7 +188,7 @@ steps:
   # ---- initialize, host_info, pane_list ---------------------------------------------
   - name: over iroh, initialize grants full and offers push; host_info
     run: env $C "$EX/native" "$M" "$E2E_ROOT" info
-    expect: '(?s)transport=iroh\ngrant mode=full session=${E2E_SESSION} device=nc-iroh.*\npush=true\ntools=\d+\nhost_info \{.*"mode":"full".*"os":"\w+"'
+    expect: '(?s)transport=iroh\ngrant mode=full session=${E2E_SESSION} device=nc-iroh.*\npush=true\npane_stream=true\ntools=\d+\nhost_info \{.*"mode":"full".*"os":"\w+"'
     timeout: 30
   - name: over lite, initialize grants read-only
     run: env $L "$EX/native" "$LM" "$E2E_ROOT" info

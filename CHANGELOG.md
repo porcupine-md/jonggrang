@@ -7,6 +7,99 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.52.0] - 2027-01-01
+
+An operator client now sees what an agent is asking and what it is doing
+(the real answer options, the tool call behind a prompt, the last tool
+used, the live model and permission mode), can answer lease requests and
+read a task's commit and gate result, and gets concurrent calls, pushed
+events and pane streams over stdio, with stdio transports in the Rust,
+TypeScript and Python SDKs. The operator protocol version did not
+change: the new tools, fields, methods and events are additions.
+
+### Added
+
+- `needs_input` carries `kind` (`permission`, `question` or
+  `trust_folder`), `tool` and `target` (from the agent's last
+  PreToolUse: e.g. `Bash` and the command's first line, redacted and
+  capped), `options: [{key, label}]` with `options_source: "pane" |
+  "fallback"`, and `dialog`. The board's pane scan reads the real rows
+  of the prompt (four for Claude Code's Bash prompt, including No) and
+  detects startup dialogs such as Claude Code's trust-folder prompt,
+  which produced no `needs_input` before. `answer_keys` stays, deprecated,
+  as the keys of `options`. In `team_status` and `agent.state` events.
+- Operator API: lease requests. `lease_requests {project?}` (read-only)
+  lists the open requests; `lease_release {task, glob, commit?}` releases
+  a lease for its holder with the agent-side rules (files the task
+  touched are refused unless `commit: true`, which asks a confirm);
+  `lease_keep {request_id, reason}` declines and tells the requester.
+  Events `lease.requested`, `lease.released`, `lease.kept`.
+- Operator API: task detail. `team_status` tasks gain `claimed_at`,
+  `commit` and `files` (count of touched files); `task_get` gains
+  `commit` and `gate {passed, at, summary}` (the last gate run).
+- Agent activity: `last_tool {name, input_summary, at, added, removed}`
+  from the hooks of every harness (line counts for edit/write tools), in
+  `team_status` agents and every `agent.state` event; a tool call alone
+  pushes `agent.state` at most once a second per agent.
+- Live model: `model` in `team_status` and `agent.state` follows the
+  model the agent really runs (after `/model`, read from its transcript),
+  with `launch_model` kept separately, and `context_budget` and the
+  watchdog thresholds follow it. New `permission_mode` (Claude Code's
+  `default` / `acceptEdits` / `plan` / `bypassPermissions`, from its hook
+  payload; null for other harnesses). A change pushes `agent.state`.
+- Stdio operator (`jonggrang mcp --operator`): requests are answered
+  concurrently (8 workers, replies matched by id, writes serialized per
+  project), so a pending `events_wait` no longer blocks other calls;
+  `notifications/cancelled` ends a pending `events_wait`.
+  `events/subscribe` pushes work over stdio, and new `pane/subscribe`,
+  `pane/unsubscribe` and `pane/output` notifications (snapshot, data,
+  resize, exit, lagged, error) stream a pane, advertised as the
+  experimental capability `jonggrang/pane`. The e2e scenario
+  `native-client-api` runs the stdio path.
+- SDKs: a stdio transport that spawns `jonggrang mcp --operator` in Rust
+  (`Operator::stdio`, `OperatorCommand`, feature `stdio`, on by default;
+  `Operator::pane_stream`), TypeScript (Node only) and Python (asyncio),
+  with the same push events and pane-stream API as their other
+  transports.
+- `agent_transcript` reads Pi agents' session logs; `harness_status`
+  reports `transcript: true` for Pi.
+
+### Changed
+
+- `task_split`: tasks that depend on the split task (and are not done or
+  cancelled) now also wait for its new parts, so a release task can no
+  longer start before split-off work lands. Recorded as a
+  `task.deps_added` event and named in the split reply and the lead's
+  board line.
+- The operator's `task_list` answers `[]` when there are no tasks,
+  instead of the text "no tasks" (the agent-side tool keeps the text).
+
+### Docs
+
+- [Peers](docs/peers.md) and [Tunnel](docs/tunnel.md) rewritten as user
+  documentation; their design material moved to published
+  [design notes](docs/design/README.md).
+- Every page swept for stale planning and status wording, cross-links
+  fixed, and the illustrations corrected (the peers diagrams no longer
+  say "planned" or show a `--transport` flag that does not exist).
+- The README is a short front page linking to docs/, and the
+  jonggrang.dev landing page was refreshed.
+- [Agents](docs/agents.md), [Operator MCP](docs/operator-mcp.md),
+  [Protocol](docs/protocol.md), [SDKs](docs/sdk.md) and
+  [Agent transcripts](docs/transcript.md) cover the above.
+
+### Known limits
+
+- opencode transcripts stay `supported: false`: opencode keeps sessions
+  in a SQLite schema that changes too often to read reliably.
+- Pane-read options arrive a board round after the hook, so a client
+  sees a `fallback` `agent.state` first; without a running board they
+  stay `fallback`.
+- A new live model shows after the first assistant turn on it.
+  `status --json` still shows the launch model.
+- A cancelled call other than `events_wait` still runs to the end; only
+  its reply is dropped.
+
 ## [0.51.0] - 2027-01-01
 
 One operator connection now reaches the panes of every candi session in
@@ -1920,6 +2013,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.52.0]: https://github.com/porcupine-md/jonggrang/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/porcupine-md/jonggrang/compare/v0.50.0...v0.51.0
 [0.50.0]: https://github.com/porcupine-md/jonggrang/compare/v0.49.0...v0.50.0
 [0.49.0]: https://github.com/porcupine-md/jonggrang/compare/v0.48.0...v0.49.0
