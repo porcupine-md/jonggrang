@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 500" width="1100" height="500" role="img" aria-labelledby="t d">
+  <title id="t">The tunnel: a paired device drives the host, one way</title>
+  <desc id="d">On the host, jonggrang tunnel up runs a daemon that owns an iroh endpoint. A device that paired with it (tunnel join) connects over iroh: QUIC between two public keys, direct after hole punching or mDNS on the LAN, otherwise through a relay that sees only ciphertext. No sshd, open port or public address is needed on the host. The daemon checks the device's key and mode in devices.json and serves streams by kind: attach (candi, term), commands (exec), port forwarding and local MCP (fwd), file copy, ssh to the host's sshd (mode full), and the operator MCP. Embedded devices reach the operator stream over the lite transport on the LAN or a VPN. The host cannot drive the device over this pairing; for that, pair the other way or use Peers.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#dc2626"/></marker>
+    <style>
+      text{font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;fill:#0f172a}
+      .h{font-size:15px;font-weight:700}
+      .k{font-size:13px;font-weight:700}
+      .s{font-size:12px;fill:#334155}
+      .m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;fill:#334155}
+      .l{stroke:#475569;stroke-width:1.6;fill:none}
+      .d{stroke:#475569;stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+      .x{stroke:#dc2626;stroke-width:1.6;fill:none;stroke-dasharray:6 4}
+      .red{fill:#b91c1c}
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1100" height="500" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="550" y="30" class="h" text-anchor="middle">A paired device drives the host over iroh: no sshd, no open port on the host</text>
+
+  <!-- device -->
+  <rect x="20" y="52" width="300" height="330" rx="12" fill="#ffffff" stroke="#0284c7" stroke-width="1.6"/>
+  <text x="38" y="78" class="h">Device (your laptop)</text>
+  <text x="38" y="96" class="m">tunnel join &lt;ticket&gt; --name box</text>
+  <rect x="40" y="112" width="260" height="196" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="56" y="136" class="m">jonggrang attach --remote box</text>
+  <text x="56" y="160" class="m">ssh box · scp · rsync · git</text>
+  <text x="56" y="184" class="m">tunnel forward box -L / -R</text>
+  <text x="56" y="208" class="m">tunnel cp f box:~/proj/</text>
+  <text x="56" y="232" class="m">tunnel connect box --operator</text>
+  <text x="56" y="254" class="s">(any MCP client, the SDKs)</text>
+  <text x="56" y="284" class="s">device.key · machines.json</text>
+  <rect x="40" y="322" width="260" height="46" rx="10" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="56" y="342" class="k">Lite device (ESP32, SDKs)</text>
+  <text x="56" y="358" class="s">TCP / WebSocket + Noise, LAN or VPN</text>
+
+  <!-- iroh -->
+  <rect x="380" y="132" width="300" height="118" rx="10" fill="#ecfdf5" stroke="#16a34a"/>
+  <text x="396" y="156" class="k">iroh: QUIC between two keys</text>
+  <text x="396" y="178" class="s">direct after hole punching,</text>
+  <text x="396" y="196" class="s">found on the LAN by mDNS,</text>
+  <text x="396" y="214" class="s">else a relay (sees only ciphertext)</text>
+  <text x="396" y="236" class="m">one ALPN per stream kind</text>
+  <line x1="300" y1="190" x2="376" y2="190" class="l" marker-end="url(#a)"/>
+  <line x1="680" y1="190" x2="756" y2="190" class="l" marker-end="url(#a)"/>
+  <path d="M300 345 H720 V300 H756" class="d" marker-end="url(#a)"/>
+  <text x="530" y="336" class="m" text-anchor="middle">tunnel up --lite (operator stream only)</text>
+
+  <!-- host -->
+  <rect x="740" y="52" width="340" height="330" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="758" y="78" class="h">Host (runs the teams)</text>
+  <text x="758" y="96" class="m">tunnel up · tunnel pair</text>
+  <rect x="760" y="112" width="300" height="62" rx="10" fill="#fef3c7" stroke="#d97706"/>
+  <text x="776" y="136" class="k">tunnel daemon</text>
+  <text x="776" y="156" class="s">checks the key + mode in devices.json</text>
+  <rect x="760" y="190" width="300" height="176" rx="10" fill="#ede9fe" stroke="#7c3aed"/>
+  <text x="776" y="214" class="k">streams, by the device's mode</text>
+  <text x="776" y="238" class="s">attach: candi, term</text>
+  <text x="776" y="258" class="s">commands: exec (jonggrang only in control)</text>
+  <text x="776" y="278" class="s">forwarding + local MCP: fwd</text>
+  <text x="776" y="298" class="s">file copy and file drops</text>
+  <text x="776" y="318" class="s">ssh to this host's sshd (full)</text>
+  <text x="776" y="338" class="s">operator MCP (every mode)</text>
+  <text x="776" y="358" class="s">read-only · control · full</text>
+  <line x1="910" y1="174" x2="910" y2="188" class="l" marker-end="url(#a)"/>
+
+  <!-- blocked direction -->
+  <path d="M910 382 V430 H170 V386" class="x" marker-end="url(#r)"/>
+  <circle cx="540" cy="430" r="13" fill="#fee2e2" stroke="#dc2626" stroke-width="1.8"/>
+  <path d="M533 423 L547 437 M547 423 L533 437" stroke="#dc2626" stroke-width="2.2"/>
+  <text x="550" y="462" class="k red" text-anchor="middle">The host cannot drive the device over this pairing</text>
+  <text x="550" y="482" class="s" text-anchor="middle">For the other direction, pair the other way; for messages and delegated tasks between servers, use Peers.</text>
+</svg>
