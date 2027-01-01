@@ -15,9 +15,14 @@ SPEC_FORMAT = 1
 # name -> (result is JSON, takes project, python argument -> wire key)
 TOOLS: Dict[str, Any] = {
     'agent_add': (True, True, {'effort': 'effort', 'harness': 'harness', 'model': 'model', 'name': 'name', 'project': 'project', 'role': 'role'}),
-    'agent_prompt': (True, True, {'agent': 'agent', 'project': 'project', 'text': 'text', 'wait': 'wait'}),
+    'agent_interrupt': (True, True, {'agent': 'agent', 'project': 'project'}),
+    'agent_prompt': (True, True, {'agent': 'agent', 'answer': 'answer', 'project': 'project', 'queue': 'queue', 'text': 'text', 'wait': 'wait'}),
+    'agent_prompt_cancel': (True, True, {'id': 'id', 'project': 'project'}),
+    'agent_prompt_list': (True, True, {'agent': 'agent', 'project': 'project'}),
+    'agent_prompt_send_now': (True, True, {'id': 'id', 'interrupt': 'interrupt', 'project': 'project'}),
     'agent_restart': (True, True, {'agent': 'agent', 'project': 'project'}),
     'agent_stop': (True, True, {'agent': 'agent', 'project': 'project'}),
+    'agent_transcript': (True, True, {'after': 'after', 'agent': 'agent', 'limit': 'limit', 'project': 'project'}),
     'autostart_status': (True, False, {}),
     'board_hide': (True, True, {'project': 'project'}),
     'board_show': (True, True, {'project': 'project'}),
@@ -40,6 +45,7 @@ TOOLS: Dict[str, Any] = {
     'git_status': (True, True, {'project': 'project'}),
     'git_unstage': (True, True, {'paths': 'paths', 'project': 'project'}),
     'grep': (True, True, {'fixed': 'fixed', 'ignore_case': 'ignore_case', 'max': 'max', 'path': 'path', 'pattern': 'pattern', 'project': 'project'}),
+    'harness_status': (True, False, {}),
     'host_info': (True, False, {}),
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
@@ -117,6 +123,15 @@ class AgentAddParams(_AgentAddParamsRequired, total=False):
     role: str
 
 
+class _AgentInterruptParamsRequired(TypedDict):
+    agent: str
+
+
+class AgentInterruptParams(_AgentInterruptParamsRequired, total=False):
+    """Parameters of ``agent_interrupt``."""
+    project: str
+
+
 class _AgentPromptParamsRequired(TypedDict):
     agent: str
     text: str
@@ -124,8 +139,39 @@ class _AgentPromptParamsRequired(TypedDict):
 
 class AgentPromptParams(_AgentPromptParamsRequired, total=False):
     """Parameters of ``agent_prompt``."""
+    answer: bool
     project: str
+    queue: bool
     wait: int
+
+
+class _AgentPromptCancelParamsRequired(TypedDict):
+    id: int
+
+
+class AgentPromptCancelParams(_AgentPromptCancelParamsRequired, total=False):
+    """Parameters of ``agent_prompt_cancel``."""
+    project: str
+
+
+class _AgentPromptListParamsRequired(TypedDict):
+    pass
+
+
+class AgentPromptListParams(_AgentPromptListParamsRequired, total=False):
+    """Parameters of ``agent_prompt_list``."""
+    agent: str
+    project: str
+
+
+class _AgentPromptSendNowParamsRequired(TypedDict):
+    id: int
+
+
+class AgentPromptSendNowParams(_AgentPromptSendNowParamsRequired, total=False):
+    """Parameters of ``agent_prompt_send_now``."""
+    interrupt: bool
+    project: str
 
 
 class _AgentRestartParamsRequired(TypedDict):
@@ -143,6 +189,17 @@ class _AgentStopParamsRequired(TypedDict):
 
 class AgentStopParams(_AgentStopParamsRequired, total=False):
     """Parameters of ``agent_stop``."""
+    project: str
+
+
+class _AgentTranscriptParamsRequired(TypedDict):
+    agent: str
+
+
+class AgentTranscriptParams(_AgentTranscriptParamsRequired, total=False):
+    """Parameters of ``agent_transcript``."""
+    after: str
+    limit: int
     project: str
 
 
@@ -379,6 +436,14 @@ class GrepParams(_GrepParamsRequired, total=False):
     max: int
     path: str
     project: str
+
+
+class _HarnessStatusParamsRequired(TypedDict):
+    pass
+
+
+class HarnessStatusParams(_HarnessStatusParamsRequired, total=False):
+    """Parameters of ``harness_status``."""
 
 
 class _HostInfoParamsRequired(TypedDict):
@@ -965,24 +1030,109 @@ class AsyncTools:
         """
         return await self._tool('agent_add', {'effort': effort, 'harness': harness, 'model': model, 'name': name, 'project': project, 'role': role}, True, True)
 
-    async def agent_prompt(self, agent: str, text: str, *, project: Optional[str] = None, wait: Optional[int] = None) -> Any:
-        """Send a prompt to an agent of a project (typed once it waits idle at its prompt;
-        never into a dialog or a busy agent).
+    async def agent_interrupt(self, agent: str, *, project: Optional[str] = None) -> Any:
+        """Interrupt an agent: press esc in its pane (as pane_keys esc), which stops a
+        running turn. Its task and session are kept.
 
         Args:
             agent: Agent name or id.
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
+
+        Returns: `{interrupted: true, agent, name, pane}`: esc was pressed in the
+        agent's pane.
+
+        Modes: control, full.
+        Errors: no agent <name> in this project; agent <name> has no pane (gone or not
+        started)
+        """
+        return await self._tool('agent_interrupt', {'agent': agent, 'project': project}, True, True)
+
+    async def agent_prompt(self, agent: str, text: str, *, answer: Optional[bool] = None, project: Optional[str] = None, queue: Optional[bool] = None, wait: Optional[int] = None) -> Any:
+        """Send a prompt to an agent of a project (typed once it waits idle at its prompt;
+        never into a dialog or a busy agent). With `queue` (the default while the agent
+        is working or waiting on a question) it goes into the project's prompt queue
+        instead and the board types it once the agent is idle: the result names its
+        queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now).
+
+        Args:
+            agent: Agent name or id.
+            answer: With queue: it answers the agent's question, so it is also delivered
+                while the agent needs input. Default false.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            queue: Queue it for delivery when the agent is idle. Default: true while the
+                agent is working or needs input, else false (typed now).
             text: The prompt.
             wait: Seconds to wait for a starting agent. Default 20.
 
-        Returns: The `jonggrang pane prompt --json` document: `pane_id`, `prompted`
-        (true) and `via`, how the prompt was delivered.
+        Returns: Typed now (queue false): the `jonggrang pane prompt --json` document:
+        `pane_id`, `prompted` (true) and `via`, how the prompt was delivered. Queued
+        (queue true, the default while the agent is working or needs input): `{queued:
+        true, queued_id, position, agent, name}`: the prompt's id in the project's
+        prompt queue and its 1-based place there; the board types it once the agent is
+        idle (events `agent.prompt` follow it: queued, delivered, cancelled, dropped).
 
         Modes: control, full.
-        Errors: wait must be a whole number of seconds
+        Errors: wait must be a whole number of seconds; queue must be true or false; no
+        agent <name> in this project; an empty prompt
         """
-        return await self._tool('agent_prompt', {'agent': agent, 'project': project, 'text': text, 'wait': wait}, True, True)
+        return await self._tool('agent_prompt', {'agent': agent, 'answer': answer, 'project': project, 'queue': queue, 'text': text, 'wait': wait}, True, True)
+
+    async def agent_prompt_cancel(self, id: int, *, project: Optional[str] = None) -> Any:
+        """Cancel a queued prompt (refused once its delivery started).
+
+        Args:
+            id: The queued prompt's id (agent_prompt's queued_id).
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{cancelled: true, prompt}`: the prompt (agent_prompt_list's shape)
+        with status cancelled.
+
+        Modes: control, full.
+        Errors: missing required argument `id`; id must be a whole number; prompt <id>
+        is <status>, not queued: nothing to cancel
+        """
+        return await self._tool('agent_prompt_cancel', {'id': id, 'project': project}, True, True)
+
+    async def agent_prompt_list(self, *, agent: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """Prompts waiting in a project's prompt queue (agent_prompt to a busy agent), in
+        delivery order: one agent's or every agent's.
+
+        Args:
+            agent: Only this agent (name or id).
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, prompts}`: the waiting (queued) prompts in delivery order,
+        one agent's or every agent's: `{id, agent, name, sender, body, answer, now,
+        interrupt, status, position, created_at, updated_at, delivered_at, note}`.
+
+        Modes: read-only, control, full.
+        Errors: no agent <name> in this project
+        """
+        return await self._tool('agent_prompt_list', {'agent': agent, 'project': project}, True, True)
+
+    async def agent_prompt_send_now(self, id: int, *, interrupt: Optional[bool] = None, project: Optional[str] = None) -> Any:
+        """Deliver a queued prompt at once: it goes first in its agent's queue and is typed
+        on the board's next round whatever the agent's state; `interrupt: true` presses
+        esc first (stops a running turn).
+
+        Args:
+            id: The queued prompt's id.
+            interrupt: Press esc before typing it. Default false.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{sent_now: true, prompt}`: the prompt, now first in its agent's queue
+        (`now: true`); the board types it on its next round whatever the agent's state.
+
+        Modes: control, full.
+        Errors: missing required argument `id`; id must be a whole number; interrupt
+        must be true or false; prompt <id> is <status>, not queued
+        """
+        return await self._tool('agent_prompt_send_now', {'id': id, 'interrupt': interrupt, 'project': project}, True, True)
 
     async def agent_restart(self, agent: str, *, project: Optional[str] = None) -> Any:
         """Re-spawn a gone agent with the same id, name, harness and role; a task it holds
@@ -1014,6 +1164,38 @@ class AsyncTools:
         Modes: control, full.
         """
         return await self._tool('agent_stop', {'agent': agent, 'project': project}, True, True)
+
+    async def agent_transcript(self, agent: str, *, after: Optional[str] = None, limit: Optional[int] = None, project: Optional[str] = None) -> Any:
+        """One page of an agent's transcript (its harness's session log) as events: user,
+        assistant, tool_use, tool_result, permission_request, system. Pass the returned
+        cursor back as `after` for what came next; events kind `agent.transcript`
+        (events_wait, events/subscribe) say when there is more. A harness without a
+        readable log (pi, opencode, …) gives supported: false, not an error.
+
+        Args:
+            after: Cursor from an earlier call (`<offset>.<skip>`); omitted: from the
+                start.
+            agent: Agent name or id.
+            limit: Most events to return (1..1000). Default 200.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{agent, name, harness, supported, events, cursor, last_id, more,
+        reset}`: one page of the agent's transcript. events: `{id, ts, kind, text,
+        truncated?}` plus per kind: tool_use `name, input_summary`; tool_result `ok,
+        summary`; permission_request `text`; kinds user, assistant and system carry only
+        text. id is stable across reads. cursor: pass it back as `after` for the next
+        page; more: the limit cut this page short; reset: the log was rewritten and this
+        page restarted from its start. supported false: the harness keeps no log
+        jonggrang reads (pi, opencode, …; events empty). A log that does not exist yet
+        gives no events with supported true. Text is redacted and capped (4 KiB per
+        event, 200 bytes per summary).
+
+        Modes: read-only, control, full.
+        Errors: no agent <name> in this project; after must be a cursor agent_transcript
+        returned (`<offset>.<skip>`); limit must be a whole number
+        """
+        return await self._tool('agent_transcript', {'after': after, 'agent': agent, 'limit': limit, 'project': project}, True, True)
 
     async def autostart_status(self) -> Any:
         """The autostart user service (`jonggrang autostart status --json`): installed, the
@@ -1472,18 +1654,40 @@ class AsyncTools:
         """
         return await self._tool('grep', {'fixed': fixed, 'ignore_case': ignore_case, 'max': max, 'path': path, 'pattern': pattern, 'project': project}, True, True)
 
+    async def harness_status(self) -> Any:
+        """The agent harnesses on the host (claude, codex, pi, opencode): installed, path,
+        version and whether it is logged in, decided only from the presence of its
+        credential file or keychain entry (never its contents).
+
+        Returns: `{harnesses: [{harness, installed, path, version, logged_in, how,
+        transcript}]}` for claude, codex, pi and opencode: path on $PATH or null;
+        version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes;
+        null when it fails); logged_in true, false or "unknown", decided only from the
+        presence of the harness's credential file (claude `~/.claude/.credentials.json`
+        or Claude Code's macOS keychain entry, codex `~/.codex/auth.json`, pi
+        `~/.pi/agent/auth.json`, opencode `~/.local/share/opencode/auth.json`; contents
+        are never read; without one: false for claude and codex, "unknown" for pi and
+        opencode, which may use API keys from the environment); how: what decided it;
+        transcript: agent_transcript can read its log.
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('harness_status', {}, True, False)
+
     async def host_info(self) -> Any:
         """The host this operator runs on: host name, jonggrang version and binary path, OS
-        and architecture, system uptime, and (control and full mode) the names of the
-        tunnel devices paired with it.
+        and architecture, system uptime, the agent harnesses (installed, logged in;
+        harness_status has more), and (control and full mode) the names of the tunnel
+        devices paired with it.
 
-        Returns: `{host, version, path, os, arch, uptime_secs, mode, device?,
+        Returns: `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?,
         paired_devices?}`: the host's name, its jonggrang version, `path`: the running
         jonggrang binary (canonical absolute path; `null` where the OS does not tell),
         OS and architecture, system uptime in seconds (`null` where the OS does not
-        tell), the operator's mode; in control and full mode also this tunnel device
-        (`device`, when the call comes over the tunnel) and the names of the other
-        paired devices.
+        tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]`
+        (no version: no command is run), the operator's mode; in control and full mode
+        also this tunnel device (`device`, when the call comes over the tunnel) and the
+        names of the other paired devices.
 
         Modes: read-only, control, full.
         """
@@ -2462,11 +2666,15 @@ class AsyncTools:
         context_used × context_budget, as `jonggrang status --json`) and context_budget
         (the tokens that count as 100 %), both null when unknown (no report yet, or a
         harness other than claude), pane: its candi pane id or null, task: its current
-        (claimed, running or waiting) task or null, last_seen unix seconds, usage:
-        `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its
-        tasks, or null before any was recorded; cost_usd null when the harness gives no
-        cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
-        review_list shows them.
+        (claimed, running or waiting) task or null, last_seen unix seconds, state:
+        working, needs_input, idle, blocked or failed from its harness hooks (null
+        before any report), state_since: unix seconds it entered that state,
+        needs_input: `{text, answer_keys}` while state is needs_input (the question and
+        the keys that answer a permission prompt, e.g. 1/2/3 or y/n; empty for a free-
+        form question), else null, usage: `{input, output, cache_read, cache_write,
+        tokens, cost_usd}` summed over its tasks, or null before any was recorded;
+        cost_usd null when the harness gives no cost), leases (glob, task, holder) and
+        approvals: tasks awaiting approval as review_list shows them.
 
         Modes: read-only, control, full.
         """
@@ -2588,24 +2796,109 @@ class SyncTools:
         """
         return self._run(self._op.agent_add(effort=effort, harness=harness, model=model, name=name, project=project, role=role))
 
-    def agent_prompt(self, agent: str, text: str, *, project: Optional[str] = None, wait: Optional[int] = None) -> Any:
-        """Send a prompt to an agent of a project (typed once it waits idle at its prompt;
-        never into a dialog or a busy agent).
+    def agent_interrupt(self, agent: str, *, project: Optional[str] = None) -> Any:
+        """Interrupt an agent: press esc in its pane (as pane_keys esc), which stops a
+        running turn. Its task and session are kept.
 
         Args:
             agent: Agent name or id.
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
+
+        Returns: `{interrupted: true, agent, name, pane}`: esc was pressed in the
+        agent's pane.
+
+        Modes: control, full.
+        Errors: no agent <name> in this project; agent <name> has no pane (gone or not
+        started)
+        """
+        return self._run(self._op.agent_interrupt(agent=agent, project=project))
+
+    def agent_prompt(self, agent: str, text: str, *, answer: Optional[bool] = None, project: Optional[str] = None, queue: Optional[bool] = None, wait: Optional[int] = None) -> Any:
+        """Send a prompt to an agent of a project (typed once it waits idle at its prompt;
+        never into a dialog or a busy agent). With `queue` (the default while the agent
+        is working or waiting on a question) it goes into the project's prompt queue
+        instead and the board types it once the agent is idle: the result names its
+        queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now).
+
+        Args:
+            agent: Agent name or id.
+            answer: With queue: it answers the agent's question, so it is also delivered
+                while the agent needs input. Default false.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            queue: Queue it for delivery when the agent is idle. Default: true while the
+                agent is working or needs input, else false (typed now).
             text: The prompt.
             wait: Seconds to wait for a starting agent. Default 20.
 
-        Returns: The `jonggrang pane prompt --json` document: `pane_id`, `prompted`
-        (true) and `via`, how the prompt was delivered.
+        Returns: Typed now (queue false): the `jonggrang pane prompt --json` document:
+        `pane_id`, `prompted` (true) and `via`, how the prompt was delivered. Queued
+        (queue true, the default while the agent is working or needs input): `{queued:
+        true, queued_id, position, agent, name}`: the prompt's id in the project's
+        prompt queue and its 1-based place there; the board types it once the agent is
+        idle (events `agent.prompt` follow it: queued, delivered, cancelled, dropped).
 
         Modes: control, full.
-        Errors: wait must be a whole number of seconds
+        Errors: wait must be a whole number of seconds; queue must be true or false; no
+        agent <name> in this project; an empty prompt
         """
-        return self._run(self._op.agent_prompt(agent=agent, project=project, text=text, wait=wait))
+        return self._run(self._op.agent_prompt(agent=agent, answer=answer, project=project, queue=queue, text=text, wait=wait))
+
+    def agent_prompt_cancel(self, id: int, *, project: Optional[str] = None) -> Any:
+        """Cancel a queued prompt (refused once its delivery started).
+
+        Args:
+            id: The queued prompt's id (agent_prompt's queued_id).
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{cancelled: true, prompt}`: the prompt (agent_prompt_list's shape)
+        with status cancelled.
+
+        Modes: control, full.
+        Errors: missing required argument `id`; id must be a whole number; prompt <id>
+        is <status>, not queued: nothing to cancel
+        """
+        return self._run(self._op.agent_prompt_cancel(id=id, project=project))
+
+    def agent_prompt_list(self, *, agent: Optional[str] = None, project: Optional[str] = None) -> Any:
+        """Prompts waiting in a project's prompt queue (agent_prompt to a busy agent), in
+        delivery order: one agent's or every agent's.
+
+        Args:
+            agent: Only this agent (name or id).
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, prompts}`: the waiting (queued) prompts in delivery order,
+        one agent's or every agent's: `{id, agent, name, sender, body, answer, now,
+        interrupt, status, position, created_at, updated_at, delivered_at, note}`.
+
+        Modes: read-only, control, full.
+        Errors: no agent <name> in this project
+        """
+        return self._run(self._op.agent_prompt_list(agent=agent, project=project))
+
+    def agent_prompt_send_now(self, id: int, *, interrupt: Optional[bool] = None, project: Optional[str] = None) -> Any:
+        """Deliver a queued prompt at once: it goes first in its agent's queue and is typed
+        on the board's next round whatever the agent's state; `interrupt: true` presses
+        esc first (stops a running turn).
+
+        Args:
+            id: The queued prompt's id.
+            interrupt: Press esc before typing it. Default false.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{sent_now: true, prompt}`: the prompt, now first in its agent's queue
+        (`now: true`); the board types it on its next round whatever the agent's state.
+
+        Modes: control, full.
+        Errors: missing required argument `id`; id must be a whole number; interrupt
+        must be true or false; prompt <id> is <status>, not queued
+        """
+        return self._run(self._op.agent_prompt_send_now(id=id, interrupt=interrupt, project=project))
 
     def agent_restart(self, agent: str, *, project: Optional[str] = None) -> Any:
         """Re-spawn a gone agent with the same id, name, harness and role; a task it holds
@@ -2637,6 +2930,38 @@ class SyncTools:
         Modes: control, full.
         """
         return self._run(self._op.agent_stop(agent=agent, project=project))
+
+    def agent_transcript(self, agent: str, *, after: Optional[str] = None, limit: Optional[int] = None, project: Optional[str] = None) -> Any:
+        """One page of an agent's transcript (its harness's session log) as events: user,
+        assistant, tool_use, tool_result, permission_request, system. Pass the returned
+        cursor back as `after` for what came next; events kind `agent.transcript`
+        (events_wait, events/subscribe) say when there is more. A harness without a
+        readable log (pi, opencode, …) gives supported: false, not an error.
+
+        Args:
+            after: Cursor from an earlier call (`<offset>.<skip>`); omitted: from the
+                start.
+            agent: Agent name or id.
+            limit: Most events to return (1..1000). Default 200.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{agent, name, harness, supported, events, cursor, last_id, more,
+        reset}`: one page of the agent's transcript. events: `{id, ts, kind, text,
+        truncated?}` plus per kind: tool_use `name, input_summary`; tool_result `ok,
+        summary`; permission_request `text`; kinds user, assistant and system carry only
+        text. id is stable across reads. cursor: pass it back as `after` for the next
+        page; more: the limit cut this page short; reset: the log was rewritten and this
+        page restarted from its start. supported false: the harness keeps no log
+        jonggrang reads (pi, opencode, …; events empty). A log that does not exist yet
+        gives no events with supported true. Text is redacted and capped (4 KiB per
+        event, 200 bytes per summary).
+
+        Modes: read-only, control, full.
+        Errors: no agent <name> in this project; after must be a cursor agent_transcript
+        returned (`<offset>.<skip>`); limit must be a whole number
+        """
+        return self._run(self._op.agent_transcript(after=after, agent=agent, limit=limit, project=project))
 
     def autostart_status(self) -> Any:
         """The autostart user service (`jonggrang autostart status --json`): installed, the
@@ -3095,18 +3420,40 @@ class SyncTools:
         """
         return self._run(self._op.grep(fixed=fixed, ignore_case=ignore_case, max=max, path=path, pattern=pattern, project=project))
 
+    def harness_status(self) -> Any:
+        """The agent harnesses on the host (claude, codex, pi, opencode): installed, path,
+        version and whether it is logged in, decided only from the presence of its
+        credential file or keychain entry (never its contents).
+
+        Returns: `{harnesses: [{harness, installed, path, version, logged_in, how,
+        transcript}]}` for claude, codex, pi and opencode: path on $PATH or null;
+        version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes;
+        null when it fails); logged_in true, false or "unknown", decided only from the
+        presence of the harness's credential file (claude `~/.claude/.credentials.json`
+        or Claude Code's macOS keychain entry, codex `~/.codex/auth.json`, pi
+        `~/.pi/agent/auth.json`, opencode `~/.local/share/opencode/auth.json`; contents
+        are never read; without one: false for claude and codex, "unknown" for pi and
+        opencode, which may use API keys from the environment); how: what decided it;
+        transcript: agent_transcript can read its log.
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.harness_status())
+
     def host_info(self) -> Any:
         """The host this operator runs on: host name, jonggrang version and binary path, OS
-        and architecture, system uptime, and (control and full mode) the names of the
-        tunnel devices paired with it.
+        and architecture, system uptime, the agent harnesses (installed, logged in;
+        harness_status has more), and (control and full mode) the names of the tunnel
+        devices paired with it.
 
-        Returns: `{host, version, path, os, arch, uptime_secs, mode, device?,
+        Returns: `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?,
         paired_devices?}`: the host's name, its jonggrang version, `path`: the running
         jonggrang binary (canonical absolute path; `null` where the OS does not tell),
         OS and architecture, system uptime in seconds (`null` where the OS does not
-        tell), the operator's mode; in control and full mode also this tunnel device
-        (`device`, when the call comes over the tunnel) and the names of the other
-        paired devices.
+        tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]`
+        (no version: no command is run), the operator's mode; in control and full mode
+        also this tunnel device (`device`, when the call comes over the tunnel) and the
+        names of the other paired devices.
 
         Modes: read-only, control, full.
         """
@@ -4085,11 +4432,15 @@ class SyncTools:
         context_used × context_budget, as `jonggrang status --json`) and context_budget
         (the tokens that count as 100 %), both null when unknown (no report yet, or a
         harness other than claude), pane: its candi pane id or null, task: its current
-        (claimed, running or waiting) task or null, last_seen unix seconds, usage:
-        `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its
-        tasks, or null before any was recorded; cost_usd null when the harness gives no
-        cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
-        review_list shows them.
+        (claimed, running or waiting) task or null, last_seen unix seconds, state:
+        working, needs_input, idle, blocked or failed from its harness hooks (null
+        before any report), state_since: unix seconds it entered that state,
+        needs_input: `{text, answer_keys}` while state is needs_input (the question and
+        the keys that answer a permission prompt, e.g. 1/2/3 or y/n; empty for a free-
+        form question), else null, usage: `{input, output, cache_read, cache_write,
+        tokens, cost_usd}` summed over its tasks, or null before any was recorded;
+        cost_usd null when the harness gives no cost), leases (glob, task, holder) and
+        approvals: tasks awaiting approval as review_list shows them.
 
         Modes: read-only, control, full.
         """

@@ -32,6 +32,7 @@ pub fn tool_defs_all() -> Vec<ToolSpec> {
     v.extend(crate::operator_candi::defs());
     v.extend(crate::operator_files::defs());
     v.extend(crate::operator_host::defs());
+    v.extend(crate::operator_agents::defs());
     v
 }
 
@@ -54,8 +55,8 @@ pub fn host_info_def() -> ToolSpec {
         def: crate::tool(
             "host_info",
             "The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, \
-             system uptime, and (control and full mode) the names of the tunnel devices paired \
-             with it.",
+             system uptime, the agent harnesses (installed, logged in; harness_status has more), \
+             and (control and full mode) the names of the tunnel devices paired with it.",
             json!({}),
             &[],
         ),
@@ -937,6 +938,7 @@ impl<'a> Operator<'a> {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "uptime_secs": uptime_secs(),
+            "harnesses": crate::operator_agents::harness_status(false),
             "mode": self.cfg.mode.as_str(),
         });
         if self.cfg.mode != Mode::ReadOnly {

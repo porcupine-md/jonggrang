@@ -135,10 +135,12 @@ pub fn defs() -> Vec<ToolSpec> {
             with_project(json!({"agent": s("Agent name or id.")})), &["agent"])),
         spec("agent_prompt", false, tool(
             "agent_prompt",
-            "Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent).",
+            "Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent). With `queue` (the default while the agent is working or waiting on a question) it goes into the project's prompt queue instead and the board types it once the agent is idle: the result names its queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now).",
             with_project(json!({
                 "agent": s("Agent name or id."),
                 "text": s("The prompt."),
+                "queue": {"type": "boolean", "description": "Queue it for delivery when the agent is idle. Default: true while the agent is working or needs input, else false (typed now)."},
+                "answer": {"type": "boolean", "description": "With queue: it answers the agent's question, so it is also delivered while the agent needs input. Default false."},
                 "wait": {"type": "integer", "description": "Seconds to wait for a starting agent. Default 20."}
             })), &["agent", "text"])),
         spec("review_list", true, tool(
@@ -206,6 +208,13 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             let root = resolve(op, args, false)?;
             let agent = req_str(args, "agent")?;
             let text = req_str(args, "text")?;
+            let queue = match crate::operator_agents::opt_bool(args, "queue")? {
+                Some(q) => q,
+                None => crate::operator_agents::busy(&root, &agent),
+            };
+            if queue {
+                return crate::operator_agents::enqueue(&Board::open(&root)?, args);
+            }
             let wait = match args.get("wait") {
                 None | Some(Value::Null) => 20,
                 Some(v) => v.as_u64().ok_or("wait must be a whole number of seconds")?,
@@ -251,6 +260,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             .or_else(|| crate::operator_candi::call(op, name, args))
             .or_else(|| crate::operator_files::call(op, name, args))
             .or_else(|| crate::operator_host::call(op, name, args))
+            .or_else(|| crate::operator_agents::call(op, name, args))
             .unwrap_or_else(|| Err(format!("unknown tool: {name}"))),
     }
 }
@@ -618,7 +628,11 @@ impl Board {
     }
 }
 
-fn board(op: &Operator, args: &Map<String, Value>, f: impl FnOnce(&Board) -> ToolOut) -> ToolOut {
+pub(crate) fn board(
+    op: &Operator,
+    args: &Map<String, Value>,
+    f: impl FnOnce(&Board) -> ToolOut,
+) -> ToolOut {
     let root = resolve(op, args, false)?;
     f(&Board::open(&root)?)
 }
@@ -628,18 +642,28 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
     let names = AgentNames::of(l);
     let tasks = l.list_tasks(None).map_err(fmt_err)?;
     let usage = agent_usage(l)?;
-    let budget = jg_hook::context_budget(l.root());
+    let states: std::collections::HashMap<String, jg_core::agentstate::AgentStateRow> = l
+        .agent_states()
+        .map_err(fmt_err)?
+        .into_iter()
+        .map(|r| (r.agent.clone(), r))
+        .collect();
     let agents: Vec<Value> = l
         .list_agents()
         .map_err(fmt_err)?
         .iter()
         .map(|a| {
             let m = l.agent_model(&a.id).unwrap_or_default();
+            let budget = jg_hook::agent_budget(l.root(), &a.id, m.model.as_deref()).tokens as f32;
             let task = tasks
                 .iter()
                 .find(|t| t.status.is_active() && t.assignee.as_deref() == Some(a.id.as_str()))
                 .map(|t| t.id.clone());
             let tokens = context_tokens(a, budget);
+            let st = states.get(&a.id);
+            let needs_input = st
+                .filter(|r| r.state == jg_core::agentstate::AgentState::NeedsInput)
+                .map(|r| json!({"text": r.detail.text, "answer_keys": r.detail.answer_keys}));
             json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "kind": a.kind,
                    "harness": a.kind, "model": m.model, "effort": m.effort,
                    "profile": m.profile, "focus": m.focus,
@@ -648,6 +672,9 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
                    "context_budget": tokens.map(|_| budget as u64),
                    "pane": a.pane_id,
                    "task": task, "last_seen": a.last_seen,
+                   "state": st.map(|r| r.state.as_str()),
+                   "state_since": st.map(|r| r.since),
+                   "needs_input": needs_input,
                    "usage": usage.get(&a.id).map(usage_json)})
         })
         .collect();

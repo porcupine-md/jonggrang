@@ -90,6 +90,12 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "autostart_status",
     "disk_status",
     "settings_get",
+    "agent_transcript",
+    "agent_prompt_list",
+    "agent_prompt_cancel",
+    "agent_prompt_send_now",
+    "agent_interrupt",
+    "harness_status",
 };
 
 static void strs(jg_jw *w, const char *key, const char *const *v)
@@ -411,12 +417,101 @@ int jg_op_agent_prompt(jg_client *c, const jg_agent_prompt_args *a, const char *
     jg_jw_open(&w, '{');
     jg_jw_kstr(&w, "agent", a->agent);
     jg_jw_kstr(&w, "text", a->text);
+    if (a->answer) {
+        jg_jw_key(&w, "answer");
+        jg_jw_bool(&w, a->answer > 0);
+    }
     jg_jw_kstr(&w, "project", a->project);
+    if (a->queue) {
+        jg_jw_key(&w, "queue");
+        jg_jw_bool(&w, a->queue > 0);
+    }
     if (a->wait || a->has_wait) {
         jg_jw_kint(&w, "wait", a->wait);
     }
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, (a && a->wait > 0 ? (uint32_t)a->wait * 1000u + 15000u : 60000u), text, len);
+}
+
+int jg_op_agent_transcript(jg_client *c, const jg_agent_transcript_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->agent) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "agent_transcript");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "agent", a->agent);
+    jg_jw_kstr(&w, "after", a->after);
+    if (a->limit || a->has_limit) {
+        jg_jw_kint(&w, "limit", a->limit);
+    }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_agent_prompt_list(jg_client *c, const jg_agent_prompt_list_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "agent_prompt_list");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "agent", a->agent);
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_agent_prompt_cancel(jg_client *c, const jg_agent_prompt_cancel_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->id) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "agent_prompt_cancel");
+    jg_jw_open(&w, '{');
+    if (a->id || a->has_id) {
+        jg_jw_kint(&w, "id", a->id);
+    }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_agent_prompt_send_now(jg_client *c, const jg_agent_prompt_send_now_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->id) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "agent_prompt_send_now");
+    jg_jw_open(&w, '{');
+    if (a->id || a->has_id) {
+        jg_jw_kint(&w, "id", a->id);
+    }
+    if (a->interrupt) {
+        jg_jw_key(&w, "interrupt");
+        jg_jw_bool(&w, a->interrupt > 0);
+    }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_agent_interrupt(jg_client *c, const jg_agent_interrupt_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->agent) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "agent_interrupt");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "agent", a->agent);
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
 }
 
 /* --- reviews --- */
@@ -1419,6 +1514,15 @@ int jg_op_settings_get(jg_client *c, const jg_settings_get_args *a, const char *
     if (a) {
         jg_jw_kstr(&w, "project", a->project);
     }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_harness_status(jg_client *c, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "harness_status");
+    jg_jw_open(&w, '{');
     jg_jw_close(&w, '}');
     return jg_call_end(c, &w, 0u, text, len);
 }

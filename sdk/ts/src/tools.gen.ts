@@ -90,7 +90,13 @@ export const TOOL_NAMES = [
   "tunnel_devices",
   "autostart_status",
   "disk_status",
-  "settings_get"
+  "settings_get",
+  "agent_transcript",
+  "agent_prompt_list",
+  "agent_prompt_cancel",
+  "agent_prompt_send_now",
+  "agent_interrupt",
+  "harness_status"
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -183,6 +189,12 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   autostart_status: { json: true, modes: ["read-only","control","full"], project: false },
   disk_status: { json: true, modes: ["read-only","control","full"], project: true },
   settings_get: { json: true, modes: ["read-only","control","full"], project: true },
+  agent_transcript: { json: true, modes: ["read-only","control","full"], project: true },
+  agent_prompt_list: { json: true, modes: ["read-only","control","full"], project: true },
+  agent_prompt_cancel: { json: true, modes: ["control","full"], project: true },
+  agent_prompt_send_now: { json: true, modes: ["control","full"], project: true },
+  agent_interrupt: { json: true, modes: ["control","full"], project: true },
+  harness_status: { json: true, modes: ["read-only","control","full"], project: false },
 };
 
 /**
@@ -476,9 +488,17 @@ export interface AgentPromptArgs {
    */
   agent: string;
   /**
+   * With queue: it answers the agent's question, so it is also delivered while the agent needs input. Default false.
+   */
+  answer?: boolean;
+  /**
    * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
    */
   project?: string;
+  /**
+   * Queue it for delivery when the agent is idle. Default: true while the agent is working or needs input, else false (typed now).
+   */
+  queue?: boolean;
   /**
    * The prompt.
    */
@@ -1537,6 +1557,94 @@ export interface SettingsGetArgs {
   project?: string;
 }
 
+/**
+ * Arguments of `agent_transcript`.
+ */
+export interface AgentTranscriptArgs {
+  /**
+   * Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start.
+   */
+  after?: string;
+  /**
+   * Agent name or id.
+   */
+  agent: string;
+  /**
+   * Most events to return (1..1000). Default 200.
+   */
+  limit?: number;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `agent_prompt_list`.
+ */
+export interface AgentPromptListArgs {
+  /**
+   * Only this agent (name or id).
+   */
+  agent?: string;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `agent_prompt_cancel`.
+ */
+export interface AgentPromptCancelArgs {
+  /**
+   * The queued prompt's id (agent_prompt's queued_id).
+   */
+  id: number;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `agent_prompt_send_now`.
+ */
+export interface AgentPromptSendNowArgs {
+  /**
+   * The queued prompt's id.
+   */
+  id: number;
+  /**
+   * Press esc before typing it. Default false.
+   */
+  interrupt?: boolean;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `agent_interrupt`.
+ */
+export interface AgentInterruptArgs {
+  /**
+   * Agent name or id.
+   */
+  agent: string;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `harness_status`.
+ */
+export interface HarnessStatusArgs {
+}
+
 /** The typed operator methods; each calls the tool of the same (snake_case) name. */
 export abstract class ToolMethods {
   /** Calls a tool and returns its result: parsed JSON when the spec says so, else the text. */
@@ -1656,7 +1764,7 @@ export abstract class ToolMethods {
    * A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.
    *
    * Tool `team_status`; modes: read-only, control, full.
-   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
+   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input: `{text, answer_keys}` while state is needs_input (the question and the keys that answer a permission prompt, e.g. 1/2/3 or y/n; empty for a free-form question), else null, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
    */
   teamStatus(args?: TeamStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("team_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1733,10 +1841,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent).
+   * Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent). With `queue` (the default while the agent is working or waiting on a question) it goes into the project's prompt queue instead and the board types it once the agent is idle: the result names its queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now).
    *
    * Tool `agent_prompt`; modes: control, full.
-   * @returns The `jonggrang pane prompt --json` document: `pane_id`, `prompted` (true) and `via`, how the prompt was delivered.
+   * @returns Typed now (queue false): the `jonggrang pane prompt --json` document: `pane_id`, `prompted` (true) and `via`, how the prompt was delivered. Queued (queue true, the default while the agent is working or needs input): `{queued: true, queued_id, position, agent, name}`: the prompt's id in the project's prompt queue and its 1-based place there; the board types it once the agent is idle (events `agent.prompt` follow it: queued, delivered, cancelled, dropped).
    */
   agentPrompt(args: AgentPromptArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("agent_prompt", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1773,10 +1881,10 @@ export abstract class ToolMethods {
   }
 
   /**
-   * The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+   * The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, the agent harnesses (installed, logged in; harness_status has more), and (control and full mode) the names of the tunnel devices paired with it.
    *
    * Tool `host_info`; modes: read-only, control, full.
-   * @returns `{host, version, path, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+   * @returns `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
    */
   hostInfo(args?: HostInfoArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("host_info", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -2400,6 +2508,66 @@ export abstract class ToolMethods {
    */
   settingsGet(args?: SettingsGetArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("settings_get", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.
+   *
+   * Tool `agent_transcript`; modes: read-only, control, full.
+   * @returns `{agent, name, harness, supported, events, cursor, last_id, more, reset}`: one page of the agent's transcript. events: `{id, ts, kind, text, truncated?}` plus per kind: tool_use `name, input_summary`; tool_result `ok, summary`; permission_request `text`; kinds user, assistant and system carry only text. id is stable across reads. cursor: pass it back as `after` for the next page; more: the limit cut this page short; reset: the log was rewritten and this page restarted from its start. supported false: the harness keeps no log jonggrang reads (pi, opencode, …; events empty). A log that does not exist yet gives no events with supported true. Text is redacted and capped (4 KiB per event, 200 bytes per summary).
+   */
+  agentTranscript(args: AgentTranscriptArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("agent_transcript", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Prompts waiting in a project's prompt queue (agent_prompt to a busy agent), in delivery order: one agent's or every agent's.
+   *
+   * Tool `agent_prompt_list`; modes: read-only, control, full.
+   * @returns `{project, prompts}`: the waiting (queued) prompts in delivery order, one agent's or every agent's: `{id, agent, name, sender, body, answer, now, interrupt, status, position, created_at, updated_at, delivered_at, note}`.
+   */
+  agentPromptList(args?: AgentPromptListArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("agent_prompt_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Cancel a queued prompt (refused once its delivery started).
+   *
+   * Tool `agent_prompt_cancel`; modes: control, full.
+   * @returns `{cancelled: true, prompt}`: the prompt (agent_prompt_list's shape) with status cancelled.
+   */
+  agentPromptCancel(args: AgentPromptCancelArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("agent_prompt_cancel", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Deliver a queued prompt at once: it goes first in its agent's queue and is typed on the board's next round whatever the agent's state; `interrupt: true` presses esc first (stops a running turn).
+   *
+   * Tool `agent_prompt_send_now`; modes: control, full.
+   * @returns `{sent_now: true, prompt}`: the prompt, now first in its agent's queue (`now: true`); the board types it on its next round whatever the agent's state.
+   */
+  agentPromptSendNow(args: AgentPromptSendNowArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("agent_prompt_send_now", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Interrupt an agent: press esc in its pane (as pane_keys esc), which stops a running turn. Its task and session are kept.
+   *
+   * Tool `agent_interrupt`; modes: control, full.
+   * @returns `{interrupted: true, agent, name, pane}`: esc was pressed in the agent's pane.
+   */
+  agentInterrupt(args: AgentInterruptArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("agent_interrupt", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * The agent harnesses on the host (claude, codex, pi, opencode): installed, path, version and whether it is logged in, decided only from the presence of its credential file or keychain entry (never its contents).
+   *
+   * Tool `harness_status`; modes: read-only, control, full.
+   * @returns `{harnesses: [{harness, installed, path, version, logged_in, how, transcript}]}` for claude, codex, pi and opencode: path on $PATH or null; version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes; null when it fails); logged_in true, false or "unknown", decided only from the presence of the harness's credential file (claude `~/.claude/.credentials.json` or Claude Code's macOS keychain entry, codex `~/.codex/auth.json`, pi `~/.pi/agent/auth.json`, opencode `~/.local/share/opencode/auth.json`; contents are never read; without one: false for claude and codex, "unknown" for pi and opencode, which may use API keys from the environment); how: what decided it; transcript: agent_transcript can read its log.
+   */
+  harnessStatus(args?: HarnessStatusArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("harness_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
 }

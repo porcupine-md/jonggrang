@@ -908,7 +908,7 @@ fn page(text: &str, offset: usize) -> String {
     all[..all.len().saturating_sub(offset)].join("\n")
 }
 
-fn pane_action(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
+pub(crate) fn pane_action(op: &Operator, name: &str, args: &Map<String, Value>) -> ToolOut {
     let sp = Space::load(op)?;
     let id = req_str(args, "pane")?;
     let p = sp.pane(op, &id)?;

@@ -102,6 +102,9 @@ pub(crate) struct Snap {
     /// project root → last ledger event seq
     seqs: BTreeMap<PathBuf, i64>,
     project_of: HashMap<String, PathBuf>,
+    /// (project root, agent id) → (end of the transcript's complete lines,
+    /// harness), for `agent.transcript`.
+    transcripts: BTreeMap<(PathBuf, String), (u64, String)>,
 }
 
 #[cfg(test)]
@@ -122,6 +125,10 @@ pub struct EventsState {
     snaps: VecDeque<(u64, Snap)>,
     /// Pane id → when its last `pane.output` went out.
     last_output: HashMap<String, Instant>,
+    /// (root, agent, recorded session value) → its located transcript.
+    located: HashMap<(PathBuf, String, String), jg_hook::transcript::TranscriptFile>,
+    /// Transcript path → (size, end of its complete lines) at the last look.
+    ends: HashMap<PathBuf, (u64, u64)>,
 }
 
 impl EventsState {
@@ -537,9 +544,107 @@ pub(crate) fn snapshot_with(
     for root in scope_roots(op, &sp) {
         let after = prev.and_then(|p| p.seqs.get(&root).copied()).unwrap_or(0);
         let seq = last_seq(&root, after);
+        transcript_ends(op, &root, &mut snap.transcripts);
         snap.seqs.insert(root, seq);
     }
     Ok(snap)
+}
+
+/// Each live agent of `root` whose transcript jonggrang can read: the end
+/// of its complete lines (the cursor `agent_transcript` would reach).
+/// Located paths and ends are cached in the operator's [`EventsState`], so
+/// a poll is one stat per agent while nothing changes.
+fn transcript_ends(
+    op: &Operator,
+    root: &std::path::Path,
+    out: &mut BTreeMap<(PathBuf, String), (u64, String)>,
+) {
+    use jg_hook::transcript;
+    use jg_proto::Ledger;
+    let Ok(l) = jg_core::SqliteLedger::open(root) else {
+        return;
+    };
+    let homes = transcript::Homes::from_env();
+    for a in l.list_agents().unwrap_or_default() {
+        if a.status == "gone" {
+            continue;
+        }
+        let Ok(Some(s)) = l.agent_session(&a.id) else {
+            continue;
+        };
+        if !crate::operator_agents::transcript_supported(&s.harness) {
+            continue;
+        }
+        let key = (root.to_path_buf(), a.id.clone(), s.value.clone());
+        let cached = op.events.borrow().located.get(&key).cloned();
+        let file = match cached {
+            Some(f) => f,
+            None => match transcript::locate(&s, &homes) {
+                Ok(f) => {
+                    op.events.borrow_mut().located.insert(key, f.clone());
+                    f
+                }
+                Err(_) => continue,
+            },
+        };
+        let Ok(len) = std::fs::metadata(&file.path).map(|m| m.len()) else {
+            continue;
+        };
+        let prev = op.events.borrow().ends.get(&file.path).copied();
+        let end = match prev {
+            Some((l0, e0)) if l0 == len => e0,
+            _ => {
+                let e = lines_end(&file.path, len).unwrap_or(match prev {
+                    Some((_, e0)) if e0 <= len => e0,
+                    _ => 0,
+                });
+                op.events
+                    .borrow_mut()
+                    .ends
+                    .insert(file.path.clone(), (len, e));
+                e
+            }
+        };
+        out.insert((root.to_path_buf(), a.id), (end, s.harness));
+    }
+}
+
+/// The byte offset just past the last `\n` of the file's first `len`
+/// bytes (reads at most its last 64 KiB); `None`: no newline there.
+fn lines_end(path: &std::path::Path, len: u64) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let start = len.saturating_sub(64 * 1024);
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = vec![0u8; (len - start) as usize];
+    f.read_exact(&mut buf).ok()?;
+    let i = buf.iter().rposition(|b| *b == b'\n')?;
+    Some(start + i as u64 + 1)
+}
+
+/// `agent.transcript` for every agent whose transcript grew (or was
+/// rewritten: `reset`) between `a` and `b`. An agent new in `b` starts now.
+pub(crate) fn transcript_events(a: &Snap, b: &Snap) -> Vec<Value> {
+    let mut out = vec![];
+    for ((root, agent), (end, harness)) in &b.transcripts {
+        let Some((from, _)) = a.transcripts.get(&(root.clone(), agent.clone())) else {
+            continue;
+        };
+        if end == from {
+            continue;
+        }
+        let mut data = json!({"harness": harness, "cursor": format!("{end}.0")});
+        if end < from {
+            data["reset"] = json!(true);
+        } else {
+            data["from"] = json!(format!("{from}.0"));
+        }
+        out.push(
+            json!({"kind": "agent.transcript", "project": root.display().to_string(),
+                        "agent": agent, "data": data}),
+        );
+    }
+    out
 }
 
 /// The project roots in scope that have a board: the session's projects
@@ -874,6 +979,7 @@ pub(crate) fn collect(
     let mut now = snapshot_with(op, Some(base), want_output)?;
     let mut events: Vec<Value> = diff(base, &now);
     events.extend(board_events(base, &now));
+    events.extend(transcript_events(base, &now));
     if let (Some(path), Some(from), Some(upto)) = (host_log(op), base.host_off, now.host_off) {
         if upto != from {
             let mine = op_projects(op);

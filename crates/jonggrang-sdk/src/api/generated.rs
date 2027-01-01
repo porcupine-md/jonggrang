@@ -10,9 +10,9 @@ use serde_json::Value;
 use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};
 #[allow(unused_imports)]
 use super::{
-    AgentLaunch, AgentStopped, BoardStatus, EventsPage, LayoutInfo, MemoryHit, MemoryView,
-    PaneList, ProjectList, PromptResult, ReviewQueue, SessionList, TabList, TaskDetail,
-    TaskSummary, TeamConfig, WorkspaceList,
+    AgentLaunch, AgentStopped, BoardStatus, EventsPage, HarnessList, LayoutInfo, MemoryHit,
+    MemoryView, PaneList, ProjectList, PromptQueue, PromptResult, ReviewQueue, SessionList,
+    TabList, TaskDetail, TaskSummary, TeamConfig, TranscriptPage, WorkspaceList,
 };
 use crate::error::Result;
 
@@ -1073,7 +1073,7 @@ impl Call<'_, AgentRestartArgs> {
     }
 }
 
-/// The arguments of `agent_prompt` (agents): Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent).
+/// The arguments of `agent_prompt` (agents): Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent). With `queue` (the default while the agent is working or waiting on a question) it goes into the project's prompt queue instead and the board types it once the agent is idle: the result names its queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AgentPromptArgs {
@@ -1081,9 +1081,15 @@ pub struct AgentPromptArgs {
     pub agent: String,
     /// The prompt.
     pub text: String,
+    /// With queue: it answers the agent's question, so it is also delivered while the agent needs input. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<bool>,
     /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Queue it for delivery when the agent is idle. Default: true while the agent is working or needs input, else false (typed now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<bool>,
     /// Seconds to wait for a starting agent. Default 20.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<u64>,
@@ -1098,9 +1104,19 @@ impl AgentPromptArgs {
             ..Default::default()
         }
     }
+    /// Sets `answer`: With queue: it answers the agent's question, so it is also delivered while the agent needs input. Default false.
+    pub fn answer(mut self, answer: bool) -> Self {
+        self.answer = Some(answer);
+        self
+    }
     /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
     pub fn project(mut self, project: impl Into<String>) -> Self {
         self.project = Some(project.into());
+        self
+    }
+    /// Sets `queue`: Queue it for delivery when the agent is idle. Default: true while the agent is working or needs input, else false (typed now).
+    pub fn queue(mut self, queue: bool) -> Self {
+        self.queue = Some(queue);
         self
     }
     /// Sets `wait`: Seconds to wait for a starting agent. Default 20.
@@ -1122,9 +1138,17 @@ impl Tool for AgentPromptArgs {
 }
 
 impl Call<'_, AgentPromptArgs> {
+    /// Sets `answer`: With queue: it answers the agent's question, so it is also delivered while the agent needs input. Default false.
+    pub fn answer(self, answer: bool) -> Self {
+        self.map(|p| p.answer(answer))
+    }
     /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
     pub fn project(self, project: impl Into<String>) -> Self {
         self.map(|p| p.project(project))
+    }
+    /// Sets `queue`: Queue it for delivery when the agent is idle. Default: true while the agent is working or needs input, else false (typed now).
+    pub fn queue(self, queue: bool) -> Self {
+        self.map(|p| p.queue(queue))
     }
     /// Sets `wait`: Seconds to wait for a starting agent. Default 20.
     pub fn wait(self, wait: u64) -> Self {
@@ -1276,7 +1300,7 @@ impl Call<'_, ReviewRejectArgs> {
     }
 }
 
-/// The arguments of `host_info` (sessions): The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+/// The arguments of `host_info` (sessions): The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, the agent harnesses (installed, logged in; harness_status has more), and (control and full mode) the names of the tunnel devices paired with it.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct HostInfoArgs {}
@@ -4478,6 +4502,291 @@ impl Call<'_, SettingsGetArgs> {
     }
 }
 
+/// The arguments of `agent_transcript` (agents): One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentTranscriptArgs {
+    /// Agent name or id.
+    pub agent: String,
+    /// Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// Most events to return (1..1000). Default 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl AgentTranscriptArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(agent: impl Into<String>) -> Self {
+        AgentTranscriptArgs {
+            agent: agent.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `after`: Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start.
+    pub fn after(mut self, after: impl Into<String>) -> Self {
+        self.after = Some(after.into());
+        self
+    }
+    /// Sets `limit`: Most events to return (1..1000). Default 200.
+    pub fn limit(mut self, limit: u64) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for AgentTranscriptArgs {
+    const NAME: &'static str = "agent_transcript";
+    type Output = TranscriptPage;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
+impl Call<'_, AgentTranscriptArgs> {
+    /// Sets `after`: Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start.
+    pub fn after(self, after: impl Into<String>) -> Self {
+        self.map(|p| p.after(after))
+    }
+    /// Sets `limit`: Most events to return (1..1000). Default 200.
+    pub fn limit(self, limit: u64) -> Self {
+        self.map(|p| p.limit(limit))
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `agent_prompt_list` (agents): Prompts waiting in a project's prompt queue (agent_prompt to a busy agent), in delivery order: one agent's or every agent's.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentPromptListArgs {
+    /// Only this agent (name or id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl AgentPromptListArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        AgentPromptListArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `agent`: Only this agent (name or id).
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for AgentPromptListArgs {
+    const NAME: &'static str = "agent_prompt_list";
+    type Output = PromptQueue;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
+impl Call<'_, AgentPromptListArgs> {
+    /// Sets `agent`: Only this agent (name or id).
+    pub fn agent(self, agent: impl Into<String>) -> Self {
+        self.map(|p| p.agent(agent))
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `agent_prompt_cancel` (agents): Cancel a queued prompt (refused once its delivery started).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentPromptCancelArgs {
+    /// The queued prompt's id (agent_prompt's queued_id).
+    pub id: u64,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl AgentPromptCancelArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(id: u64) -> Self {
+        AgentPromptCancelArgs {
+            id,
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for AgentPromptCancelArgs {
+    const NAME: &'static str = "agent_prompt_cancel";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, AgentPromptCancelArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `agent_prompt_send_now` (agents): Deliver a queued prompt at once: it goes first in its agent's queue and is typed on the board's next round whatever the agent's state; `interrupt: true` presses esc first (stops a running turn).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentPromptSendNowArgs {
+    /// The queued prompt's id.
+    pub id: u64,
+    /// Press esc before typing it. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupt: Option<bool>,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl AgentPromptSendNowArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(id: u64) -> Self {
+        AgentPromptSendNowArgs {
+            id,
+            ..Default::default()
+        }
+    }
+    /// Sets `interrupt`: Press esc before typing it. Default false.
+    pub fn interrupt(mut self, interrupt: bool) -> Self {
+        self.interrupt = Some(interrupt);
+        self
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for AgentPromptSendNowArgs {
+    const NAME: &'static str = "agent_prompt_send_now";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, AgentPromptSendNowArgs> {
+    /// Sets `interrupt`: Press esc before typing it. Default false.
+    pub fn interrupt(self, interrupt: bool) -> Self {
+        self.map(|p| p.interrupt(interrupt))
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `agent_interrupt` (agents): Interrupt an agent: press esc in its pane (as pane_keys esc), which stops a running turn. Its task and session are kept.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentInterruptArgs {
+    /// Agent name or id.
+    pub agent: String,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl AgentInterruptArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(agent: impl Into<String>) -> Self {
+        AgentInterruptArgs {
+            agent: agent.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for AgentInterruptArgs {
+    const NAME: &'static str = "agent_interrupt";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, AgentInterruptArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `harness_status` (host): The agent harnesses on the host (claude, codex, pi, opencode): installed, path, version and whether it is logged in, decided only from the presence of its credential file or keychain entry (never its contents).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HarnessStatusArgs {}
+
+impl HarnessStatusArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        HarnessStatusArgs {}
+    }
+}
+
+impl Tool for HarnessStatusArgs {
+    const NAME: &'static str = "harness_status";
+    type Output = HarnessList;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
 impl<'a> Tools<'a> {
     // --- projects: Projects in scope: list, open, clone, create, start and stop their teams. ---
 
@@ -4564,7 +4873,7 @@ impl<'a> Tools<'a> {
         Call::new(self.op, SessionKillArgs::new(session))
     }
 
-    /// `host_info`: The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+    /// `host_info`: The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, the agent harnesses (installed, logged in; harness_status has more), and (control and full mode) the names of the tunnel devices paired with it.
     ///
     /// Modes: read-only, control, full.
     pub fn host_info(&self) -> Call<'a, HostInfoArgs> {
@@ -4642,15 +4951,50 @@ impl<'a> Tools<'a> {
         Call::new(self.op, AgentRestartArgs::new(agent))
     }
 
-    /// `agent_prompt`: Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent).
+    /// `agent_prompt`: Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent). With `queue` (the default while the agent is working or waiting on a question) it goes into the project's prompt queue instead and the board types it once the agent is idle: the result names its queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now).
     ///
-    /// Modes: control, full. Optional: `project`, `wait`.
+    /// Modes: control, full. Optional: `answer`, `project`, `queue`, `wait`.
     pub fn agent_prompt(
         &self,
         agent: impl Into<String>,
         text: impl Into<String>,
     ) -> Call<'a, AgentPromptArgs> {
         Call::new(self.op, AgentPromptArgs::new(agent, text))
+    }
+
+    /// `agent_transcript`: One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.
+    ///
+    /// Modes: read-only, control, full. Optional: `after`, `limit`, `project`.
+    pub fn agent_transcript(&self, agent: impl Into<String>) -> Call<'a, AgentTranscriptArgs> {
+        Call::new(self.op, AgentTranscriptArgs::new(agent))
+    }
+
+    /// `agent_prompt_list`: Prompts waiting in a project's prompt queue (agent_prompt to a busy agent), in delivery order: one agent's or every agent's.
+    ///
+    /// Modes: read-only, control, full. Optional: `agent`, `project`.
+    pub fn agent_prompt_list(&self) -> Call<'a, AgentPromptListArgs> {
+        Call::new(self.op, AgentPromptListArgs::new())
+    }
+
+    /// `agent_prompt_cancel`: Cancel a queued prompt (refused once its delivery started).
+    ///
+    /// Modes: control, full. Optional: `project`.
+    pub fn agent_prompt_cancel(&self, id: u64) -> Call<'a, AgentPromptCancelArgs> {
+        Call::new(self.op, AgentPromptCancelArgs::new(id))
+    }
+
+    /// `agent_prompt_send_now`: Deliver a queued prompt at once: it goes first in its agent's queue and is typed on the board's next round whatever the agent's state; `interrupt: true` presses esc first (stops a running turn).
+    ///
+    /// Modes: control, full. Optional: `interrupt`, `project`.
+    pub fn agent_prompt_send_now(&self, id: u64) -> Call<'a, AgentPromptSendNowArgs> {
+        Call::new(self.op, AgentPromptSendNowArgs::new(id))
+    }
+
+    /// `agent_interrupt`: Interrupt an agent: press esc in its pane (as pane_keys esc), which stops a running turn. Its task and session are kept.
+    ///
+    /// Modes: control, full. Optional: `project`.
+    pub fn agent_interrupt(&self, agent: impl Into<String>) -> Call<'a, AgentInterruptArgs> {
+        Call::new(self.op, AgentInterruptArgs::new(agent))
     }
 
     // --- reviews: Tasks awaiting approval: approve or reject with the user's authority. ---
@@ -5134,6 +5478,13 @@ impl<'a> Tools<'a> {
         Call::new(self.op, SettingsGetArgs::new())
     }
 
+    /// `harness_status`: The agent harnesses on the host (claude, codex, pi, opencode): installed, path, version and whether it is logged in, decided only from the presence of its credential file or keychain entry (never its contents).
+    ///
+    /// Modes: read-only, control, full.
+    pub fn harness_status(&self) -> Call<'a, HarnessStatusArgs> {
+        Call::new(self.op, HarnessStatusArgs::new())
+    }
+
     // --- raw: The raw candi API escape hatch (off by default). ---
 
     /// `candi_call`: Raw candi socket API call (escape hatch for methods with no tool of their own). Only with operator.candi_call: true and full mode. Dangerous, secret and identity methods are refused, and ids in params must be in scope.
@@ -5325,7 +5676,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "agents",
         modes: &["control", "full"],
         confirm: "never",
-        args: &["agent", "project", "text", "wait"],
+        args: &["agent", "answer", "project", "queue", "text", "wait"],
         required: &["agent", "text"],
         output: "PromptResult",
     },
@@ -5949,6 +6300,60 @@ pub static TOOLS: &[ToolInfo] = &[
         required: &[],
         output: "Value",
     },
+    ToolInfo {
+        name: "agent_transcript",
+        group: "agents",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["after", "agent", "limit", "project"],
+        required: &["agent"],
+        output: "TranscriptPage",
+    },
+    ToolInfo {
+        name: "agent_prompt_list",
+        group: "agents",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["agent", "project"],
+        required: &[],
+        output: "PromptQueue",
+    },
+    ToolInfo {
+        name: "agent_prompt_cancel",
+        group: "agents",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["id", "project"],
+        required: &["id"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "agent_prompt_send_now",
+        group: "agents",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["id", "interrupt", "project"],
+        required: &["id"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "agent_interrupt",
+        group: "agents",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["agent", "project"],
+        required: &["agent"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "harness_status",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[],
+        required: &[],
+        output: "HarnessList",
+    },
 ];
 
 /// Decodes `text` as `tool`'s result type (for the coverage test).
@@ -6041,6 +6446,12 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "autostart_status" => AutostartStatusArgs::decode(text).map(|_| ()),
         "disk_status" => DiskStatusArgs::decode(text).map(|_| ()),
         "settings_get" => SettingsGetArgs::decode(text).map(|_| ()),
+        "agent_transcript" => AgentTranscriptArgs::decode(text).map(|_| ()),
+        "agent_prompt_list" => AgentPromptListArgs::decode(text).map(|_| ()),
+        "agent_prompt_cancel" => AgentPromptCancelArgs::decode(text).map(|_| ()),
+        "agent_prompt_send_now" => AgentPromptSendNowArgs::decode(text).map(|_| ()),
+        "agent_interrupt" => AgentInterruptArgs::decode(text).map(|_| ()),
+        "harness_status" => HarnessStatusArgs::decode(text).map(|_| ()),
         _ => return None,
     })
 }

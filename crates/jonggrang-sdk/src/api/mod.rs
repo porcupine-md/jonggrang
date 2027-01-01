@@ -382,9 +382,32 @@ pub struct AgentSummary {
     /// Tokens and cost summed over its tasks (`None`: nothing recorded).
     #[serde(default)]
     pub usage: Option<AgentUsage>,
+    /// `working`, `needs_input`, `idle`, `blocked` or `failed`, from its
+    /// harness hooks (`None` before any report).
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Unix seconds it entered `state`.
+    #[serde(default)]
+    pub state_since: Option<i64>,
+    /// While `state` is `needs_input`: the question and its answer keys.
+    #[serde(default)]
+    pub needs_input: Option<NeedsInput>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// What an agent waits on ([`AgentSummary::needs_input`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NeedsInput {
+    /// The question or permission prompt (redacted).
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Keys that answer a permission prompt (`1`/`2`/`3`, `y`/`n`); empty
+    /// for a free-form question.
+    #[serde(default)]
+    pub answer_keys: Vec<String>,
 }
 
 /// Tokens an agent's harness used and their cost ([`AgentSummary::usage`]).
@@ -583,6 +606,188 @@ pub struct PromptResult {
     /// How it was delivered, e.g. `typed`.
     #[serde(default)]
     pub via: Option<String>,
+    /// It went into the prompt queue instead (the agent was busy, or
+    /// `queue: true`).
+    #[serde(default)]
+    pub queued: bool,
+    /// The queued prompt's id (agent_prompt_cancel, agent_prompt_send_now).
+    #[serde(default)]
+    pub queued_id: Option<i64>,
+    /// Its 1-based place in the agent's queue.
+    #[serde(default)]
+    pub position: Option<u64>,
+    /// The agent's id (queued only).
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `agent_transcript`: one page of an agent's transcript.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TranscriptPage {
+    /// The agent's id.
+    #[serde(default)]
+    pub agent: String,
+    /// Its display name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Its harness.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// `false`: the harness keeps no log jonggrang reads (no events).
+    #[serde(default)]
+    pub supported: bool,
+    /// The events, oldest first.
+    #[serde(default)]
+    pub events: Vec<TranscriptEvent>,
+    /// Pass it back as `after` for the next page.
+    #[serde(default)]
+    pub cursor: String,
+    /// The last event's id.
+    #[serde(default)]
+    pub last_id: Option<String>,
+    /// The limit cut this page short: call again.
+    #[serde(default)]
+    pub more: bool,
+    /// The log was rewritten: this page restarted from its start.
+    #[serde(default)]
+    pub reset: bool,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One transcript event ([`TranscriptPage::events`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TranscriptEvent {
+    /// Stable across reads.
+    #[serde(default)]
+    pub id: String,
+    /// When, as the log has it.
+    #[serde(default)]
+    pub ts: Option<String>,
+    /// `user`, `assistant`, `tool_use`, `tool_result`,
+    /// `permission_request` or `system`.
+    #[serde(default)]
+    pub kind: String,
+    /// The text (capped).
+    #[serde(default)]
+    pub text: String,
+    /// `text` was cut.
+    #[serde(default)]
+    pub truncated: bool,
+    /// tool_use: the tool.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// tool_use: its input, summarised.
+    #[serde(default)]
+    pub input_summary: Option<String>,
+    /// tool_result: it succeeded.
+    #[serde(default)]
+    pub ok: Option<bool>,
+    /// tool_result: its output, summarised.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `agent_prompt_list`: the waiting prompts.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PromptQueue {
+    /// The project root.
+    #[serde(default)]
+    pub project: String,
+    /// In delivery order.
+    #[serde(default)]
+    pub prompts: Vec<QueuedPrompt>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One queued prompt ([`PromptQueue::prompts`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct QueuedPrompt {
+    /// Its id.
+    #[serde(default)]
+    pub id: i64,
+    /// The agent's id.
+    #[serde(default)]
+    pub agent: String,
+    /// The agent's display name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Who queued it (`operator`, an agent, …).
+    #[serde(default)]
+    pub sender: String,
+    /// The prompt text.
+    #[serde(default)]
+    pub body: String,
+    /// It answers a question (also due while the agent needs input).
+    #[serde(default)]
+    pub answer: bool,
+    /// Sent now: first in line.
+    #[serde(default)]
+    pub now: bool,
+    /// With `now`: esc is pressed first.
+    #[serde(default)]
+    pub interrupt: bool,
+    /// `queued`, `delivering`, `delivered`, `cancelled`, `dropped`.
+    #[serde(default)]
+    pub status: String,
+    /// 1-based place in the queue (0 once it left).
+    #[serde(default)]
+    pub position: u64,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `harness_status`: the agent harnesses on the host.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HarnessList {
+    /// claude, codex, pi and opencode.
+    #[serde(default)]
+    pub harnesses: Vec<HarnessInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One harness ([`HarnessList::harnesses`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HarnessInfo {
+    /// `claude`, `codex`, `pi` or `opencode`.
+    #[serde(default)]
+    pub harness: String,
+    /// Found on `$PATH`.
+    #[serde(default)]
+    pub installed: bool,
+    /// Its path.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// `<bin> --version`'s first line.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// `true`, `false` or `"unknown"`.
+    #[serde(default)]
+    pub logged_in: Value,
+    /// What decided `logged_in`.
+    #[serde(default)]
+    pub how: Option<String>,
+    /// agent_transcript can read its log.
+    #[serde(default)]
+    pub transcript: bool,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

@@ -461,6 +461,13 @@ argument, mode or confirm rule) the SDK lacks. The Rust test also decodes
 every result example in the spec as its typed result and checks that the
 generated files match the generator.
 
+Typed results for the agent tools: `agent_transcript` → `TranscriptPage`
+(`TranscriptEvent`s), `agent_prompt_list` → `PromptQueue`
+(`QueuedPrompt`s), `harness_status` → `HarnessList` (`HarnessInfo`);
+`AgentSummary` carries `state`, `state_since` and `needs_input`
+(`NeedsInput`), and `PromptResult` carries `queued`, `queued_id` and
+`position` for a queued `agent_prompt`.
+
 ## Examples
 
 The examples live in

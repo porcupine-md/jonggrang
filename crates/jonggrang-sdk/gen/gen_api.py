@@ -59,6 +59,9 @@ TYPED = {
     "agent_prompt": "PromptResult",
     "task_retry": "TaskDetail",
     "team_get": "TeamConfig",
+    "agent_transcript": "TranscriptPage",
+    "agent_prompt_list": "PromptQueue",
+    "harness_status": "HarnessList",
 }
 
 # The C SDK's receive timeout per tool, in seconds (the default is the

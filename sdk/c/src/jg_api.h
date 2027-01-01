@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 86
+#define JG_OP_TOOL_COUNT 92
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -91,7 +91,7 @@ typedef struct {
 } jg_session_kill_args;
 int jg_op_session_kill(jg_client *c, const jg_session_kill_args *a, const char **text, size_t *len);
 
-/* host_info: The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it. Modes: read-only, control, full. */
+/* host_info: The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, the agent harnesses (installed, logged in; harness_status has more), and (control and full mode) the names of the tunnel devices paired with it. Modes: read-only, control, full. */
 int jg_op_host_info(jg_client *c, const char **text, size_t *len);
 
 /* --- board: One project's board: tasks, with the lead's authority. --- */
@@ -177,15 +177,58 @@ typedef struct {
 } jg_agent_restart_args;
 int jg_op_agent_restart(jg_client *c, const jg_agent_restart_args *a, const char **text, size_t *len);
 
-/* agent_prompt: Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent). Modes: control, full. */
+/* agent_prompt: Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent). With `queue` (the default while the agent is working or waiting on a question) it goes into the project's prompt queue instead and the board types it once the agent is idle: the result names its queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now). Modes: control, full. */
 typedef struct {
     const char *agent; /* Agent name or id. Required. */
     const char *text; /* The prompt. Required. */
+    int answer; /* With queue: it answers the agent's question, so it is also delivered while the agent needs input. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
     const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+    int queue; /* Queue it for delivery when the agent is idle. Default: true while the agent is working or needs input, else false (typed now). 0: not sent, JG_TRUE, JG_FALSE. */
     long long wait; /* Seconds to wait for a starting agent. Default 20. Sent when nonzero or has_wait is set. */
     int has_wait;
 } jg_agent_prompt_args;
 int jg_op_agent_prompt(jg_client *c, const jg_agent_prompt_args *a, const char **text, size_t *len);
+
+/* agent_transcript: One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error. Modes: read-only, control, full. */
+typedef struct {
+    const char *agent; /* Agent name or id. Required. */
+    const char *after; /* Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start. */
+    long long limit; /* Most events to return (1..1000). Default 200. Sent when nonzero or has_limit is set. */
+    int has_limit;
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_agent_transcript_args;
+int jg_op_agent_transcript(jg_client *c, const jg_agent_transcript_args *a, const char **text, size_t *len);
+
+/* agent_prompt_list: Prompts waiting in a project's prompt queue (agent_prompt to a busy agent), in delivery order: one agent's or every agent's. Modes: read-only, control, full. */
+typedef struct {
+    const char *agent; /* Only this agent (name or id). */
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_agent_prompt_list_args;
+int jg_op_agent_prompt_list(jg_client *c, const jg_agent_prompt_list_args *a, const char **text, size_t *len);
+
+/* agent_prompt_cancel: Cancel a queued prompt (refused once its delivery started). Modes: control, full. */
+typedef struct {
+    long long id; /* The queued prompt's id (agent_prompt's queued_id). Required. Sent when nonzero or has_id is set. */
+    int has_id;
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_agent_prompt_cancel_args;
+int jg_op_agent_prompt_cancel(jg_client *c, const jg_agent_prompt_cancel_args *a, const char **text, size_t *len);
+
+/* agent_prompt_send_now: Deliver a queued prompt at once: it goes first in its agent's queue and is typed on the board's next round whatever the agent's state; `interrupt: true` presses esc first (stops a running turn). Modes: control, full. */
+typedef struct {
+    long long id; /* The queued prompt's id. Required. Sent when nonzero or has_id is set. */
+    int has_id;
+    int interrupt; /* Press esc before typing it. Default false. 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_agent_prompt_send_now_args;
+int jg_op_agent_prompt_send_now(jg_client *c, const jg_agent_prompt_send_now_args *a, const char **text, size_t *len);
+
+/* agent_interrupt: Interrupt an agent: press esc in its pane (as pane_keys esc), which stops a running turn. Its task and session are kept. Modes: control, full. */
+typedef struct {
+    const char *agent; /* Agent name or id. Required. */
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_agent_interrupt_args;
+int jg_op_agent_interrupt(jg_client *c, const jg_agent_interrupt_args *a, const char **text, size_t *len);
 
 /* --- reviews: Tasks awaiting approval: approve or reject with the user's authority. --- */
 
@@ -689,6 +732,9 @@ typedef struct {
     const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
 } jg_settings_get_args;
 int jg_op_settings_get(jg_client *c, const jg_settings_get_args *a, const char **text, size_t *len);
+
+/* harness_status: The agent harnesses on the host (claude, codex, pi, opencode): installed, path, version and whether it is logged in, decided only from the presence of its credential file or keychain entry (never its contents). Modes: read-only, control, full. */
+int jg_op_harness_status(jg_client *c, const char **text, size_t *len);
 
 /* --- raw: The raw candi API escape hatch (off by default). --- */
 

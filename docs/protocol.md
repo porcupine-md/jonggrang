@@ -167,6 +167,12 @@ and stdout to this stream, so any stdio MCP client can use a remote host.
 Step by step, with MCP client entries, confirms, logs and two-way setups:
 [Operator MCP: Over the tunnel](operator-mcp.md#over-the-tunnel-another-server).
 
+Agent events on this stream, as on `events/subscribe`: `agent.state` (an
+agent's state changed), `agent.prompt` (a queued prompt moved) and
+`agent.transcript` (`{project, agent, data: {harness, cursor, from?,
+reset?}}`: the agent's transcript grew; fetch the delta with the
+`agent_transcript` tool). See [operator-mcp.md](operator-mcp.md).
+
 ## term stream
 
 After the header the client sends one JSON line:

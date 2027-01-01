@@ -151,6 +151,9 @@ fn typed_results_carry_the_spec_example_fields() {
     assert_eq!(a.task.as_deref(), Some("login-form"));
     assert_eq!(a.harness.as_deref(), Some("claude"));
     assert_eq!(a.model.as_deref(), Some("opus"));
+    assert_eq!(a.state.as_deref(), Some("working"));
+    assert_eq!(a.state_since, Some(1798786090));
+    assert!(a.needs_input.is_none());
     let u = a.usage.as_ref().unwrap();
     assert_eq!((u.tokens, u.cost_usd), (64600, Some(0.42)));
 
@@ -172,7 +175,20 @@ fn typed_results_carry_the_spec_example_fields() {
     let l = api::AgentAddArgs::decode(example("agent_add")).unwrap();
     assert_eq!(l.pane_id.as_deref(), Some("w1:p9"));
     let p = api::AgentPromptArgs::decode(example("agent_prompt")).unwrap();
-    assert!(p.prompted);
+    assert!(p.queued);
+    assert_eq!(p.queued_id, Some(12));
+    assert_eq!(p.position, Some(1));
+    let tr = api::AgentTranscriptArgs::decode(example("agent_transcript")).unwrap();
+    assert!(tr.supported);
+    assert_eq!(tr.cursor, "48213.0");
+    assert_eq!(tr.events[0].kind, "tool_use");
+    assert_eq!(tr.events[0].name.as_deref(), Some("Edit"));
+    let q = api::AgentPromptListArgs::decode(example("agent_prompt_list")).unwrap();
+    assert_eq!(q.prompts[0].id, 12);
+    assert_eq!(q.prompts[0].sender, "operator");
+    let h = api::HarnessStatusArgs::decode(example("harness_status")).unwrap();
+    assert_eq!(h.harnesses[0].harness, "claude");
+    assert_eq!(h.harnesses[0].logged_in, serde_json::json!(true));
     let r = api::TaskRetryArgs::decode(example("task_retry")).unwrap();
     assert_eq!(r.status.as_deref(), Some("queued"));
     let t = api::TeamGetArgs::decode(example("team_get")).unwrap();

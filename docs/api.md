@@ -192,6 +192,9 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | `host.confirm_pending` | host | id, tool, why, pane?, client, secs, at_ms | A control-mode action waits for the user's confirm in candi; secs is its timeout, pane the target pane id when the tool has one. Shown only when its project (the call's target, else the asking operator's allowlist) is in your scope; a whole-session operator sees every one. The call's arguments are never included. |
 | `host.confirm_resolved` | host | id, tool, outcome, at_ms | The confirm with that id ended: outcome confirmed, confirmed_kind, denied or timed_out. Same scope rule as host.confirm_pending. |
 | `task.*, review.*, agent.*, lease.*` | ledger | project, seq, at, task?, agent?, data? | The project's ledger events as `jonggrang events --json` shows them. data.delta is the state the event's write left behind: {task (id, title, status, assignee, role, paths, deps, updated_at; null when deleted), leases (that task's: glob, holder, acquired_at), agent (id, name, role, kind, status, pane_id, context_used, last_seen; when the event names one)}, so a client need not re-read team_status. |
+| `agent.state` | ledger | project, seq, at, agent, data: {state, from, since, detail: {text?, answer_keys}} | An agent's state changed (working, needs_input, idle, blocked, failed), from its harness hooks; team_status shows the same state. from is null for the first report. |
+| `agent.prompt` | ledger | project, seq, at, agent, data: {id, status, sender, answer, now, body, position?} | A queued prompt moved: status queued (with position), delivered, cancelled or dropped. body is a redacted, shortened preview. |
+| `agent.transcript` | host | project, agent, data: {harness, cursor, from?, reset?} | The agent's transcript grew (claude and codex): fetch the new events with agent_transcript after your last cursor. No text is carried; cursor is where the log's complete lines end now, from where they ended at the last look; reset: the log was rewritten (read again without after). Checked each time the events are polled (one stat per agent). |
 | `ci.*` | ledger | project, seq, at, task?, agent?, data? | The project's CI watch: ci.watch (a pushed commit is watched: sha, branch), ci.run (a workflow run's state), ci.settled (every run of sha finished), ci.fix (a fix task was added for a red run), ci.limit (the fix limit was hit). |
 | `notify.*` | ledger | project, seq, at, task?, agent?, data? | notify.sent: a notification the board sent the user (its toast): data {kinds, title, channel, results (channel → sent / not sent: why)}. |
 | `operator.call` | ledger | project, seq, at, agent, data: {tool, mode, session, client, args, ok, outcome, error?, device?} | One operator tool call (events_wait's and events_history's own are left out). args are redacted; outcome is ok, error, confirmed, confirmed_kind, denied, timed_out or no_confirmer; device is the tunnel device. |
@@ -219,6 +222,10 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | candi sessions | [sessions.md](sessions.md) | session_list, session_create, session_rename, session_kill, session_move |  |
 | The board: tasks, leases, gate | [teams.md](teams.md) | team_status, task_list, task_get, task_add, task_cancel, task_retry, task_revert, task_import, gate_log |  |
 | Agents (add, stop, restart, prompt; harness, model, usage) | [teams.md](teams.md) | agent_add, agent_stop, agent_restart, agent_prompt, team_status |  |
+| Agent transcript (claude, codex session logs) | [operator-mcp.md](operator-mcp.md) | agent_transcript, events_wait / events/subscribe (agent.transcript) |  |
+| Agent state (working, needs input, idle, blocked, failed) | [teams.md](teams.md) | team_status (agent state and question), events_wait / events/subscribe (agent.state) |  |
+| Prompt queue for busy agents, interrupt | [teams.md](teams.md) | agent_prompt (queue), agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now, agent_interrupt, events_wait (agent.prompt) |  |
+| Harnesses installed and logged in | [operator-mcp.md](operator-mcp.md) | harness_status, host_info (harnesses) | Logging a harness in or out: done on the host by its user (credentials are never read or sent). |
 | Reviews and approval lanes | [teams.md](teams.md) | review_list, review_approve, review_reject |  |
 | Project memory | [memory.md](memory.md) | memory_search, memory_get | Adding memory: only agents, through task_done (it is committed with their code). |
 | Team config, layout, board, compact mode | [teams.md](teams.md) | team_get, team_set, layout, board_hide, board_show, compact |  |
@@ -332,6 +339,12 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | [`autostart_status`](#autostart_status) | host | `read-only`, `control`, `full` | never |
 | [`disk_status`](#disk_status) | host | `read-only`, `control`, `full` | never |
 | [`settings_get`](#settings_get) | host | `read-only`, `control`, `full` | never |
+| [`agent_transcript`](#agent_transcript) | agents | `read-only`, `control`, `full` | never |
+| [`agent_prompt_list`](#agent_prompt_list) | agents | `read-only`, `control`, `full` | never |
+| [`agent_prompt_cancel`](#agent_prompt_cancel) | agents | `control`, `full` | never |
+| [`agent_prompt_send_now`](#agent_prompt_send_now) | agents | `control`, `full` | never |
+| [`agent_interrupt`](#agent_interrupt) | agents | `control`, `full` | never |
+| [`harness_status`](#harness_status) | host | `read-only`, `control`, `full` | never |
 
 ## projects
 
@@ -670,18 +683,18 @@ Errors besides the [common ones](#common-errors):
 
 ### `host_info`
 
-The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, and (control and full mode) the names of the tunnel devices paired with it.
+The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, the agent harnesses (installed, logged in; harness_status has more), and (control and full mode) the names of the tunnel devices paired with it.
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
 
 No parameters.
 
-**Result** (json): `{host, version, path, os, arch, uptime_secs, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+**Result** (json): `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (`null` where the OS does not tell), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"host_info"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"arch\": \"x86_64\",\n  \"device\": \"phone (k3x9…)\",\n  \"host\": \"workbox\",\n  \"mode\": \"control\",\n  \"os\": \"linux\",\n  \"paired_devices\": [\n    \"laptop\"\n  ],\n  \"path\": \"/home/me/.local/bin/jonggrang\",\n  \"uptime_secs\": 86400,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"arch\": \"x86_64\",\n  \"device\": \"phone (k3x9…)\",\n  \"harnesses\": [\n    {\n      \"harness\": \"claude\",\n      \"installed\": true,\n      \"logged_in\": true\n    },\n    {\n      \"harness\": \"pi\",\n      \"installed\": false,\n      \"logged_in\": \"unknown\"\n    }\n  ],\n  \"host\": \"workbox\",\n  \"mode\": \"control\",\n  \"os\": \"linux\",\n  \"paired_devices\": [\n    \"laptop\"\n  ],\n  \"path\": \"/home/me/.local/bin/jonggrang\",\n  \"uptime_secs\": 86400,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -690,6 +703,18 @@ The result text, parsed:
 {
   "arch": "x86_64",
   "device": "phone (k3x9…)",
+  "harnesses": [
+    {
+      "harness": "claude",
+      "installed": true,
+      "logged_in": true
+    },
+    {
+      "harness": "pi",
+      "installed": false,
+      "logged_in": "unknown"
+    }
+  ],
   "host": "workbox",
   "mode": "control",
   "os": "linux",
@@ -717,11 +742,11 @@ A project's board as JSON: tasks, agents, leases and tasks awaiting approval wit
 |---|---|---|---|
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
+**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input: `{text, answer_keys}` while state is needs_input (the question and the keys that answer a permission prompt, e.g. 1/2/3 or y/n; empty for a free-form question), else null, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"team_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 76000,\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 76000,\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"needs_input\": null,\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"working\",\n      \"state_since\": 1798786090,\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -741,9 +766,12 @@ The result text, parsed:
       "last_seen": 1798786100,
       "model": "opus",
       "name": "worker-1",
+      "needs_input": null,
       "pane": "w1:p2",
       "profile": null,
       "role": "worker",
+      "state": "working",
+      "state_since": 1798786090,
       "status": "working",
       "task": "login-form",
       "usage": {
@@ -1053,7 +1081,234 @@ The result text, parsed:
 
 ### `agent_prompt`
 
-Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent).
+Send a prompt to an agent of a project (typed once it waits idle at its prompt; never into a dialog or a busy agent). With `queue` (the default while the agent is working or waiting on a question) it goes into the project's prompt queue instead and the board types it once the agent is idle: the result names its queued_id (agent_prompt_list, agent_prompt_cancel, agent_prompt_send_now).
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `agent` | string | yes | Agent name or id. |
+| `answer` | boolean |  | With queue: it answers the agent's question, so it is also delivered while the agent needs input. Default false. |
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+| `queue` | boolean |  | Queue it for delivery when the agent is idle. Default: true while the agent is working or needs input, else false (typed now). |
+| `text` | string | yes | The prompt. |
+| `wait` | integer |  | Seconds to wait for a starting agent. Default 20. |
+
+**Result** (json): Typed now (queue false): the `jonggrang pane prompt --json` document: `pane_id`, `prompted` (true) and `via`, how the prompt was delivered. Queued (queue true, the default while the agent is working or needs input): `{queued: true, queued_id, position, agent, name}`: the prompt's id in the project's prompt queue and its 1-based place there; the board types it once the agent is idle (events `agent.prompt` follow it: queued, delivered, cancelled, dropped).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"worker-1","project":"app","text":"run the tests"},"name":"agent_prompt"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agent\": \"a2\",\n  \"name\": \"worker-1\",\n  \"position\": 1,\n  \"queued\": true,\n  \"queued_id\": 12\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "agent": "a2",
+  "name": "worker-1",
+  "position": 1,
+  "queued": true,
+  "queued_id": 12
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `wait must be a whole number of seconds`
+- `queue must be true or false`
+- `no agent <name> in this project`
+- `an empty prompt`
+
+### `agent_transcript`
+
+One page of an agent's transcript (its harness's session log) as events: user, assistant, tool_use, tool_result, permission_request, system. Pass the returned cursor back as `after` for what came next; events kind `agent.transcript` (events_wait, events/subscribe) say when there is more. A harness without a readable log (pi, opencode, …) gives supported: false, not an error.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `after` | string |  | Cursor from an earlier call (`<offset>.<skip>`); omitted: from the start. |
+| `agent` | string | yes | Agent name or id. |
+| `limit` | integer |  | Most events to return (1..1000). Default 200. |
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{agent, name, harness, supported, events, cursor, last_id, more, reset}`: one page of the agent's transcript. events: `{id, ts, kind, text, truncated?}` plus per kind: tool_use `name, input_summary`; tool_result `ok, summary`; permission_request `text`; kinds user, assistant and system carry only text. id is stable across reads. cursor: pass it back as `after` for the next page; more: the limit cut this page short; reset: the log was rewritten and this page restarted from its start. supported false: the harness keeps no log jonggrang reads (pi, opencode, …; events empty). A log that does not exist yet gives no events with supported true. Text is redacted and capped (4 KiB per event, 200 bytes per summary).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"worker-1","project":"app"},"name":"agent_transcript"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agent\": \"a2\",\n  \"cursor\": \"48213.0\",\n  \"events\": [\n    {\n      \"id\": \"5f2c…\",\n      \"input_summary\": \"src/login.rs\",\n      \"kind\": \"tool_use\",\n      \"name\": \"Edit\",\n      \"text\": \"\",\n      \"ts\": \"2026-12-31T10:00:00Z\"\n    }\n  ],\n  \"harness\": \"claude\",\n  \"last_id\": \"5f2c…\",\n  \"more\": false,\n  \"name\": \"worker-1\",\n  \"reset\": false,\n  \"supported\": true\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "agent": "a2",
+  "cursor": "48213.0",
+  "events": [
+    {
+      "id": "5f2c…",
+      "input_summary": "src/login.rs",
+      "kind": "tool_use",
+      "name": "Edit",
+      "text": "",
+      "ts": "2026-12-31T10:00:00Z"
+    }
+  ],
+  "harness": "claude",
+  "last_id": "5f2c…",
+  "more": false,
+  "name": "worker-1",
+  "reset": false,
+  "supported": true
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no agent <name> in this project`
+- `` after must be a cursor agent_transcript returned (`<offset>.<skip>`) ``
+- `limit must be a whole number`
+
+### `agent_prompt_list`
+
+Prompts waiting in a project's prompt queue (agent_prompt to a busy agent), in delivery order: one agent's or every agent's.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `agent` | string |  | Only this agent (name or id). |
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{project, prompts}`: the waiting (queued) prompts in delivery order, one agent's or every agent's: `{id, agent, name, sender, body, answer, now, interrupt, status, position, created_at, updated_at, delivered_at, note}`.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"agent_prompt_list"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"project\": \"/home/me/code/app\",\n  \"prompts\": [\n    {\n      \"agent\": \"a2\",\n      \"answer\": false,\n      \"body\": \"also add a test\",\n      \"created_at\": 1798786100,\n      \"delivered_at\": null,\n      \"id\": 12,\n      \"interrupt\": false,\n      \"name\": \"worker-1\",\n      \"note\": null,\n      \"now\": false,\n      \"position\": 1,\n      \"sender\": \"operator\",\n      \"status\": \"queued\",\n      \"updated_at\": 1798786100\n    }\n  ]\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "project": "/home/me/code/app",
+  "prompts": [
+    {
+      "agent": "a2",
+      "answer": false,
+      "body": "also add a test",
+      "created_at": 1798786100,
+      "delivered_at": null,
+      "id": 12,
+      "interrupt": false,
+      "name": "worker-1",
+      "note": null,
+      "now": false,
+      "position": 1,
+      "sender": "operator",
+      "status": "queued",
+      "updated_at": 1798786100
+    }
+  ]
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `no agent <name> in this project`
+
+### `agent_prompt_cancel`
+
+Cancel a queued prompt (refused once its delivery started).
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `id` | integer | yes | The queued prompt's id (agent_prompt's queued_id). |
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{cancelled: true, prompt}`: the prompt (agent_prompt_list's shape) with status cancelled.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"id":10,"project":"app"},"name":"agent_prompt_cancel"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"cancelled\": true,\n  \"prompt\": {\n    \"agent\": \"a2\",\n    \"id\": 12,\n    \"name\": \"worker-1\",\n    \"position\": 0,\n    \"status\": \"cancelled\"\n  }\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "cancelled": true,
+  "prompt": {
+    "agent": "a2",
+    "id": 12,
+    "name": "worker-1",
+    "position": 0,
+    "status": "cancelled"
+  }
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `` missing required argument `id` ``
+- `id must be a whole number`
+- `prompt <id> is <status>, not queued: nothing to cancel`
+
+### `agent_prompt_send_now`
+
+Deliver a queued prompt at once: it goes first in its agent's queue and is typed on the board's next round whatever the agent's state; `interrupt: true` presses esc first (stops a running turn).
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `id` | integer | yes | The queued prompt's id. |
+| `interrupt` | boolean |  | Press esc before typing it. Default false. |
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{sent_now: true, prompt}`: the prompt, now first in its agent's queue (`now: true`); the board types it on its next round whatever the agent's state.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"id":10,"project":"app"},"name":"agent_prompt_send_now"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"prompt\": {\n    \"agent\": \"a2\",\n    \"id\": 12,\n    \"interrupt\": true,\n    \"name\": \"worker-1\",\n    \"now\": true,\n    \"position\": 1,\n    \"status\": \"queued\"\n  },\n  \"sent_now\": true\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "prompt": {
+    "agent": "a2",
+    "id": 12,
+    "interrupt": true,
+    "name": "worker-1",
+    "now": true,
+    "position": 1,
+    "status": "queued"
+  },
+  "sent_now": true
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `` missing required argument `id` ``
+- `id must be a whole number`
+- `interrupt must be true or false`
+- `prompt <id> is <status>, not queued`
+
+### `agent_interrupt`
+
+Interrupt an agent: press esc in its pane (as pane_keys esc), which stops a running turn. Its task and session are kept.
 
 - **Modes**: `control`, `full`
 - **Confirm in control mode**: never
@@ -1062,29 +1317,29 @@ Send a prompt to an agent of a project (typed once it waits idle at its prompt; 
 |---|---|---|---|
 | `agent` | string | yes | Agent name or id. |
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
-| `text` | string | yes | The prompt. |
-| `wait` | integer |  | Seconds to wait for a starting agent. Default 20. |
 
-**Result** (json): The `jonggrang pane prompt --json` document: `pane_id`, `prompted` (true) and `via`, how the prompt was delivered.
+**Result** (json): `{interrupted: true, agent, name, pane}`: esc was pressed in the agent's pane.
 
 ```json
-{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"worker-1","project":"app","text":"run the tests"},"name":"agent_prompt"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"pane_id\": \"w1:p3\",\n  \"prompted\": true,\n  \"via\": \"typed\"\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"worker-1","project":"app"},"name":"agent_interrupt"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agent\": \"a2\",\n  \"interrupted\": true,\n  \"name\": \"worker-1\",\n  \"pane\": \"w1:p3\"\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
 
 ```json
 {
-  "pane_id": "w1:p3",
-  "prompted": true,
-  "via": "typed"
+  "agent": "a2",
+  "interrupted": true,
+  "name": "worker-1",
+  "pane": "w1:p3"
 }
 ```
 
 Errors besides the [common ones](#common-errors):
 
-- `wait must be a whole number of seconds`
+- `no agent <name> in this project`
+- `agent <name> has no pane (gone or not started)`
 
 ## reviews
 
@@ -3331,6 +3586,40 @@ The result text, parsed:
   "project": "/home/me/code/app",
   "resume_agents": true,
   "resume_agents_set": false
+}
+```
+
+### `harness_status`
+
+The agent harnesses on the host (claude, codex, pi, opencode): installed, path, version and whether it is logged in, decided only from the presence of its credential file or keychain entry (never its contents).
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+No parameters.
+
+**Result** (json): `{harnesses: [{harness, installed, path, version, logged_in, how, transcript}]}` for claude, codex, pi and opencode: path on $PATH or null; version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes; null when it fails); logged_in true, false or "unknown", decided only from the presence of the harness's credential file (claude `~/.claude/.credentials.json` or Claude Code's macOS keychain entry, codex `~/.codex/auth.json`, pi `~/.pi/agent/auth.json`, opencode `~/.local/share/opencode/auth.json`; contents are never read; without one: false for claude and codex, "unknown" for pi and opencode, which may use API keys from the environment); how: what decided it; transcript: agent_transcript can read its log.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"harness_status"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"harnesses\": [\n    {\n      \"harness\": \"claude\",\n      \"how\": \"credential file /home/me/.claude/.credentials.json\",\n      \"installed\": true,\n      \"logged_in\": true,\n      \"path\": \"/home/me/.local/bin/claude\",\n      \"transcript\": true,\n      \"version\": \"2.1.0 (Claude Code)\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "harnesses": [
+    {
+      "harness": "claude",
+      "how": "credential file /home/me/.claude/.credentials.json",
+      "installed": true,
+      "logged_in": true,
+      "path": "/home/me/.local/bin/claude",
+      "transcript": true,
+      "version": "2.1.0 (Claude Code)"
+    }
+  ]
 }
 ```
 

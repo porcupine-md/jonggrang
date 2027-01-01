@@ -661,6 +661,44 @@ Each planning tool runs the matching `jonggrang` command with `--json` as
 you, at the project's root, and returns its JSON document unchanged: the
 tool and the command are one contract (`jonggrang <command> --help`).
 
+### Agents: transcript, state, prompt queue, harnesses
+
+For a client that shows agents live (the desktop app):
+
+- `agent_transcript {agent, project?, after?, limit?}` (read-only) pages an
+  agent's harness log (claude, codex) as events: user, assistant, tool_use,
+  tool_result, permission_request, system. Pass the returned `cursor` back as
+  `after`. A harness without a readable log (pi, opencode, …) returns
+  `supported: false`, not an error. Instead of polling, watch for
+  `agent.transcript` events (events_wait, `events/subscribe`, the LITE/iroh
+  operator stream): they carry the agent and the new cursor, never the text.
+- `team_status` agents carry `state` (working, needs_input, idle, blocked,
+  failed), `state_since` and, while waiting on a question, `needs_input:
+  {text, answer_keys}`; each change is an `agent.state` event.
+- `agent_prompt` takes `queue` (default: true while the agent is working or
+  needs input) and `answer`; a queued prompt returns `{queued_id, position}`
+  and the board types it once the agent is idle. `agent_prompt_list`,
+  `agent_prompt_cancel {id}` and `agent_prompt_send_now {id, interrupt?}`
+  manage the queue (`agent.prompt` events follow each prompt);
+  `agent_interrupt {agent}` presses esc in the agent's pane (no confirm).
+- `harness_status` (read-only; summarised in `host_info.harnesses`): per
+  harness installed, path, version (`--version`, 5 s timeout, cached 10
+  minutes) and `logged_in` (true, false or "unknown"), decided only from the
+  presence of the harness's credential file or keychain entry. Contents are
+  never read, returned or logged.
+
+### Which tools need `project`
+
+Every project-scoped tool (the board, agents, reviews, planning, files, git,
+and the agent tools above) takes `project`: a name as `projects_list` shows
+it or a root path. It may be left out only when the default is
+unambiguous: the operator's allowlist names exactly one project (that one),
+or else exactly one in-scope project is running in the operator's candi
+session. Otherwise the call fails with `pass project: more than one project
+(or none) is in scope`. Host- and session-wide tools (`projects_list`,
+`session_*`, `host_info`, `harness_status`, `workspace_list`, `events_wait`
+without a filter, …) take no project.
+
 ## Watching
 
 `events_wait` is a long-poll. It returns `{cursor, events}`; pass the

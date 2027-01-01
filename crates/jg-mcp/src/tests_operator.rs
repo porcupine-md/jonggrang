@@ -108,7 +108,10 @@ fn read_only_lists_only_read_tools() {
             "tunnel_status",
             "autostart_status",
             "disk_status",
-            "settings_get"
+            "settings_get",
+            "agent_transcript",
+            "agent_prompt_list",
+            "harness_status"
         ]
     );
     let all = names(&list_tools(Mode::Control));
@@ -128,6 +131,9 @@ fn read_only_lists_only_read_tools() {
         "agent_stop",
         "agent_restart",
         "agent_prompt",
+        "agent_prompt_cancel",
+        "agent_prompt_send_now",
+        "agent_interrupt",
         "review_approve",
         "review_reject",
     ] {

@@ -22,6 +22,7 @@ pub type Probe<'a> = &'a dyn Fn() -> Option<Box<dyn jg_runtime::PaneProbe>>;
 mod stale;
 pub use stale::build_commit_label;
 pub mod operator;
+mod operator_agents;
 mod operator_candi;
 pub mod operator_confirm;
 mod operator_events;
@@ -1533,6 +1534,8 @@ mod tests_lease;
 mod tests_note;
 #[cfg(test)]
 mod tests_operator;
+#[cfg(test)]
+mod tests_operator_agents;
 #[cfg(test)]
 mod tests_operator_candi;
 #[cfg(test)]
