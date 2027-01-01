@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 92
+#define JG_OP_TOOL_COUNT 95
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -149,6 +149,30 @@ typedef struct {
     const char *project; /* Project name or root path. Optional when only one project is in scope. */
 } jg_gate_log_args;
 int jg_op_gate_log(jg_client *c, const jg_gate_log_args *a, const char **text, size_t *len);
+
+/* lease_requests: A project's open lease requests (an agent asked the task leasing a file to release it), oldest first. Answer one with lease_release or lease_keep. Modes: read-only, control, full. */
+typedef struct {
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_lease_requests_args;
+int jg_op_lease_requests(jg_client *c, const jg_lease_requests_args *a, const char **text, size_t *len);
+
+/* lease_release: Release lease globs of a running task for its holder, as the user: every lease glob `glob` covers. Open requests for the freed paths are answered and their requesters told; the holder is told too. Refused, releasing nothing, when the task touched files there, unless commit is true (their change is committed first as a partial commit). Modes: control, full. Control mode: the host user confirms it when when commit is true (commits a running task's change as a partial commit). */
+typedef struct {
+    const char *glob; /* One of its lease globs (as team_status leases show them), or a broader glob covering several. Required. */
+    const char *task; /* The task holding the lease (claimed, running or waiting). Required. */
+    int commit; /* Hand off touched files: commit the task's change to them now (partial commit, no gate), then release. Default false. Needs the user's confirm in control mode. 0: not sent, JG_TRUE, JG_FALSE. */
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_lease_release_args;
+int jg_op_lease_release(jg_client *c, const jg_lease_release_args *a, const char **text, size_t *len);
+
+/* lease_keep: Decline an open lease request for its holder, as the user: the holder keeps its lease and the requester is told why over the link bus. Modes: control, full. */
+typedef struct {
+    const char *reason; /* Why the holder keeps it (the requester is told). Required. */
+    long long request_id; /* The request's id (lease_requests). Required. Sent when nonzero or has_request_id is set. */
+    int has_request_id;
+    const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
+} jg_lease_keep_args;
+int jg_op_lease_keep(jg_client *c, const jg_lease_keep_args *a, const char **text, size_t *len);
 
 /* --- agents: One project's agents: size the team and prompt agents. --- */
 

@@ -237,7 +237,14 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
         }
         "team_status" => board(op, args, |p| team_status(&p.ledger)),
         "review_list" => board(op, args, |p| review_list(&p.ledger)),
-        "task_list" | "task_get" | "task_add" | "task_cancel" => {
+        "task_list" => board(op, args, |p| {
+            p.with_server(|srv| {
+                let mut a = args.clone();
+                a.remove("project");
+                Ok(pretty(&Value::Array(srv.task_rows(&a)?)))
+            })
+        }),
+        "task_get" | "task_add" | "task_cancel" => {
             board(op, args, |p| p.with_server(|srv| reuse(srv, name, args)))
         }
         "review_approve" => board(op, args, |p| {
@@ -261,6 +268,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Tool
             .or_else(|| crate::operator_files::call(op, name, args))
             .or_else(|| crate::operator_host::call(op, name, args))
             .or_else(|| crate::operator_agents::call(op, name, args))
+            .or_else(|| crate::operator_leases::call(op, name, args))
             .unwrap_or_else(|| Err(format!("unknown tool: {name}"))),
     }
 }
@@ -685,10 +693,13 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
         .map(|x| json!({"glob": x.glob, "task": x.task_id, "holder": names.name(&x.holder)}))
         .collect();
     let approvals = crate::tools_review::awaiting(l)?;
+    let metas = l.task_metas().map_err(fmt_err)?;
     let tasks: Vec<Value> = tasks
         .iter()
         .map(|t| {
-            let mut v = json!({"id": t.id, "title": t.title, "status": t.status.as_str()});
+            let m = metas.get(&t.id).cloned().unwrap_or_default();
+            let mut v = json!({"id": t.id, "title": t.title, "status": t.status.as_str(),
+                               "claimed_at": m.claimed_at, "commit": m.commit, "files": m.files});
             if let Some(a) = &t.assignee {
                 v["assignee"] = json!(names.name(a));
             }

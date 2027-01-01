@@ -282,6 +282,85 @@ pub struct TaskSummary {
     /// Task ids that must be done first.
     #[serde(default)]
     pub deps: Option<Vec<String>>,
+    /// `team_status` only: unix seconds of its newest claim (none: never
+    /// claimed, or an older host).
+    #[serde(default)]
+    pub claimed_at: Option<i64>,
+    /// `team_status` only: the task commit its last passed gate made.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// `team_status` only: how many files it touched (none: an older host).
+    #[serde(default)]
+    pub files: Option<u64>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The last gate run of a task ([`TaskDetail::gate`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct GateRun {
+    /// Whether it passed.
+    #[serde(default)]
+    pub passed: bool,
+    /// Unix seconds.
+    #[serde(default)]
+    pub at: i64,
+    /// A failed gate's first failing lines (redacted, capped).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `lease_requests`: a project's open lease requests.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LeaseRequests {
+    /// The project's root.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Open requests, oldest first.
+    #[serde(default)]
+    pub requests: Vec<LeaseRequestInfo>,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One open lease request ([`LeaseRequests::requests`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LeaseRequestInfo {
+    /// Its id (`lease_keep`'s `request_id`).
+    #[serde(default)]
+    pub id: i64,
+    /// The file the requester wants to edit.
+    #[serde(default)]
+    pub path: String,
+    /// Why.
+    #[serde(default)]
+    pub reason: String,
+    /// The requester's task.
+    #[serde(default)]
+    pub from_task: String,
+    /// The requester.
+    #[serde(default)]
+    pub from_agent: String,
+    /// The task holding the lease.
+    #[serde(default)]
+    pub to_task: String,
+    /// Its agent.
+    #[serde(default)]
+    pub to_agent: String,
+    /// The holder's lease glob covering `path`.
+    #[serde(default)]
+    pub glob: String,
+    /// Unix seconds it was asked.
+    #[serde(default)]
+    pub at: i64,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -321,6 +400,12 @@ pub struct TaskDetail {
     /// The latest checkpoint note.
     #[serde(default)]
     pub note: Option<String>,
+    /// `task_get`: the task commit its last passed gate made.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// `task_get`: its last gate run (none: never ran, or an older host).
+    #[serde(default)]
+    pub gate: Option<GateRun>,
     /// Fields this SDK does not know yet.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

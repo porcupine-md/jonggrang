@@ -199,7 +199,7 @@ fn projects_list_and_resolve_keep_allowed_sessions() {
     assert_eq!(
         op.call("task_list", &args(json!({"project": "gamma"})))
             .unwrap(),
-        "no tasks"
+        "[]"
     );
 
     // An unrecorded dir: only project_open takes it.

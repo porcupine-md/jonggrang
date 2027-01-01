@@ -133,6 +133,9 @@ pub fn in_hand(s: TaskStatus) -> bool {
     matches!(s, TaskStatus::Claimed | TaskStatus::Running)
 }
 
+#[path = "task/meta.rs"]
+pub mod meta;
+
 #[cfg(test)]
 #[path = "task/tests.rs"]
 mod tests;

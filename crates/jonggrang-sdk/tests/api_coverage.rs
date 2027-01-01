@@ -166,6 +166,21 @@ fn typed_results_carry_the_spec_example_fields() {
     let u = a.usage.as_ref().unwrap();
     assert_eq!((u.tokens, u.cost_usd), (64600, Some(0.42)));
 
+    let t = &b.tasks[0];
+    assert_eq!(t.claimed_at, Some(1798786000));
+    assert_eq!(t.files, Some(3));
+    assert_eq!(t.commit, None);
+    let g = api::TaskGetArgs::decode(example("task_get")).unwrap();
+    assert_eq!(g.commit.as_deref(), Some("3f2a9c1d7e"));
+    assert!(g.gate.as_ref().unwrap().passed);
+    let lr = api::LeaseRequestsArgs::decode(example("lease_requests")).unwrap();
+    assert_eq!(lr.requests[0].id, 4);
+    assert_eq!(lr.requests[0].to_agent, "worker-2");
+    assert_eq!(lr.requests[0].glob, "src/api/**");
+    assert!(api::TaskListArgs::decode("[]".to_string())
+        .unwrap()
+        .is_empty());
+
     let q = api::ReviewListArgs::decode(example("review_list")).unwrap();
     assert_eq!(q.approvals[0].task, "login-form");
     let lanes = &q.approvals[0].lanes;

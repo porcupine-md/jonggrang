@@ -96,7 +96,10 @@ export const TOOL_NAMES = [
   "agent_prompt_cancel",
   "agent_prompt_send_now",
   "agent_interrupt",
-  "harness_status"
+  "harness_status",
+  "lease_requests",
+  "lease_release",
+  "lease_keep"
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -195,6 +198,9 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   agent_prompt_send_now: { json: true, modes: ["control","full"], project: true },
   agent_interrupt: { json: true, modes: ["control","full"], project: true },
   harness_status: { json: true, modes: ["read-only","control","full"], project: false },
+  lease_requests: { json: true, modes: ["read-only","control","full"], project: true },
+  lease_release: { json: true, modes: ["control","full"], project: true },
+  lease_keep: { json: true, modes: ["control","full"], project: true },
 };
 
 /**
@@ -1725,6 +1731,56 @@ export interface AgentInterruptArgs {
 export interface HarnessStatusArgs {
 }
 
+/**
+ * Arguments of `lease_requests`.
+ */
+export interface LeaseRequestsArgs {
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+}
+
+/**
+ * Arguments of `lease_release`.
+ */
+export interface LeaseReleaseArgs {
+  /**
+   * Hand off touched files: commit the task's change to them now (partial commit, no gate), then release. Default false. Needs the user's confirm in control mode.
+   */
+  commit?: boolean;
+  /**
+   * One of its lease globs (as team_status leases show them), or a broader glob covering several.
+   */
+  glob: string;
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+  /**
+   * The task holding the lease (claimed, running or waiting).
+   */
+  task: string;
+}
+
+/**
+ * Arguments of `lease_keep`.
+ */
+export interface LeaseKeepArgs {
+  /**
+   * Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+   */
+  project?: string;
+  /**
+   * Why the holder keeps it (the requester is told).
+   */
+  reason: string;
+  /**
+   * The request's id (lease_requests).
+   */
+  request_id: number;
+}
+
 /** The typed operator methods; each calls the tool of the same (snake_case) name. */
 export abstract class ToolMethods {
   /** Calls a tool and returns its result: parsed JSON when the spec says so, else the text. */
@@ -1844,7 +1900,7 @@ export abstract class ToolMethods {
    * A project's board as JSON: tasks, agents, leases and tasks awaiting approval with their review lanes.
    *
    * Tool `team_status`; modes: read-only, control, full.
-   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input while state is needs_input, else null: `{kind, text, tool, target, options, options_source, dialog, answer_keys}`: kind permission, question or trust_folder; text the question; tool (Bash, Edit …) and target (the command's first line or the file path, redacted, capped) of the tool call a permission prompt is about, else null; options `[{key, label}]` the answers the prompt offers (the key to press and the row's text; empty for a free-form question); options_source pane (read from the agent's pane) or fallback (the harness's usual keys, until the board reads the pane), null without options; dialog trust, bypass or mcp for a startup dialog found on the pane, else null; answer_keys deprecated: the keys of options, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
+   * @returns `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps, claimed_at: unix seconds of its newest claim or null, commit: the task commit its last passed gate made or null, files: how many files it touched, 0 when none), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input while state is needs_input, else null: `{kind, text, tool, target, options, options_source, dialog, answer_keys}`: kind permission, question or trust_folder; text the question; tool (Bash, Edit …) and target (the command's first line or the file path, redacted, capped) of the tool call a permission prompt is about, else null; options `[{key, label}]` the answers the prompt offers (the key to press and the row's text; empty for a free-form question); options_source pane (read from the agent's pane) or fallback (the harness's usual keys, until the board reads the pane), null without options; dialog trust, bypass or mcp for a startup dialog found on the pane, else null; answer_keys deprecated: the keys of options, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
    */
   teamStatus(args?: TeamStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("team_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1854,7 +1910,7 @@ export abstract class ToolMethods {
    * A project's tasks (id, title, status, assignee, deps).
    *
    * Tool `task_list`; modes: read-only, control, full.
-   * @returns An array of tasks: id, title, status, assignee, deps (only the ones with `status` when given).
+   * @returns An array of tasks: id, title, status, assignee, deps (only the ones with `status` when given); `[]` when there are none.
    */
   taskList(args?: TaskListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("task_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -1864,7 +1920,7 @@ export abstract class ToolMethods {
    * One task of a project, in full.
    *
    * Tool `task_get`; modes: read-only, control, full.
-   * @returns One task in full: id, title, goal, paths, deps, accept, role, status, assignee, note, ...
+   * @returns One task in full: id, title, goal, paths, deps, accept, role, status, assignee, note, ..., plus `commit`: the task commit its last passed gate made (null: none) and `gate`: its last gate run `{passed, at, summary}` (at: unix seconds; summary: for a failed gate, its first failing lines, redacted and capped at 20 lines / 2000 chars, null when passed or unknown), null when task_done never ran its gate.
    */
   taskGet(args: TaskGetArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("task_get", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
@@ -2648,6 +2704,36 @@ export abstract class ToolMethods {
    */
   harnessStatus(args?: HarnessStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("harness_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * A project's open lease requests (an agent asked the task leasing a file to release it), oldest first. Answer one with lease_release or lease_keep.
+   *
+   * Tool `lease_requests`; modes: read-only, control, full.
+   * @returns `{project, requests}`: the open lease requests, oldest first: `{id, path, reason, from_task, from_agent, to_task, to_agent, glob, at}` (from_*: the asker, to_*: the task holding the lease and its agent, glob: the holder's lease glob covering path, at: unix seconds). Requests whose holder no longer leases the path are closed first.
+   */
+  leaseRequests(args?: LeaseRequestsArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("lease_requests", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Release lease globs of a running task for its holder, as the user: every lease glob `glob` covers. Open requests for the freed paths are answered and their requesters told; the holder is told too. Refused, releasing nothing, when the task touched files there, unless commit is true (their change is committed first as a partial commit).
+   *
+   * Tool `lease_release`; modes: control, full; in control mode it waits for a confirm in candi (conditional: when commit is true (commits a running task's change as a partial commit)).
+   * @returns `{released, task, holder, globs, commit, paths, answered}`: the lease globs released for the holder, the partial commit (with commit: true and a change to commit; else null) and its files, and the ids of the open requests it answered (their requesters and the holder are told over the link bus; event lease.released).
+   */
+  leaseRelease(args: LeaseReleaseArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("lease_release", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
+  }
+
+  /**
+   * Decline an open lease request for its holder, as the user: the holder keeps its lease and the requester is told why over the link bus.
+   *
+   * Tool `lease_keep`; modes: control, full.
+   * @returns `{kept, request, reason}`: the request (lease_requests' shape), now declined; the requester is told the reason and the holder that it need not answer (event lease.kept).
+   */
+  leaseKeep(args: LeaseKeepArgs, opts?: CallOptions): Promise<JsonValue> {
+    return this.callTool("lease_keep", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;
   }
 
 }

@@ -10,9 +10,9 @@ use serde_json::Value;
 use super::{decode_json, decode_text, decode_value, Call, Tool, ToolInfo, Tools};
 #[allow(unused_imports)]
 use super::{
-    AgentLaunch, AgentStopped, BoardStatus, EventsPage, HarnessList, LayoutInfo, MemoryHit,
-    MemoryView, PaneList, ProjectList, PromptQueue, PromptResult, ReviewQueue, SessionList,
-    TabList, TaskDetail, TaskSummary, TeamConfig, TranscriptPage, WorkspaceList,
+    AgentLaunch, AgentStopped, BoardStatus, EventsPage, HarnessList, LayoutInfo, LeaseRequests,
+    MemoryHit, MemoryView, PaneList, ProjectList, PromptQueue, PromptResult, ReviewQueue,
+    SessionList, TabList, TaskDetail, TaskSummary, TeamConfig, TranscriptPage, WorkspaceList,
 };
 use crate::error::Result;
 
@@ -5070,6 +5070,153 @@ impl Tool for HarnessStatusArgs {
     }
 }
 
+/// The arguments of `lease_requests` (board): A project's open lease requests (an agent asked the task leasing a file to release it), oldest first. Answer one with lease_release or lease_keep.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LeaseRequestsArgs {
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl LeaseRequestsArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        LeaseRequestsArgs {
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for LeaseRequestsArgs {
+    const NAME: &'static str = "lease_requests";
+    type Output = LeaseRequests;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
+impl Call<'_, LeaseRequestsArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `lease_release` (board): Release lease globs of a running task for its holder, as the user: every lease glob `glob` covers. Open requests for the freed paths are answered and their requesters told; the holder is told too. Refused, releasing nothing, when the task touched files there, unless commit is true (their change is committed first as a partial commit).
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LeaseReleaseArgs {
+    /// One of its lease globs (as team_status leases show them), or a broader glob covering several.
+    pub glob: String,
+    /// The task holding the lease (claimed, running or waiting).
+    pub task: String,
+    /// Hand off touched files: commit the task's change to them now (partial commit, no gate), then release. Default false. Needs the user's confirm in control mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<bool>,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl LeaseReleaseArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(glob: impl Into<String>, task: impl Into<String>) -> Self {
+        LeaseReleaseArgs {
+            glob: glob.into(),
+            task: task.into(),
+            ..Default::default()
+        }
+    }
+    /// Sets `commit`: Hand off touched files: commit the task's change to them now (partial commit, no gate), then release. Default false. Needs the user's confirm in control mode.
+    pub fn commit(mut self, commit: bool) -> Self {
+        self.commit = Some(commit);
+        self
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for LeaseReleaseArgs {
+    const NAME: &'static str = "lease_release";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, LeaseReleaseArgs> {
+    /// Sets `commit`: Hand off touched files: commit the task's change to them now (partial commit, no gate), then release. Default false. Needs the user's confirm in control mode.
+    pub fn commit(self, commit: bool) -> Self {
+        self.map(|p| p.commit(commit))
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
+/// The arguments of `lease_keep` (board): Decline an open lease request for its holder, as the user: the holder keeps its lease and the requester is told why over the link bus.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct LeaseKeepArgs {
+    /// Why the holder keeps it (the requester is told).
+    pub reason: String,
+    /// The request's id (lease_requests).
+    pub request_id: u64,
+    /// Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl LeaseKeepArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new(reason: impl Into<String>, request_id: u64) -> Self {
+        LeaseKeepArgs {
+            reason: reason.into(),
+            request_id,
+            ..Default::default()
+        }
+    }
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(mut self, project: impl Into<String>) -> Self {
+        self.project = Some(project.into());
+        self
+    }
+}
+
+impl Tool for LeaseKeepArgs {
+    const NAME: &'static str = "lease_keep";
+    type Output = Value;
+    fn project_slot(&mut self) -> Option<&mut Option<String>> {
+        Some(&mut self.project)
+    }
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_value(text)
+    }
+}
+
+impl Call<'_, LeaseKeepArgs> {
+    /// Sets `project`: Project name (as projects_list shows it) or root path. Optional when only one project is in scope.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.map(|p| p.project(project))
+    }
+}
+
 impl<'a> Tools<'a> {
     // --- projects: Projects in scope: list, open, clone, create, start and stop their teams. ---
 
@@ -5209,6 +5356,35 @@ impl<'a> Tools<'a> {
     /// Modes: read-only, control, full. Optional: `max_bytes`, `project`.
     pub fn gate_log(&self, task: impl Into<String>) -> Call<'a, GateLogArgs> {
         Call::new(self.op, GateLogArgs::new(task))
+    }
+
+    /// `lease_requests`: A project's open lease requests (an agent asked the task leasing a file to release it), oldest first. Answer one with lease_release or lease_keep.
+    ///
+    /// Modes: read-only, control, full. Optional: `project`.
+    pub fn lease_requests(&self) -> Call<'a, LeaseRequestsArgs> {
+        Call::new(self.op, LeaseRequestsArgs::new())
+    }
+
+    /// `lease_release`: Release lease globs of a running task for its holder, as the user: every lease glob `glob` covers. Open requests for the freed paths are answered and their requesters told; the holder is told too. Refused, releasing nothing, when the task touched files there, unless commit is true (their change is committed first as a partial commit).
+    ///
+    /// Modes: control, full. Control mode: the host user confirms it when when commit is true (commits a running task's change as a partial commit). Optional: `commit`, `project`.
+    pub fn lease_release(
+        &self,
+        glob: impl Into<String>,
+        task: impl Into<String>,
+    ) -> Call<'a, LeaseReleaseArgs> {
+        Call::new(self.op, LeaseReleaseArgs::new(glob, task))
+    }
+
+    /// `lease_keep`: Decline an open lease request for its holder, as the user: the holder keeps its lease and the requester is told why over the link bus.
+    ///
+    /// Modes: control, full. Optional: `project`.
+    pub fn lease_keep(
+        &self,
+        reason: impl Into<String>,
+        request_id: u64,
+    ) -> Call<'a, LeaseKeepArgs> {
+        Call::new(self.op, LeaseKeepArgs::new(reason, request_id))
     }
 
     // --- agents: One project's agents: size the team and prompt agents. ---
@@ -6639,6 +6815,33 @@ pub static TOOLS: &[ToolInfo] = &[
         required: &[],
         output: "HarnessList",
     },
+    ToolInfo {
+        name: "lease_requests",
+        group: "board",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &["project"],
+        required: &[],
+        output: "LeaseRequests",
+    },
+    ToolInfo {
+        name: "lease_release",
+        group: "board",
+        modes: &["control", "full"],
+        confirm: "conditional",
+        args: &["commit", "glob", "project", "task"],
+        required: &["glob", "task"],
+        output: "Value",
+    },
+    ToolInfo {
+        name: "lease_keep",
+        group: "board",
+        modes: &["control", "full"],
+        confirm: "never",
+        args: &["project", "reason", "request_id"],
+        required: &["reason", "request_id"],
+        output: "Value",
+    },
 ];
 
 /// Decodes `text` as `tool`'s result type (for the coverage test).
@@ -6737,6 +6940,9 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "agent_prompt_send_now" => AgentPromptSendNowArgs::decode(text).map(|_| ()),
         "agent_interrupt" => AgentInterruptArgs::decode(text).map(|_| ()),
         "harness_status" => HarnessStatusArgs::decode(text).map(|_| ()),
+        "lease_requests" => LeaseRequestsArgs::decode(text).map(|_| ()),
+        "lease_release" => LeaseReleaseArgs::decode(text).map(|_| ()),
+        "lease_keep" => LeaseKeepArgs::decode(text).map(|_| ()),
         _ => return None,
     })
 }

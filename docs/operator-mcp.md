@@ -560,8 +560,8 @@ to `name@peer`, and delegated tasks (`task_add {board: "@peer"}`) that
 
 | Mode | Tools listed | Risky actions |
 |---|---|---|
-| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `review_list`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
-| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `session_kill`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`. See [Confirm](#confirm) |
+| `read-only` | only the read tools: `projects_list`, `session_list`, `team_status`, `task_list`, `task_get`, `review_list`, `memory_search`, `memory_get`, `team_get`, `report`, `branch` (`list` and `show` only), `workspace_list`, `tab_list`, `layout_get`, `pane_list`, `pane_read`, `events_wait`, `events_history`, `gate_log`, `lease_requests`, `diff`, `files_read`, `files_list`, `grep`, `git_status`, `git_log`, `git_branches`, `git_diff` | not listed, and refused if called |
+| `control` (default) | all but `candi_call` | need your confirm in candi: `team_down`, `session_move`, `session_kill`, `task_revert` (not with `dry_run`), `team_set`, `branch` `close`, `workspace_close`, `tab_close` of a tab holding a shell pane or the board, `pane_send` / `pane_keys` to a pane that is not an agent's, `pane_close` of a pane that is not an agent's, `git_commit`, `git_branch_switch`, `lease_release` with `commit: true`. See [Confirm](#confirm) |
 | `full` | all (`candi_call` only with `candi_call: true`) | run without a confirm |
 
 The secret guards are on in every mode. The operator never returns env,
@@ -637,9 +637,11 @@ then watch the team with `team_status` and `events_wait`.
 | | `session_create` | `name`: create a named session (stopped) |
 | | `session_rename` | `session`, `name`: rename a stopped named session (never `default` or the operator's own) |
 | | `session_kill` | `session`, `delete`: stop a session and every pane in it (`delete`: also remove a named one); **confirm** in control mode; for `default` and the operator's own session **confirm every time**, also in full mode and after "this kind" |
-| board | `team_status` | tasks, agents (each with its current task, harness, model, effort, context use and token/cost `usage`), leases and tasks awaiting approval with their lanes, as JSON |
-| | `task_list`, `task_get` | the board's tasks, one task in full |
+| board | `team_status` | tasks (each with `claimed_at`, `commit` and `files`), agents (each with its current task, harness, model, effort, context use and token/cost `usage`), leases and tasks awaiting approval with their lanes, as JSON |
+| | `task_list`, `task_get` | the board's tasks (`[]` when there are none), one task in full with its `commit` and last `gate` run |
 | | `task_add`, `task_cancel` | add a task, drop one (its agent is told) |
+| | `lease_requests` | the open lease requests (an agent asked the task leasing a file to release it) |
+| | `lease_release`, `lease_keep` | answer a request for the holder: release its lease glob (`task`, `glob`, `commit`) or keep it (`request_id`, `reason`). See [Lease requests and task detail](#lease-requests-and-task-detail) |
 | agents | `agent_add`, `agent_stop`, `agent_restart` | size the team, as the lead does |
 | | `agent_prompt` | `agent`, `text`: send an agent a prompt |
 | reviews | `review_list` | the approval queue (oldest first): each task's review lanes with the reviewer that claimed or approved each, and the team's reviewers with the lane each works |
@@ -730,6 +732,36 @@ For a client that shows agents live (the desktop app):
   minutes) and `logged_in` (true, false or "unknown"), decided only from the
   presence of the harness's credential file or keychain entry. Contents are
   never read, returned or logged.
+
+### Lease requests and task detail
+
+An agent whose edit is blocked by another task's lease asks its holder to
+release the file (`lease_request`, [Teams](teams.md)). The operator can
+see and answer those requests for the holder, as you:
+
+- `lease_requests {project?}` (read-only): the open requests, oldest first,
+  `{id, path, reason, from_task, from_agent, to_task, to_agent, glob, at}`.
+- `lease_release {task, glob, commit?}`: releases every lease glob of the
+  running (claimed, running or waiting) `task` that `glob` covers, with the
+  agent tool's rules: a glob covering files the task already touched is
+  refused and nothing is released, unless `commit: true`, which commits the
+  task's change to those files first as a partial commit (that needs your
+  confirm in control mode). Answered requests' requesters and the holder
+  are told over the link bus.
+- `lease_keep {request_id, reason}`: declines a request; the holder keeps
+  the lease, the requester is told the reason and the holder that it need
+  not answer.
+
+Each step is an event: `lease.requested`, `lease.released`, `lease.kept`
+(events_wait, `events/subscribe`).
+
+Task detail: `team_status` tasks carry `claimed_at` (unix seconds of the
+newest claim, or null), `commit` (the task commit its last passed gate
+made, or null) and `files` (how many files it touched). `task_get` adds
+`commit` and `gate: {passed, at, summary}`, the last gate run (null when
+task_done never ran it); `summary` holds a failed gate's first failing
+lines, redacted and capped (the whole log: `gate_log`). `task_list`
+answers `[]` when there are no tasks.
 
 ### Which tools need `project`
 

@@ -96,6 +96,9 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "agent_prompt_send_now",
     "agent_interrupt",
     "harness_status",
+    "lease_requests",
+    "lease_release",
+    "lease_keep",
 };
 
 static void strs(jg_jw *w, const char *key, const char *const *v)
@@ -354,6 +357,54 @@ int jg_op_gate_log(jg_client *c, const jg_gate_log_args *a, const char **text, s
     jg_jw_kstr(&w, "task", a->task);
     if (a->max_bytes || a->has_max_bytes) {
         jg_jw_kint(&w, "max_bytes", a->max_bytes);
+    }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_lease_requests(jg_client *c, const jg_lease_requests_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "lease_requests");
+    jg_jw_open(&w, '{');
+    if (a) {
+        jg_jw_kstr(&w, "project", a->project);
+    }
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
+
+int jg_op_lease_release(jg_client *c, const jg_lease_release_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->glob || !a->task) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "lease_release");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "glob", a->glob);
+    jg_jw_kstr(&w, "task", a->task);
+    if (a->commit) {
+        jg_jw_key(&w, "commit");
+        jg_jw_bool(&w, a->commit > 0);
+    }
+    jg_jw_kstr(&w, "project", a->project);
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 150000u, text, len);
+}
+
+int jg_op_lease_keep(jg_client *c, const jg_lease_keep_args *a, const char **text, size_t *len)
+{
+    jg_jw w;
+    if (!a || !a->reason || !a->request_id) {
+        return JG_EARG;
+    }
+    jg_call_begin(c, &w, "lease_keep");
+    jg_jw_open(&w, '{');
+    jg_jw_kstr(&w, "reason", a->reason);
+    if (a->request_id || a->has_request_id) {
+        jg_jw_kint(&w, "request_id", a->request_id);
     }
     jg_jw_kstr(&w, "project", a->project);
     jg_jw_close(&w, '}');

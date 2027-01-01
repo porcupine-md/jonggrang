@@ -50,6 +50,9 @@ TOOLS: Dict[str, Any] = {
     'layout': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'save': 'save', 'tab': 'tab'}),
     'layout_apply': (True, True, {'board': 'board', 'preset': 'preset', 'project': 'project', 'tab': 'tab'}),
     'layout_get': (True, False, {'tab': 'tab'}),
+    'lease_keep': (True, True, {'project': 'project', 'reason': 'reason', 'request_id': 'request_id'}),
+    'lease_release': (True, True, {'commit': 'commit', 'glob': 'glob', 'project': 'project', 'task': 'task'}),
+    'lease_requests': (True, True, {'project': 'project'}),
     'link_list': (True, True, {'project': 'project'}),
     'link_send': (True, True, {'message': 'message', 'project': 'project', 'to': 'to'}),
     'mark_seen': (True, False, {'all': 'all', 'notifications': 'notifications', 'pane': 'pane', 'workspace': 'workspace'}),
@@ -484,6 +487,36 @@ class _LayoutGetParamsRequired(TypedDict):
 
 class LayoutGetParams(_LayoutGetParamsRequired, total=False):
     """Parameters of ``layout_get``."""
+
+
+class _LeaseKeepParamsRequired(TypedDict):
+    reason: str
+    request_id: int
+
+
+class LeaseKeepParams(_LeaseKeepParamsRequired, total=False):
+    """Parameters of ``lease_keep``."""
+    project: str
+
+
+class _LeaseReleaseParamsRequired(TypedDict):
+    glob: str
+    task: str
+
+
+class LeaseReleaseParams(_LeaseReleaseParamsRequired, total=False):
+    """Parameters of ``lease_release``."""
+    commit: bool
+    project: str
+
+
+class _LeaseRequestsParamsRequired(TypedDict):
+    pass
+
+
+class LeaseRequestsParams(_LeaseRequestsParamsRequired, total=False):
+    """Parameters of ``lease_requests``."""
+    project: str
 
 
 class _LinkListParamsRequired(TypedDict):
@@ -1783,6 +1816,79 @@ class AsyncTools:
         """
         return await self._tool('layout_get', {'tab': tab}, True, False)
 
+    async def lease_keep(self, request_id: int, reason: str, *, project: Optional[str] = None) -> Any:
+        """Decline an open lease request for its holder, as the user: the holder keeps its
+        lease and the requester is told why over the link bus.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            reason: Why the holder keeps it (the requester is told).
+            request_id: The request's id (lease_requests).
+
+        Returns: `{kept, request, reason}`: the request (lease_requests' shape), now
+        declined; the requester is told the reason and the holder that it need not
+        answer (event lease.kept).
+
+        Modes: control, full.
+        Errors: missing required argument `request_id`; request_id must be a whole
+        number; missing required argument `reason`; lease request #<id> is <status>, not
+        open: nothing to keep; lease request #<id> not found
+        """
+        return await self._tool('lease_keep', {'project': project, 'reason': reason, 'request_id': request_id}, True, True)
+
+    async def lease_release(self, task: str, glob: str, *, commit: Optional[bool] = None, project: Optional[str] = None) -> Any:
+        """Release lease globs of a running task for its holder, as the user: every lease
+        glob `glob` covers. Open requests for the freed paths are answered and their
+        requesters told; the holder is told too. Refused, releasing nothing, when the
+        task touched files there, unless commit is true (their change is committed first
+        as a partial commit).
+
+        Args:
+            commit: Hand off touched files: commit the task's change to them now
+                (partial commit, no gate), then release. Default false. Needs the user's
+                confirm in control mode.
+            glob: One of its lease globs (as team_status leases show them), or a broader
+                glob covering several.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            task: The task holding the lease (claimed, running or waiting).
+
+        Returns: `{released, task, holder, globs, commit, paths, answered}`: the lease
+        globs released for the holder, the partial commit (with commit: true and a
+        change to commit; else null) and its files, and the ids of the open requests it
+        answered (their requesters and the holder are told over the link bus; event
+        lease.released).
+
+        Modes: control, full.
+        Confirm in control mode: conditional.
+        Errors: task <id> is <status>: only a claimed, running or waiting task's lease
+        can be released for its holder; task <id> is not its holder's current task; not
+        released: the task <id> already touched `<file>` under `<glob>`; … call
+        lease_release {glob, commit: true} …; `<glob>` is part of your lease `<lease>`;
+        lease_release gives up whole lease globs only: …; the task <id> leases nothing
+        matching `<glob>`; its leases: …
+        """
+        return await self._tool('lease_release', {'commit': commit, 'glob': glob, 'project': project, 'task': task}, True, True)
+
+    async def lease_requests(self, *, project: Optional[str] = None) -> Any:
+        """A project's open lease requests (an agent asked the task leasing a file to
+        release it), oldest first. Answer one with lease_release or lease_keep.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, requests}`: the open lease requests, oldest first: `{id,
+        path, reason, from_task, from_agent, to_task, to_agent, glob, at}` (from_*: the
+        asker, to_*: the task holding the lease and its agent, glob: the holder's lease
+        glob covering path, at: unix seconds). Requests whose holder no longer leases
+        the path are closed first.
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('lease_requests', {'project': project}, True, True)
+
     async def link_list(self, *, project: Optional[str] = None) -> Any:
         """A project's link bus roster (`jonggrang link list --json`): its agents (name,
         kind, role, status, task, context use), then one row per paired peer (peer,
@@ -2644,7 +2750,11 @@ class AsyncTools:
                 when only one project is in scope.
 
         Returns: One task in full: id, title, goal, paths, deps, accept, role, status,
-        assignee, note, ...
+        assignee, note, ..., plus `commit`: the task commit its last passed gate made
+        (null: none) and `gate`: its last gate run `{passed, at, summary}` (at: unix
+        seconds; summary: for a failed gate, its first failing lines, redacted and
+        capped at 20 lines / 2000 chars, null when passed or unknown), null when
+        task_done never ran its gate.
 
         Modes: read-only, control, full.
         Errors: no task <id>
@@ -2680,7 +2790,7 @@ class AsyncTools:
                 blocked, approval or done.
 
         Returns: An array of tasks: id, title, status, assignee, deps (only the ones
-        with `status` when given).
+        with `status` when given); `[]` when there are none.
 
         Modes: read-only, control, full.
         """
@@ -2789,7 +2899,9 @@ class AsyncTools:
                 when only one project is in scope.
 
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
-        status, assignee, deps), agents (id, name, role, kind and harness (both the
+        status, assignee, deps, claimed_at: unix seconds of its newest claim or null,
+        commit: the task commit its last passed gate made or null, files: how many files
+        it touched, 0 when none), agents (id, name, role, kind and harness (both the
         harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
         was started, status, context_used 0..1, context_tokens (tokens used:
         context_used × context_budget, as `jonggrang status --json`) and context_budget
@@ -3665,6 +3777,79 @@ class SyncTools:
         """
         return self._run(self._op.layout_get(tab=tab))
 
+    def lease_keep(self, request_id: int, reason: str, *, project: Optional[str] = None) -> Any:
+        """Decline an open lease request for its holder, as the user: the holder keeps its
+        lease and the requester is told why over the link bus.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            reason: Why the holder keeps it (the requester is told).
+            request_id: The request's id (lease_requests).
+
+        Returns: `{kept, request, reason}`: the request (lease_requests' shape), now
+        declined; the requester is told the reason and the holder that it need not
+        answer (event lease.kept).
+
+        Modes: control, full.
+        Errors: missing required argument `request_id`; request_id must be a whole
+        number; missing required argument `reason`; lease request #<id> is <status>, not
+        open: nothing to keep; lease request #<id> not found
+        """
+        return self._run(self._op.lease_keep(project=project, reason=reason, request_id=request_id))
+
+    def lease_release(self, task: str, glob: str, *, commit: Optional[bool] = None, project: Optional[str] = None) -> Any:
+        """Release lease globs of a running task for its holder, as the user: every lease
+        glob `glob` covers. Open requests for the freed paths are answered and their
+        requesters told; the holder is told too. Refused, releasing nothing, when the
+        task touched files there, unless commit is true (their change is committed first
+        as a partial commit).
+
+        Args:
+            commit: Hand off touched files: commit the task's change to them now
+                (partial commit, no gate), then release. Default false. Needs the user's
+                confirm in control mode.
+            glob: One of its lease globs (as team_status leases show them), or a broader
+                glob covering several.
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+            task: The task holding the lease (claimed, running or waiting).
+
+        Returns: `{released, task, holder, globs, commit, paths, answered}`: the lease
+        globs released for the holder, the partial commit (with commit: true and a
+        change to commit; else null) and its files, and the ids of the open requests it
+        answered (their requesters and the holder are told over the link bus; event
+        lease.released).
+
+        Modes: control, full.
+        Confirm in control mode: conditional.
+        Errors: task <id> is <status>: only a claimed, running or waiting task's lease
+        can be released for its holder; task <id> is not its holder's current task; not
+        released: the task <id> already touched `<file>` under `<glob>`; … call
+        lease_release {glob, commit: true} …; `<glob>` is part of your lease `<lease>`;
+        lease_release gives up whole lease globs only: …; the task <id> leases nothing
+        matching `<glob>`; its leases: …
+        """
+        return self._run(self._op.lease_release(commit=commit, glob=glob, project=project, task=task))
+
+    def lease_requests(self, *, project: Optional[str] = None) -> Any:
+        """A project's open lease requests (an agent asked the task leasing a file to
+        release it), oldest first. Answer one with lease_release or lease_keep.
+
+        Args:
+            project: Project name (as projects_list shows it) or root path. Optional
+                when only one project is in scope.
+
+        Returns: `{project, requests}`: the open lease requests, oldest first: `{id,
+        path, reason, from_task, from_agent, to_task, to_agent, glob, at}` (from_*: the
+        asker, to_*: the task holding the lease and its agent, glob: the holder's lease
+        glob covering path, at: unix seconds). Requests whose holder no longer leases
+        the path are closed first.
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.lease_requests(project=project))
+
     def link_list(self, *, project: Optional[str] = None) -> Any:
         """A project's link bus roster (`jonggrang link list --json`): its agents (name,
         kind, role, status, task, context use), then one row per paired peer (peer,
@@ -4526,7 +4711,11 @@ class SyncTools:
                 when only one project is in scope.
 
         Returns: One task in full: id, title, goal, paths, deps, accept, role, status,
-        assignee, note, ...
+        assignee, note, ..., plus `commit`: the task commit its last passed gate made
+        (null: none) and `gate`: its last gate run `{passed, at, summary}` (at: unix
+        seconds; summary: for a failed gate, its first failing lines, redacted and
+        capped at 20 lines / 2000 chars, null when passed or unknown), null when
+        task_done never ran its gate.
 
         Modes: read-only, control, full.
         Errors: no task <id>
@@ -4562,7 +4751,7 @@ class SyncTools:
                 blocked, approval or done.
 
         Returns: An array of tasks: id, title, status, assignee, deps (only the ones
-        with `status` when given).
+        with `status` when given); `[]` when there are none.
 
         Modes: read-only, control, full.
         """
@@ -4671,7 +4860,9 @@ class SyncTools:
                 when only one project is in scope.
 
         Returns: `{project, tasks, agents, leases, approvals}`: tasks (id, title,
-        status, assignee, deps), agents (id, name, role, kind and harness (both the
+        status, assignee, deps, claimed_at: unix seconds of its newest claim or null,
+        commit: the task commit its last passed gate made or null, files: how many files
+        it touched, 0 when none), agents (id, name, role, kind and harness (both the
         harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
         was started, status, context_used 0..1, context_tokens (tokens used:
         context_used × context_budget, as `jonggrang status --json`) and context_budget

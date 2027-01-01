@@ -62,6 +62,7 @@ TYPED = {
     "agent_transcript": "TranscriptPage",
     "agent_prompt_list": "PromptQueue",
     "harness_status": "HarnessList",
+    "lease_requests": "LeaseRequests",
 }
 
 # The C SDK's receive timeout per tool, in seconds (the default is the

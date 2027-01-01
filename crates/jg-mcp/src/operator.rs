@@ -33,6 +33,7 @@ pub fn tool_defs_all() -> Vec<ToolSpec> {
     v.extend(crate::operator_files::defs());
     v.extend(crate::operator_host::defs());
     v.extend(crate::operator_agents::defs());
+    v.extend(crate::operator_leases::defs());
     v
 }
 
@@ -503,6 +504,7 @@ pub fn confirm_reason(tool: &str, args: &Map<String, Value>) -> Option<&'static 
         .map(|(_, why)| *why)
         .or_else(|| crate::operator_plan::confirm_reason(tool, args))
         .or_else(|| crate::operator_files::confirm_reason(tool, args))
+        .or_else(|| crate::operator_leases::confirm_reason(tool, args))
 }
 
 /// Does this action always need the user's confirm in control mode?

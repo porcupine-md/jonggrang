@@ -111,7 +111,8 @@ fn read_only_lists_only_read_tools() {
             "settings_get",
             "agent_transcript",
             "agent_prompt_list",
-            "harness_status"
+            "harness_status",
+            "lease_requests"
         ]
     );
     let all = names(&list_tools(Mode::Control));
@@ -136,6 +137,8 @@ fn read_only_lists_only_read_tools() {
         "agent_interrupt",
         "review_approve",
         "review_reject",
+        "lease_release",
+        "lease_keep",
     ] {
         assert!(all.contains(&t.to_string()), "{t}");
         assert!(!ro.contains(&t.to_string()), "{t}");
@@ -216,7 +219,7 @@ fn allowlist_hides_and_refuses_other_projects() {
         assert!(e.contains("scope"), "{e}");
     }
     // The only allowed project is the default.
-    assert_eq!(op.call("task_list", &Map::new()).unwrap(), "no tasks");
+    assert_eq!(op.call("task_list", &Map::new()).unwrap(), "[]");
 }
 
 #[test]

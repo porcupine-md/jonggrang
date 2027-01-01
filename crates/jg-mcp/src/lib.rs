@@ -28,6 +28,7 @@ pub mod operator_confirm;
 mod operator_events;
 mod operator_files;
 mod operator_host;
+mod operator_leases;
 pub mod operator_pane_stream;
 mod operator_plan;
 mod operator_seen;
@@ -638,10 +639,53 @@ impl Server<'_> {
             return self.task_get_peer(&id);
         }
         let t = self.ledger.get_task(&id).map_err(fmt_err)?;
-        Ok(pretty(&self.task_json(&t)))
+        let mut v = self.task_json(&t);
+        if let Some((commit, gate)) = self.task_gate(&t) {
+            v["commit"] = commit;
+            v["gate"] = gate;
+        }
+        Ok(pretty(&v))
+    }
+
+    /// task_get's `commit` (the task commit of its last passed gate, or
+    /// null) and `gate` (`{passed, at, summary}` of its last gate run, or
+    /// null). None when the ledger is not a project's SQLite ledger.
+    fn task_gate(&self, t: &Task) -> Option<(Value, Value)> {
+        let root = self.ledger.root();
+        if root.as_os_str().is_empty() || !root.join(".jonggrang").is_dir() {
+            return None;
+        }
+        let m = jg_core::SqliteLedger::open(root)
+            .ok()?
+            .task_meta(&t.id)
+            .ok()?;
+        let gate = match &m.gate {
+            Some(g) => {
+                let summary = (!g.passed)
+                    .then(|| gate_summary(root, t))
+                    .flatten()
+                    .map(|s| jg_hook::security::redact(&s).into_owned());
+                json!({"passed": g.passed, "at": g.at, "summary": summary})
+            }
+            None => Value::Null,
+        };
+        Some((json!(m.commit), gate))
     }
 
     fn task_list(&self, args: &Map<String, Value>) -> ToolOut {
+        let rows = self.task_rows(args)?;
+        if rows.is_empty() {
+            return Ok("no tasks".into());
+        }
+        Ok(pretty(&Value::Array(rows)))
+    }
+
+    /// task_list's rows (id, title, status, assignee, deps), `status` filtered.
+    /// The operator answers `[]` for none; agents get the text "no tasks".
+    pub(crate) fn task_rows(
+        &self,
+        args: &Map<String, Value>,
+    ) -> std::result::Result<Vec<Value>, String> {
         let status = match opt_str(args, "status")? {
             Some(s) => Some(TaskStatus::parse(&s).ok_or_else(|| {
                 format!(
@@ -651,11 +695,8 @@ impl Server<'_> {
             None => None,
         };
         let tasks = self.ledger.list_tasks(status).map_err(fmt_err)?;
-        if tasks.is_empty() {
-            return Ok("no tasks".into());
-        }
         let names = AgentNames::of(self.ledger);
-        let rows: Vec<Value> = tasks
+        Ok(tasks
             .iter()
             .map(|t| {
                 let mut row = json!({"id": t.id, "title": t.title, "status": t.status.as_str()});
@@ -667,8 +708,7 @@ impl Server<'_> {
                 }
                 row
             })
-            .collect();
-        Ok(pretty(&Value::Array(rows)))
+            .collect())
     }
 
     fn task_done(&self, args: &Map<String, Value>) -> ToolOut {
@@ -1270,6 +1310,46 @@ pub(crate) fn task_json(t: &Task) -> Value {
     v
 }
 
+/// Lines and chars a failed gate's `summary` (task_get) keeps.
+const GATE_HEAD_LINES: usize = 20;
+const GATE_HEAD_CHARS: usize = 2000;
+
+/// The first lines of `s`, at most `lines` lines and `chars` chars.
+fn head(s: &str, lines: usize, chars: usize) -> String {
+    let mut out = String::new();
+    for l in s.trim().lines().take(lines) {
+        if out.chars().count() + l.chars().count() + 1 > chars {
+            break;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    out.trim_end().to_string()
+}
+
+/// The first failing lines of task `t`'s last (failed) gate: its status note
+/// while the task is still in review (task_done's summary of the output:
+/// command, exit code, failing tests), else the error lines of its newest
+/// gate log. Capped; None when neither is there.
+pub(crate) fn gate_summary(root: &std::path::Path, t: &Task) -> Option<String> {
+    if t.status == TaskStatus::Review {
+        if let Some(n) = t.note.as_deref().filter(|n| !n.trim().is_empty()) {
+            return Some(head(n, GATE_HEAD_LINES, GATE_HEAD_CHARS));
+        }
+    }
+    let log = jg_core::gate::summary::tail_log(root, &t.id, 256 * 1024)?;
+    let failing: Vec<&str> = log
+        .text
+        .lines()
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            l.contains("error") || l.contains("fail") || l.contains("panicked")
+        })
+        .collect();
+    let s = head(&failing.join("\n"), GATE_HEAD_LINES, GATE_HEAD_CHARS);
+    (!s.is_empty()).then_some(s)
+}
+
 pub(crate) fn task_hint(t: &Task) -> String {
     let paths = if t.paths.is_empty() {
         "none (use lease_extend before editing)".to_string()
@@ -1540,6 +1620,8 @@ mod tests_operator_agents;
 mod tests_operator_candi;
 #[cfg(test)]
 mod tests_operator_host;
+#[cfg(test)]
+mod tests_operator_leases;
 #[cfg(test)]
 mod tests_operator_plan;
 #[cfg(test)]

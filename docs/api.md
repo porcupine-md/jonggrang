@@ -221,6 +221,8 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | Projects: list, open, clone, create, start, stop | [sessions.md](sessions.md) | projects_list, project_open, project_clone, project_new, team_up, team_down |  |
 | candi sessions | [sessions.md](sessions.md) | session_list, session_create, session_rename, session_kill, session_move |  |
 | The board: tasks, leases, gate | [teams.md](teams.md) | team_status, task_list, task_get, task_add, task_cancel, task_retry, task_revert, task_import, gate_log |  |
+| Lease requests: list, release for the holder, keep | [operator-mcp.md](operator-mcp.md) | lease_requests, lease_release, lease_keep, events_wait / events/subscribe (lease.requested, lease.released, lease.kept) |  |
+| Task detail: claim time, commit, files, last gate run | [operator-mcp.md](operator-mcp.md) | team_status (claim time, commit, files), task_get (commit, gate), gate_log |  |
 | Agents (add, stop, restart, prompt; harness, model, usage) | [teams.md](teams.md) | agent_add, agent_stop, agent_restart, agent_prompt, team_status |  |
 | Agent transcript (claude, codex session logs) | [operator-mcp.md](operator-mcp.md) | agent_transcript, events_wait / events/subscribe (agent.transcript) |  |
 | Agent state (working, needs input, idle, blocked, failed) | [teams.md](teams.md) | team_status (agent state and question), events_wait / events/subscribe (agent.state) |  |
@@ -346,6 +348,9 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | [`agent_prompt_send_now`](#agent_prompt_send_now) | agents | `control`, `full` | never |
 | [`agent_interrupt`](#agent_interrupt) | agents | `control`, `full` | never |
 | [`harness_status`](#harness_status) | host | `read-only`, `control`, `full` | never |
+| [`lease_requests`](#lease_requests) | board | `read-only`, `control`, `full` | never |
+| [`lease_release`](#lease_release) | board | `control`, `full` | conditional: when commit is true (commits a running task's change as a partial commit) |
+| [`lease_keep`](#lease_keep) | board | `control`, `full` | never |
 
 ## projects
 
@@ -743,11 +748,11 @@ A project's board as JSON: tasks, agents, leases and tasks awaiting approval wit
 |---|---|---|---|
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input while state is needs_input, else null: `{kind, text, tool, target, options, options_source, dialog, answer_keys}`: kind permission, question or trust_folder; text the question; tool (Bash, Edit …) and target (the command's first line or the file path, redacted, capped) of the tool call a permission prompt is about, else null; options `[{key, label}]` the answers the prompt offers (the key to press and the row's text; empty for a free-form question); options_source pane (read from the agent's pane) or fallback (the harness's usual keys, until the board reads the pane), null without options; dialog trust, bypass or mcp for a startup dialog found on the pane, else null; answer_keys deprecated: the keys of options, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
+**Result** (json): `{project, tasks, agents, leases, approvals}`: tasks (id, title, status, assignee, deps, claimed_at: unix seconds of its newest claim or null, commit: the task commit its last passed gate made or null, files: how many files it touched, 0 when none), agents (id, name, role, kind and harness (both the harness), model, effort, profile, focus (a reviewer's lane; null: code) as it was started, status, context_used 0..1, context_tokens (tokens used: context_used × context_budget, as `jonggrang status --json`) and context_budget (the tokens that count as 100 %), both null when unknown (no report yet, or a harness other than claude), pane: its candi pane id or null, task: its current (claimed, running or waiting) task or null, last_seen unix seconds, state: working, needs_input, idle, blocked or failed from its harness hooks (null before any report), state_since: unix seconds it entered that state, needs_input while state is needs_input, else null: `{kind, text, tool, target, options, options_source, dialog, answer_keys}`: kind permission, question or trust_folder; text the question; tool (Bash, Edit …) and target (the command's first line or the file path, redacted, capped) of the tool call a permission prompt is about, else null; options `[{key, label}]` the answers the prompt offers (the key to press and the row's text; empty for a free-form question); options_source pane (read from the agent's pane) or fallback (the harness's usual keys, until the board reads the pane), null without options; dialog trust, bypass or mcp for a startup dialog found on the pane, else null; answer_keys deprecated: the keys of options, usage: `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null when the harness gives no cost), leases (glob, task, holder) and approvals: tasks awaiting approval as review_list shows them.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"team_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 76000,\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"needs_input\": null,\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"working\",\n      \"state_since\": 1798786090,\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    },\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 24000,\n      \"context_used\": 0.12,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a3\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-2\",\n      \"needs_input\": {\n        \"answer_keys\": [\n          \"1\",\n          \"2\",\n          \"3\",\n          \"4\"\n        ],\n        \"dialog\": null,\n        \"kind\": \"permission\",\n        \"options\": [\n          {\n            \"key\": \"1\",\n            \"label\": \"Yes\"\n          },\n          {\n            \"key\": \"2\",\n            \"label\": \"Yes, and don't ask again for cargo clean commands in /home/me/code/app\"\n          },\n          {\n            \"key\": \"3\",\n            \"label\": \"Yes, and switch to auto mode\"\n          },\n          {\n            \"key\": \"4\",\n            \"label\": \"No, and tell Claude what to do differently (esc)\"\n          }\n        ],\n        \"options_source\": \"pane\",\n        \"target\": \"cargo clean -p app\",\n        \"text\": \"Claude needs your permission to use Bash\",\n        \"tool\": \"Bash\"\n      },\n      \"pane\": \"w1:p3\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"needs_input\",\n      \"state_since\": 1798786095,\n      \"status\": \"idle\",\n      \"task\": \"api-routes\",\n      \"usage\": null\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"agents\": [\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 76000,\n      \"context_used\": 0.38,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a2\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-1\",\n      \"needs_input\": null,\n      \"pane\": \"w1:p2\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"working\",\n      \"state_since\": 1798786090,\n      \"status\": \"working\",\n      \"task\": \"login-form\",\n      \"usage\": {\n        \"cache_read\": 52000,\n        \"cache_write\": 8000,\n        \"cost_usd\": 0.42,\n        \"input\": 1200,\n        \"output\": 3400,\n        \"tokens\": 64600\n      }\n    },\n    {\n      \"context_budget\": 200000,\n      \"context_tokens\": 24000,\n      \"context_used\": 0.12,\n      \"effort\": \"high\",\n      \"focus\": null,\n      \"harness\": \"claude\",\n      \"id\": \"a3\",\n      \"kind\": \"claude\",\n      \"last_seen\": 1798786100,\n      \"model\": \"opus\",\n      \"name\": \"worker-2\",\n      \"needs_input\": {\n        \"answer_keys\": [\n          \"1\",\n          \"2\",\n          \"3\",\n          \"4\"\n        ],\n        \"dialog\": null,\n        \"kind\": \"permission\",\n        \"options\": [\n          {\n            \"key\": \"1\",\n            \"label\": \"Yes\"\n          },\n          {\n            \"key\": \"2\",\n            \"label\": \"Yes, and don't ask again for cargo clean commands in /home/me/code/app\"\n          },\n          {\n            \"key\": \"3\",\n            \"label\": \"Yes, and switch to auto mode\"\n          },\n          {\n            \"key\": \"4\",\n            \"label\": \"No, and tell Claude what to do differently (esc)\"\n          }\n        ],\n        \"options_source\": \"pane\",\n        \"target\": \"cargo clean -p app\",\n        \"text\": \"Claude needs your permission to use Bash\",\n        \"tool\": \"Bash\"\n      },\n      \"pane\": \"w1:p3\",\n      \"profile\": null,\n      \"role\": \"worker\",\n      \"state\": \"needs_input\",\n      \"state_since\": 1798786095,\n      \"status\": \"idle\",\n      \"task\": \"api-routes\",\n      \"usage\": null\n    }\n  ],\n  \"approvals\": [],\n  \"leases\": [\n    {\n      \"glob\": \"src/login/**\",\n      \"holder\": \"worker-1\",\n      \"task\": \"login-form\"\n    }\n  ],\n  \"project\": \"/home/me/code/app\",\n  \"tasks\": [\n    {\n      \"assignee\": \"worker-1\",\n      \"claimed_at\": 1798786000,\n      \"commit\": null,\n      \"files\": 3,\n      \"id\": \"login-form\",\n      \"status\": \"running\",\n      \"title\": \"Login form\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -850,6 +855,9 @@ The result text, parsed:
   "tasks": [
     {
       "assignee": "worker-1",
+      "claimed_at": 1798786000,
+      "commit": null,
+      "files": 3,
       "id": "login-form",
       "status": "running",
       "title": "Login form"
@@ -870,7 +878,7 @@ A project's tasks (id, title, status, assignee, deps).
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 | `status` | string |  | Only this status: queued, claimed, running, waiting, review, blocked, approval or done. |
 
-**Result** (json): An array of tasks: id, title, status, assignee, deps (only the ones with `status` when given).
+**Result** (json): An array of tasks: id, title, status, assignee, deps (only the ones with `status` when given); `[]` when there are none.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"task_list"}}
@@ -902,11 +910,11 @@ One task of a project, in full.
 | `id` | string | yes | Task id. |
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 
-**Result** (json): One task in full: id, title, goal, paths, deps, accept, role, status, assignee, note, ...
+**Result** (json): One task in full: id, title, goal, paths, deps, accept, role, status, assignee, note, ..., plus `commit`: the task commit its last passed gate made (null: none) and `gate`: its last gate run `{passed, at, summary}` (at: unix seconds; summary: for a failed gate, its first failing lines, redacted and capped at 20 lines / 2000 chars, null when passed or unknown), null when task_done never ran its gate.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"id":"login-form","project":"app"},"name":"task_get"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"accept\": \"npm test\",\n  \"assignee\": \"worker-1\",\n  \"goal\": \"A login form with validation.\",\n  \"id\": \"login-form\",\n  \"paths\": [\n    \"src/login/**\"\n  ],\n  \"role\": \"worker\",\n  \"status\": \"done\",\n  \"title\": \"Login form\"\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"accept\": \"npm test\",\n  \"assignee\": \"worker-1\",\n  \"commit\": \"3f2a9c1d7e\",\n  \"gate\": {\n    \"at\": 1798786100,\n    \"passed\": true,\n    \"summary\": null\n  },\n  \"goal\": \"A login form with validation.\",\n  \"id\": \"login-form\",\n  \"paths\": [\n    \"src/login/**\"\n  ],\n  \"role\": \"worker\",\n  \"status\": \"done\",\n  \"title\": \"Login form\"\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -915,6 +923,12 @@ The result text, parsed:
 {
   "accept": "npm test",
   "assignee": "worker-1",
+  "commit": "3f2a9c1d7e",
+  "gate": {
+    "at": 1798786100,
+    "passed": true,
+    "summary": null
+  },
   "goal": "A login form with validation.",
   "id": "login-form",
   "paths": [
@@ -1019,6 +1033,140 @@ Errors besides the [common ones](#common-errors):
 
 - `no gate log for task <id>`
 - `max_bytes must be a positive whole number`
+
+### `lease_requests`
+
+A project's open lease requests (an agent asked the task leasing a file to release it), oldest first. Answer one with lease_release or lease_keep.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+
+**Result** (json): `{project, requests}`: the open lease requests, oldest first: `{id, path, reason, from_task, from_agent, to_task, to_agent, glob, at}` (from_*: the asker, to_*: the task holding the lease and its agent, glob: the holder's lease glob covering path, at: unix seconds). Requests whose holder no longer leases the path are closed first.
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"lease_requests"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"project\": \"/home/me/code/app\",\n  \"requests\": [\n    {\n      \"at\": 1798786100,\n      \"from_agent\": \"worker-1\",\n      \"from_task\": \"login-form\",\n      \"glob\": \"src/api/**\",\n      \"id\": 4,\n      \"path\": \"src/api/routes.rs\",\n      \"reason\": \"add the /login route\",\n      \"to_agent\": \"worker-2\",\n      \"to_task\": \"api-routes\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "project": "/home/me/code/app",
+  "requests": [
+    {
+      "at": 1798786100,
+      "from_agent": "worker-1",
+      "from_task": "login-form",
+      "glob": "src/api/**",
+      "id": 4,
+      "path": "src/api/routes.rs",
+      "reason": "add the /login route",
+      "to_agent": "worker-2",
+      "to_task": "api-routes"
+    }
+  ]
+}
+```
+
+### `lease_release`
+
+Release lease globs of a running task for its holder, as the user: every lease glob `glob` covers. Open requests for the freed paths are answered and their requesters told; the holder is told too. Refused, releasing nothing, when the task touched files there, unless commit is true (their change is committed first as a partial commit).
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: conditional: when commit is true (commits a running task's change as a partial commit)
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `commit` | boolean |  | Hand off touched files: commit the task's change to them now (partial commit, no gate), then release. Default false. Needs the user's confirm in control mode. |
+| `glob` | string | yes | One of its lease globs (as team_status leases show them), or a broader glob covering several. |
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+| `task` | string | yes | The task holding the lease (claimed, running or waiting). |
+
+**Result** (json): `{released, task, holder, globs, commit, paths, answered}`: the lease globs released for the holder, the partial commit (with commit: true and a change to commit; else null) and its files, and the ids of the open requests it answered (their requesters and the holder are told over the link bus; event lease.released).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"glob":"…","project":"app","task":"login-form"},"name":"lease_release"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"answered\": [\n    4\n  ],\n  \"commit\": null,\n  \"globs\": [\n    \"src/api/**\"\n  ],\n  \"holder\": \"worker-2\",\n  \"paths\": [],\n  \"released\": true,\n  \"task\": \"api-routes\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "answered": [
+    4
+  ],
+  "commit": null,
+  "globs": [
+    "src/api/**"
+  ],
+  "holder": "worker-2",
+  "paths": [],
+  "released": true,
+  "task": "api-routes"
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `task <id> is <status>: only a claimed, running or waiting task's lease can be released for its holder`
+- `task <id> is not its holder's current task`
+- `` not released: the task <id> already touched `<file>` under `<glob>`; … call lease_release {glob, commit: true} … ``
+- `` `<glob>` is part of your lease `<lease>`; lease_release gives up whole lease globs only: … ``
+- `` the task <id> leases nothing matching `<glob>`; its leases: … ``
+
+### `lease_keep`
+
+Decline an open lease request for its holder, as the user: the holder keeps its lease and the requester is told why over the link bus.
+
+- **Modes**: `control`, `full`
+- **Confirm in control mode**: never
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
+| `reason` | string | yes | Why the holder keeps it (the requester is told). |
+| `request_id` | integer | yes | The request's id (lease_requests). |
+
+**Result** (json): `{kept, request, reason}`: the request (lease_requests' shape), now declined; the requester is told the reason and the holder that it need not answer (event lease.kept).
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app","reason":"the form needs validation","request_id":10},"name":"lease_keep"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"kept\": true,\n  \"reason\": \"worker-2 finishes the routes first\",\n  \"request\": {\n    \"at\": 1798786100,\n    \"from_agent\": \"worker-1\",\n    \"from_task\": \"login-form\",\n    \"glob\": \"src/api/**\",\n    \"id\": 4,\n    \"path\": \"src/api/routes.rs\",\n    \"reason\": \"add the /login route\",\n    \"to_agent\": \"worker-2\",\n    \"to_task\": \"api-routes\"\n  }\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "kept": true,
+  "reason": "worker-2 finishes the routes first",
+  "request": {
+    "at": 1798786100,
+    "from_agent": "worker-1",
+    "from_task": "login-form",
+    "glob": "src/api/**",
+    "id": 4,
+    "path": "src/api/routes.rs",
+    "reason": "add the /login route",
+    "to_agent": "worker-2",
+    "to_task": "api-routes"
+  }
+}
+```
+
+Errors besides the [common ones](#common-errors):
+
+- `` missing required argument `request_id` ``
+- `request_id must be a whole number`
+- `` missing required argument `reason` ``
+- `lease request #<id> is <status>, not open: nothing to keep`
+- `lease request #<id> not found`
 
 ## agents
 

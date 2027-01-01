@@ -38,10 +38,12 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// `open`: waiting for the holder. `granted`: the holder released the path.
-/// `closed`: the holder's lease on the path ended otherwise.
+/// `closed`: the holder's lease on the path ended otherwise. `kept`: the
+/// user declined it for the holder (operator `lease_keep`).
 pub const REQ_OPEN: &str = "open";
 pub const REQ_GRANTED: &str = "granted";
 pub const REQ_CLOSED: &str = "closed";
+pub const REQ_KEPT: &str = "kept";
 
 /// One request to release a leased path. Agents are stored as ids.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -483,6 +485,53 @@ impl SqliteLedger {
         })
     }
 
+    /// Every open request of the project, oldest first. Requests whose
+    /// holder no longer leases the path are closed first.
+    pub fn open_lease_requests(&self) -> Result<Vec<LeaseRequest>> {
+        self.write(|tx| {
+            tx_close_stale(tx)?;
+            tx_reqs(tx, "WHERE status = ?1", &[&REQ_OPEN])
+        })
+    }
+
+    /// Decline open request `id` for its holder (the user answering through
+    /// the operator API): it becomes [`REQ_KEPT`] with `reason` as the
+    /// answer, and a `lease.kept` event is recorded (`by`: the actor).
+    /// Refused when the request is not open. Telling the requester is the
+    /// caller's job.
+    pub fn keep_lease_request(&self, id: i64, by: &str, reason: &str) -> Result<LeaseRequest> {
+        self.write(|tx| {
+            tx_close_stale(tx)?;
+            let mut r = tx_reqs(tx, "WHERE id = ?1", &[&id])?
+                .into_iter()
+                .next()
+                .ok_or_else(|| Error::NotFound(format!("lease request #{id}")))?;
+            if r.status != REQ_OPEN {
+                return Err(Error::Refused(format!(
+                    "lease request #{id} is {}, not open: nothing to keep",
+                    r.status
+                )));
+            }
+            let answer = if reason.trim().is_empty() {
+                "kept".to_string()
+            } else {
+                format!("kept: {}", reason.trim())
+            };
+            tx_answer(tx, id, REQ_KEPT, &answer)?;
+            tx_emit(
+                tx,
+                "lease.kept",
+                Some(&r.to_task),
+                Some(by),
+                &json!({"request": id, "path": r.path, "glob": r.glob,
+                        "from_task": r.from_task, "reason": reason.trim()}),
+            )?;
+            r.status = REQ_KEPT.into();
+            r.answer = Some(answer);
+            Ok(r)
+        })
+    }
+
     /// One request by id.
     pub fn lease_request(&self, id: i64) -> Result<LeaseRequest> {
         self.read(|tx| {
@@ -618,5 +667,27 @@ mod tests {
         let r = l.lease_request(r.request.id).unwrap();
         assert_eq!(r.status, REQ_CLOSED);
         assert!(r.answer.unwrap().contains("no longer leases"));
+    }
+
+    #[test]
+    fn open_requests_list_and_keep() {
+        let (_d, l) = setup();
+        let r = l.request_lease("w1", "src/b/k.rs", "need it").unwrap();
+        let open = l.open_lease_requests().unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].to_task, "t2");
+        let k = l
+            .keep_lease_request(r.request.id, "operator", "busy")
+            .unwrap();
+        assert_eq!(k.status, REQ_KEPT);
+        assert_eq!(k.answer.as_deref(), Some("kept: busy"));
+        assert!(l.open_lease_requests().unwrap().is_empty());
+        let e = l
+            .keep_lease_request(r.request.id, "operator", "")
+            .unwrap_err();
+        assert!(e.to_string().contains("not open"), "{e}");
+        assert!(l.keep_lease_request(999, "operator", "").is_err());
+        let ev = l.events_since(0).unwrap();
+        assert!(ev.iter().any(|e| e.kind == "lease.kept"));
     }
 }
