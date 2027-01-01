@@ -804,3 +804,54 @@ async fn an_iroh_pairing_uri_keeps_its_lite_addresses() {
     session.close().await;
     h.d.shutdown().await;
 }
+
+/// Over lite the streams of a session share one multiplexed connection:
+/// detaching the terminal or finishing a pane stream closes that stream
+/// alone, and the operator channel keeps answering.
+#[tokio::test]
+async fn lite_streams_share_one_connection_and_close_alone() {
+    let h = host_with(true).await;
+    let (c, m) = paired_lite(&h, HostMode::Control, false).await;
+    let session = c.connect(&m).await.unwrap();
+    let op = timeout(session.operator()).await.unwrap().unwrap();
+    op.ping().await.unwrap();
+    let mut term = timeout(session.terminal(90, 33)).await.unwrap().unwrap();
+    let mut text = Vec::new();
+    while !String::from_utf8_lossy(&text).contains("33 90") {
+        match timeout(term.read()).await.unwrap().unwrap() {
+            Some(TermEvent::Output(d)) => text.extend_from_slice(&d),
+            other => panic!("{other:?}"),
+        }
+    }
+    let mine = || {
+        h.d.status()
+            .connections
+            .iter()
+            .filter(|x| x.device == c.device_id())
+            .map(|x| x.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(mine().len(), 2);
+    term.detach().await;
+    let t0 = std::time::Instant::now();
+    while mine().len() > 1 && t0.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(mine(), ["operator"], "detach closed the terminal alone");
+    op.ping().await.unwrap();
+    check_pane_stream(&session, HostMode::Control).await;
+    op.ping().await.unwrap();
+    // One connection: the terminal and the pane streams were streams 1..
+    // of the operator's connection.
+    let log = jg_tunnel::store::read_log(&h.dir.log(), None).unwrap();
+    let connects: Vec<String> = log
+        .iter()
+        .filter(|e| e.event == "connect" && e.device.as_deref() == Some(&c.device_id()))
+        .filter_map(|e| e.reason.clone())
+        .collect();
+    assert!(connects.len() >= 3, "{connects:?}");
+    assert!(connects[0].ends_with("(stream 0)"), "{connects:?}");
+    assert!(connects[1].ends_with("(stream 1)"), "{connects:?}");
+    session.close().await;
+    h.d.shutdown().await;
+}

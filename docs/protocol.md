@@ -246,7 +246,8 @@ targets), browsers and scripts. An ESP32 on std ESP-IDF and Linux RISC-V
 or ARM boards can run iroh instead ([SDKs: platforms](sdk.md#platforms)).
 Lite is plain TCP (or WebSocket) to the host over the LAN or a VPN (no
 relay), one stream per
-connection, authenticated with the same ed25519 device key. The handshake
+connection, or several on one connection with
+[multiplexing](#lite-multiplexing), authenticated with the same ed25519 device key. The handshake
 and records below are final for protocol 1 and implemented by
 `jonggrang-sdk-core` ([SDKs: core crate](sdk.md#core-crate-no_std)).
 
@@ -270,7 +271,8 @@ hosts). Term and pane carry exactly the same bytes as over iroh (stream
 header, request line, frames) and get the same mode and scope checks: term
 needs mode control or full and is refused in the Reply otherwise; pane is
 open to every mode. Lite has no half-close, so the device ending its input
-(a close record) ends the stream: for term that hangs up the attach, for
+(a close record, or a stream close record on a multiplexed connection)
+ends the stream: for term that hangs up the attach, for
 pane it stops the viewer. Any other ALPN in the Hello is refused in the
 Reply with code 1 and the reason `the <kind> stream is not served on the
 lite transport` (`unknown stream kind` for an ALPN that names none); exec,
@@ -300,8 +302,10 @@ the prologue `jonggrang-lite/1`.
 ```
 
 **Hello** (the first message's payload, encrypted):
-`[version u8 = 1][device id: ed25519 public key, 32][max record u16 BE][alpn len u8][alpn]`.
-The ALPN names the stream kind (`jonggrang/operator/1`, ...; table
+`[version u8 = 1][device id: ed25519 public key, 32][max record u16 BE][alpn len u8][alpn]`,
+then an optional `[flags u8]` (left out, or 0: no features). Flag `0x01`
+offers [multiplexing](#lite-multiplexing); hosts ignore flags they do not
+know, and older hosts ignore the byte. The ALPN names the stream kind (`jonggrang/operator/1`, ...; table
 above). The host checks that the device id converts to the X25519 static
 key the handshake proved; a mismatch fails the handshake. Then it applies
 the allowlist and modes as for iroh (`pair` is open to unpaired devices):
@@ -313,7 +317,9 @@ both.
 
 **Reply** (the second message's payload, encrypted):
 `[code u32 BE][max record u16 BE][reason UTF-8]`. Code 0 accepts the
-stream. Any other code is a close code from [Errors](#errors) with its
+stream; an acceptance may end in `[flags u8]` instead of a reason, the
+flags the host grants (only ones the Hello offered, so a device that
+offered none never gets the byte). Any other code is a close code from [Errors](#errors) with its
 reason; the host then closes the connection.
 
 **Records**: after the handshake each message is one ChaCha20-Poly1305
@@ -322,13 +328,50 @@ direction). Its plaintext is `[type u8][body]`:
 
 | Type | Body |
 |---|---|
-| 0 data | stream bytes |
+| 0 data | stream bytes (stream 0 on a multiplexed connection) |
 | 1 close | `[code u32 BE][reason UTF-8]`: the connection ends (the close codes of [Errors](#errors)) |
+| 2 open | multiplexed only: `[stream u32 BE][alpn len u8][alpn]` |
+| 3 stream data | multiplexed only: `[stream u32 BE][bytes]` |
+| 4 stream close | multiplexed only: `[stream u32 BE][code u32 BE][reason UTF-8]` |
 
 Never send a record longer than the peer's `max record`. The stream
 inside the data records is exactly the iroh stream: the opener writes
 `JGT\x01`, then the kind's protocol from this page (operator JSON-RPC
 lines, the pair request, the term request and frames).
+
+### Lite multiplexing
+
+Over iroh, a device's streams are QUIC streams, and ending one leaves the
+others up. Lite does the same when both sides set flag `0x01` (the
+device in the Hello, the host in the Reply): the host grants it for the
+operator, term and pane kinds, never for pair or the peer stream.
+Without it (an older device or host) each stream is its own connection,
+and ending it ends the connection, as before.
+
+- **Stream 0** is the stream the Hello asked for. Its bytes stay in type
+  0 data records.
+- **Opening**: the device sends an open record with a new stream id, above
+  every earlier one (a reused id is a protocol error: the host closes the
+  connection with code 1). The host checks the kind, the device's mode
+  and its pairing as for a Hello, then either echoes the open record (the
+  stream is accepted; the echo comes before any of its data) or answers
+  with a stream close record (code 1 and the same reasons a Reply
+  gives). Then each side writes `JGT\x01` and the kind's protocol in
+  stream data records, exactly as on stream 0. At most 64 streams are
+  open at once.
+- **Closing one stream**: a stream close record means its sender is done
+  with the stream in both directions (lite has no half-close). Nothing is
+  sent back; records that arrive later for that id are dropped. The host
+  sends one when the stream's handler ends (code 0), for example when the
+  term child exits. The device sends one to detach a terminal or stop
+  watching a pane; the connection and its other streams stay up.
+- **Closing the connection**: a type 1 close record ends every stream.
+  Revoking the device, changing its mode and stopping the daemon close the
+  whole connection, as without multiplexing (all streams are the same
+  device). The SDKs end the connection with its last stream.
+- Streams share the connection: a slow reader of one stream does not stall
+  the others (each side queues a stream's bytes), but they share the TCP
+  window. The host closes a stream whose unread input passes 8 MiB.
 
 **Security notes**: the device must take its ephemeral key from a real
 random source (the ESP32 hardware RNG) and never reuse it. As in any
@@ -375,7 +418,8 @@ Show the reason text to the user.
 
 - **Protocol 1** is the set of `/1` ALPNs above, the stream header
   `JGT\x01`, the framing on this page and the lite handshake
-  (prologue `jonggrang-lite/1`, Hello version 1).
+  (prologue `jonggrang-lite/1`, Hello version 1). Lite features are
+  negotiated with Hello/Reply flags ([multiplexing](#lite-multiplexing)).
 - **Within 1**, changes are additive only. New optional request fields,
   new frame tags, new operator tools and new optional tool arguments may
   appear. Clients must ignore frame tags and JSON fields they do not know.

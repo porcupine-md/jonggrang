@@ -418,7 +418,14 @@ jonggrang tunnel pair --lite --mode read-only # code, host id, addresses, QR cod
   `tunnel status` lists the lite addresses and each connection's
   transport (`iroh` or `lite`).
 - **What a lite device may open:** the operator stream (JSON-RPC, in its
-  mode) and pairing. No term, exec, ssh, candi or fwd streams.
+  mode), pairing, and the term and pane streams. No exec, ssh, candi or
+  fwd streams. A device that offers
+  [multiplexing](protocol.md#lite-multiplexing) (the Rust SDK does)
+  carries its streams on one connection: detaching a terminal or closing
+  a pane stream ends that stream alone, and the operator channel stays
+  up. Older devices get one stream per connection. `tunnel status` and
+  `tunnel log` list each stream; a multiplexed stream is logged as
+  `lite from ADDR (stream N)`.
 - **Pairing:** `tunnel pair --lite` prints the one-time code, the host id
   and the addresses (TCP, or `ws://ADDRESS/jonggrang-lite/1`) to give the
   device, and a lite [pairing URI](protocol.md#pairing-uri) with its QR

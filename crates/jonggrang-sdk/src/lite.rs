@@ -1,27 +1,36 @@
-//! The lite transport (docs/protocol.md, "Lite transport") on std: one
-//! stream per plain TCP connection (or WebSocket on the same port),
+//! The lite transport (docs/protocol.md, "Lite transport") on std: plain
+//! TCP connections (or WebSocket on the same port),
 //! encrypted with the `Noise_IK` handshake of [`jonggrang_sdk_core::lite`]
 //! on this device's ed25519 key. For hosts reached on a LAN or a VPN
 //! without iroh (`jonggrang tunnel up --lite`). The host serves the
 //! operator, pair, term and pane streams over lite.
 //!
 //! A pump task owns the socket and the Noise transport and bridges it to
-//! an in-memory duplex stream, so the operator code reads and writes plain
+//! in-memory duplex streams, so the operator code reads and writes plain
 //! bytes exactly as over an iroh stream.
+//!
+//! Multiplexing ([`jonggrang_sdk_core::lite::FLAG_MUX`]): the operator,
+//! term and pane streams of one device to one host address share one
+//! connection when the host grants it, and closing one (detaching a
+//! terminal, dropping a pane stream) closes that stream alone. The
+//! connection ends with its last stream. Against a host that does not
+//! grant it, each stream is its own connection, as before.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use jonggrang_sdk_core::lite::{
-    frame_message, take_message, Initiator, LiteError, Record, Transport, MAX_MESSAGE,
+    ed25519_public, frame_message, take_message, Initiator, LiteError, Record, Transport, FLAG_MUX,
+    MAX_MESSAGE,
 };
 use jonggrang_sdk_core::{close, StreamKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::device::DeviceKey;
 use crate::error::{classify_close, Error, Result};
@@ -146,13 +155,40 @@ enum Ended {
     Broken(String),
 }
 
-/// One open lite connection (cheap to clone): close it, or ask why it
-/// ended.
+impl Ended {
+    fn error(self) -> Error {
+        match self {
+            Ended::Host(code, reason) => classify_close(code as u64, reason),
+            Ended::Local => Error::Closed("closed by this client".into()),
+            Ended::Broken(why) => Error::Closed(why),
+        }
+    }
+}
+
+/// One open lite stream (cheap to clone): its own connection, or one
+/// stream of a multiplexed connection. Close it, or ask why it ended.
 #[derive(Debug, Clone)]
 pub(crate) struct LiteConn {
     ended: watch::Receiver<Option<Ended>>,
-    close: mpsc::UnboundedSender<(u32, String)>,
-    _pump: Arc<PumpGuard>,
+    close: CloseTo,
+    _guard: Arc<Guard>,
+}
+
+#[derive(Debug, Clone)]
+enum CloseTo {
+    /// The whole connection (one stream per connection).
+    Whole(mpsc::UnboundedSender<(u32, String)>),
+    /// One stream of a multiplexed connection.
+    Stream(u32, mpsc::UnboundedSender<Cmd>),
+}
+
+/// Dropped with the last clone of a [`LiteConn`]: stops its pump, or
+/// closes its stream of a multiplexed connection.
+#[derive(Debug)]
+#[allow(dead_code)] // held for their Drop
+enum Guard {
+    Pump(PumpGuard),
+    Stream(StreamGuard),
 }
 
 #[derive(Debug)]
@@ -174,9 +210,21 @@ impl Drop for PumpGuard {
 }
 
 impl LiteConn {
-    /// Sends a close record and ends the connection.
+    /// Sends a close record and ends the connection (on a multiplexed
+    /// connection: a stream close record, ending this stream alone).
     pub(crate) fn close(&self, code: u32, reason: &str) {
-        let _ = self.close.send((code, reason.to_string()));
+        match &self.close {
+            CloseTo::Whole(tx) => {
+                let _ = tx.send((code, reason.to_string()));
+            }
+            CloseTo::Stream(id, tx) => {
+                let _ = tx.send(Cmd::Close {
+                    id: *id,
+                    code,
+                    reason: reason.to_string(),
+                });
+            }
+        }
     }
 
     /// The error for how the connection ended (waiting up to 500 ms for
@@ -187,25 +235,363 @@ impl LiteConn {
             .await
             .ok()
             .and_then(|r| r.ok().and_then(|v| v.clone()));
-        match ended {
-            Some(Ended::Host(code, reason)) => classify_close(code as u64, reason),
-            Some(Ended::Local) => Error::Closed("closed by this client".into()),
-            Some(Ended::Broken(why)) => Error::Closed(why),
-            None => fallback,
+        ended.map(Ended::error).unwrap_or(fallback)
+    }
+}
+
+// ---- multiplexed connections ------------------------------------------
+
+/// A multiplexed connection is shared per device key, host and address.
+type MuxKey = ([u8; 32], [u8; 32], String);
+
+/// The live multiplexed connections (weak: the streams hold them).
+static MUXES: LazyLock<Mutex<HashMap<MuxKey, Weak<Mux>>>> = LazyLock::new(Default::default);
+
+/// What the streams of a multiplexed connection ask its pump.
+enum Cmd {
+    /// Open stream `id` of the kind `alpn`; `ack` gets the host's answer.
+    Open {
+        id: u32,
+        alpn: Vec<u8>,
+        side: DuplexStream,
+        ended: watch::Sender<Option<Ended>>,
+        ack: oneshot::Sender<Result<()>>,
+    },
+    /// Close stream `id` (the connection stays up).
+    Close { id: u32, code: u32, reason: String },
+    /// The last stream is gone: end the connection.
+    Shutdown,
+}
+
+impl fmt::Debug for Cmd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cmd::Open { id, .. } => write!(f, "Open({id})"),
+            Cmd::Close { id, .. } => write!(f, "Close({id})"),
+            Cmd::Shutdown => f.write_str("Shutdown"),
         }
     }
 }
 
-/// Dials `addr`, runs the handshake for `kind` as `key` against the host
-/// `host`, and returns the connection and its stream (the stream header
-/// not yet written). A refusal in the handshake is a typed error.
+#[derive(Debug)]
+struct Mux {
+    key: MuxKey,
+    cmd: mpsc::UnboundedSender<Cmd>,
+    /// Next stream id and how many streams are open.
+    state: Mutex<(u32, usize)>,
+}
+
+impl Mux {
+    /// A new stream id, or `None` when the connection is gone or closing.
+    fn reserve(self: &Arc<Self>) -> Option<StreamGuard> {
+        let mut st = self.state.lock().unwrap();
+        if self.cmd.is_closed() || st.1 == 0 && st.0 > 0 {
+            return None;
+        }
+        let id = st.0;
+        st.0 += 1;
+        st.1 += 1;
+        Some(StreamGuard {
+            id,
+            mux: self.clone(),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct StreamGuard {
+    id: u32,
+    mux: Arc<Mux>,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let m = &self.mux;
+        let _ = m.cmd.send(Cmd::Close {
+            id: self.id,
+            code: close::DONE,
+            reason: "done".into(),
+        });
+        let mut st = m.state.lock().unwrap();
+        st.1 -= 1;
+        if st.1 == 0 {
+            let _ = m.cmd.send(Cmd::Shutdown);
+            let mut all = MUXES.lock().unwrap();
+            if all
+                .get(&m.key)
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(m)))
+            {
+                all.remove(&m.key);
+            }
+        }
+    }
+}
+
+type Stream = (LiteConn, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>);
+
+/// Opens a `kind` stream on the multiplexed connection `m`. `Err(None)`:
+/// the connection is gone (dial a new one).
+async fn open_on(
+    m: &Arc<Mux>,
+    kind: StreamKind,
+    timeout: Duration,
+) -> std::result::Result<Stream, Option<Error>> {
+    let guard = m.reserve().ok_or(None)?;
+    let (app, side) = tokio::io::duplex(256 * 1024);
+    let (ended_tx, ended) = watch::channel(None);
+    let (ack, ack_rx) = oneshot::channel();
+    let id = guard.id;
+    m.cmd
+        .send(Cmd::Open {
+            id,
+            alpn: kind.alpn().to_vec(),
+            side,
+            ended: ended_tx,
+            ack,
+        })
+        .map_err(|_| None)?;
+    match tokio::time::timeout(timeout, ack_rx).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(e))) => return Err(Some(e)),
+        Ok(Err(_)) => return Err(None),
+        Err(_) => {
+            return Err(Some(Error::Closed(format!(
+                "the host did not answer the {kind} stream open within {}s",
+                timeout.as_secs()
+            ))))
+        }
+    }
+    let conn = LiteConn {
+        ended,
+        close: CloseTo::Stream(id, m.cmd.clone()),
+        _guard: Arc::new(Guard::Stream(guard)),
+    };
+    let (r, w) = tokio::io::split(app);
+    Ok((conn, r, w))
+}
+
+/// What a stream's reader task hands the pump.
+enum MuxOut {
+    Data(u32, Vec<u8>),
+    /// The app finished its side (or dropped the stream).
+    Eof(u32),
+}
+
+/// One open stream in a multiplexed pump.
+struct Slot {
+    /// Host bytes for the app (unbounded: the pump never waits on one
+    /// stream's reader).
+    input: mpsc::UnboundedSender<Vec<u8>>,
+    ended: watch::Sender<Option<Ended>>,
+    reader: tokio::task::AbortHandle,
+    ack: Option<oneshot::Sender<Result<()>>>,
+}
+
+impl Slot {
+    fn start(
+        id: u32,
+        side: DuplexStream,
+        ended: watch::Sender<Option<Ended>>,
+        ack: Option<oneshot::Sender<Result<()>>>,
+        out: &mpsc::Sender<MuxOut>,
+        chunk: usize,
+    ) -> Slot {
+        let (mut sr, mut sw) = tokio::io::split(side);
+        let (input, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(b) = rx.recv().await {
+                // The app may have stopped reading: drop what it won't take.
+                if sw.write_all(&b).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sw.shutdown().await;
+        });
+        let out = out.clone();
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0u8; chunk];
+            loop {
+                match sr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if out.send(MuxOut::Data(id, buf[..n].to_vec())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = out.send(MuxOut::Eof(id)).await;
+        });
+        Slot {
+            input,
+            ended,
+            reader: reader.abort_handle(),
+            ack,
+        }
+    }
+
+    /// The stream ended: the app reads what came, then the end.
+    fn end(mut self, why: Ended) {
+        if let Some(ack) = self.ack.take() {
+            let _ = ack.send(Err(why.clone().error()));
+        }
+        let _ = self.ended.send(Some(why));
+        self.reader.abort();
+        // Dropping `input` ends the feeder once it wrote what is queued.
+    }
+}
+
+/// The pump of a multiplexed connection: stream 0 (the Hello's) in plain
+/// data records, the others in stream records; ends when the host closes
+/// the connection, the socket breaks or the last stream is gone.
+async fn mux_pump(
+    mut reader: MsgReader,
+    mut writer: MsgWriter,
+    mut t: Transport,
+    mut cmd_rx: mpsc::UnboundedReceiver<Cmd>,
+    side0: DuplexStream,
+    ended0: watch::Sender<Option<Ended>>,
+) {
+    let (out_tx, mut out_rx) = mpsc::channel::<MuxOut>(64);
+    let chunk = t.max_data() - 4;
+    let mut slots: HashMap<u32, Slot> = HashMap::new();
+    slots.insert(0, Slot::start(0, side0, ended0, None, &out_tx, chunk));
+    let mut out = Vec::new();
+    let feed = |slots: &HashMap<u32, Slot>, id: u32, b: &[u8]| {
+        if let Some(s) = slots.get(&id) {
+            let _ = s.input.send(b.to_vec());
+        }
+    };
+    let end = loop {
+        out.clear();
+        tokio::select! {
+            msg = reader.next() => {
+                let mut msg = match msg {
+                    Ok(Some(m)) => m,
+                    Ok(None) => break Ended::Broken("the host ended the lite connection".into()),
+                    Err(e) => break Ended::Broken(e.to_string()),
+                };
+                match t.open(&mut msg) {
+                    Ok(Record::Data(d)) => feed(&slots, 0, d),
+                    Ok(Record::StreamData { stream, data }) => feed(&slots, stream, data),
+                    Ok(Record::Open { stream, .. }) => {
+                        if let Some(ack) = slots.get_mut(&stream).and_then(|s| s.ack.take()) {
+                            let _ = ack.send(Ok(()));
+                        }
+                    }
+                    Ok(Record::StreamClose { stream, code, reason }) => {
+                        if let Some(s) = slots.remove(&stream) {
+                            s.end(Ended::Host(code, reason.to_string()));
+                        }
+                    }
+                    Ok(Record::Close { code, reason }) => break Ended::Host(code, reason.to_string()),
+                    Err(e) => break Ended::Broken(format!("lite record: {e}")),
+                }
+            }
+            o = out_rx.recv() => {
+                let sealed = match o {
+                    Some(MuxOut::Data(id, b)) if slots.contains_key(&id) => {
+                        if id == 0 {
+                            t.seal_data(&b, &mut out)
+                        } else {
+                            t.seal_stream_data(id, &b, &mut out)
+                        }
+                    }
+                    Some(MuxOut::Eof(id)) => match slots.remove(&id) {
+                        // Lite has no half-close: the stream is done.
+                        Some(s) => {
+                            s.end(Ended::Local);
+                            t.seal_stream_close(id, close::DONE, "done", &mut out)
+                        }
+                        None => Ok(()),
+                    },
+                    _ => Ok(()),
+                };
+                if let Err(e) = sealed {
+                    break Ended::Broken(format!("lite record: {e}"));
+                }
+            }
+            c = cmd_rx.recv() => {
+                let sealed = match c {
+                    Some(Cmd::Open { id, alpn, side, ended, ack }) => {
+                        let r = t.seal_open(id, &alpn, &mut out);
+                        slots.insert(id, Slot::start(id, side, ended, Some(ack), &out_tx, chunk));
+                        r
+                    }
+                    Some(Cmd::Close { id, code, reason }) => match slots.remove(&id) {
+                        Some(s) => {
+                            s.end(Ended::Local);
+                            t.seal_stream_close(id, code, &reason, &mut out)
+                        }
+                        None => Ok(()),
+                    },
+                    Some(Cmd::Shutdown) | None => {
+                        if t.seal_close(close::DONE, "done", &mut out).is_ok() {
+                            let _ = writer.send(&out).await;
+                        }
+                        break Ended::Local;
+                    }
+                };
+                if let Err(e) = sealed {
+                    break Ended::Broken(format!("lite record: {e}"));
+                }
+            }
+        }
+        if !out.is_empty() {
+            if let Err(e) = writer.send(&out).await {
+                break Ended::Broken(e.to_string());
+            }
+        }
+    };
+    // No new streams on this connection from here on.
+    cmd_rx.close();
+    while let Ok(c) = cmd_rx.try_recv() {
+        if let Cmd::Open { ack, .. } = c {
+            drop(ack); // the opener dials a new connection
+        }
+    }
+    for (_, s) in slots.drain() {
+        s.end(end.clone());
+    }
+    writer.shutdown().await;
+}
+
+/// Opens a `kind` stream to the host `host` at `addr` as `key`: on the
+/// live multiplexed connection there if one is, else on a new connection
+/// (multiplexed when the host grants it; never for pairing). Returns the
+/// stream (its header not yet written). A refusal, in the handshake or of
+/// the stream open, is a typed error.
 pub(crate) async fn dial(
     key: &DeviceKey,
     host: &[u8; 32],
     addr: &LiteAddr,
     kind: StreamKind,
     timeout: Duration,
-) -> Result<(LiteConn, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>)> {
+) -> Result<Stream> {
+    let mux_key = (kind != StreamKind::Pair)
+        .then(|| (ed25519_public(&key.to_bytes()), *host, addr.to_string()));
+    if let Some(k) = &mux_key {
+        let live = MUXES.lock().unwrap().get(k).and_then(Weak::upgrade);
+        if let Some(m) = live {
+            match open_on(&m, kind, timeout).await {
+                Ok(s) => return Ok(s),
+                Err(Some(e)) => return Err(e),
+                Err(None) => {} // that connection is gone
+            }
+        }
+    }
+    dial_new(key, host, addr, kind, timeout, mux_key).await
+}
+
+async fn dial_new(
+    key: &DeviceKey,
+    host: &[u8; 32],
+    addr: &LiteAddr,
+    kind: StreamKind,
+    timeout: Duration,
+    mux_key: Option<MuxKey>,
+) -> Result<Stream> {
+    let flags = if mux_key.is_some() { FLAG_MUX } else { 0 };
     let setup = async {
         let s = TcpStream::connect(addr.host_port())
             .await
@@ -214,7 +600,9 @@ pub(crate) async fn dial(
         let (r, w) = s.into_split();
         let (mut reader, mut writer) = open_socket(r, w, addr).await?;
         let mut init = Initiator::new(&key.to_bytes(), host, random32()).map_err(lite_error)?;
-        let hello = init.hello(kind, MAX_MESSAGE as u16).map_err(lite_error)?;
+        let hello = init
+            .hello_flags(kind.alpn(), MAX_MESSAGE as u16, flags)
+            .map_err(lite_error)?;
         let mut out = Vec::new();
         frame_message(&hello, &mut out).map_err(lite_error)?;
         writer.send(&out).await.map_err(io_closed)?;
@@ -237,14 +625,34 @@ pub(crate) async fn dial(
     };
     let (app, pump_side) = tokio::io::duplex(256 * 1024);
     let (ended_tx, ended) = watch::channel(None);
+    if let (Some(k), true) = (mux_key, transport.mux()) {
+        let (cmd, cmd_rx) = mpsc::unbounded_channel();
+        let m = Arc::new(Mux {
+            key: k.clone(),
+            cmd: cmd.clone(),
+            state: Mutex::new((0, 0)),
+        });
+        let guard = m.reserve().expect("a new connection takes stream 0");
+        tokio::spawn(mux_pump(
+            reader, writer, transport, cmd_rx, pump_side, ended_tx,
+        ));
+        MUXES.lock().unwrap().insert(k, Arc::downgrade(&m));
+        let conn = LiteConn {
+            ended,
+            close: CloseTo::Stream(0, cmd),
+            _guard: Arc::new(Guard::Stream(guard)),
+        };
+        let (r, w) = tokio::io::split(app);
+        return Ok((conn, r, w));
+    }
     let (close, close_rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(pump(
         reader, writer, transport, pump_side, close_rx, ended_tx,
     ));
     let conn = LiteConn {
         ended,
-        close,
-        _pump: Arc::new(PumpGuard(task.abort_handle())),
+        close: CloseTo::Whole(close),
+        _guard: Arc::new(Guard::Pump(PumpGuard(task.abort_handle()))),
     };
     let (r, w) = tokio::io::split(app);
     Ok((conn, r, w))
@@ -295,6 +703,7 @@ async fn pump(
                     }
                     Ok(Record::Close { code, reason }) => break Ended::Host(code, reason.to_string()),
                     Err(e) => break Ended::Broken(format!("lite record: {e}")),
+                    Ok(_) => break Ended::Broken("lite record: not multiplexed".into()),
                 }
             }
             n = sr.read(&mut buf) => {

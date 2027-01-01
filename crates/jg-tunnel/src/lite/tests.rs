@@ -532,3 +532,221 @@ async fn pane_stream_over_lite_runs_the_viewer_child() {
     assert_eq!(ev[0].mode.as_deref(), Some("read-only"));
     h.d.shutdown().await;
 }
+
+/// Reads records until `done` says the collected bytes per stream are
+/// enough (10 s at most).
+async fn collect(
+    c: &mut LiteClient,
+    got: &mut HashMap<u32, Vec<u8>>,
+    done: impl Fn(&HashMap<u32, Vec<u8>>) -> bool,
+) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done(got) {
+            match c.recv().await.unwrap() {
+                Received::Data(d) => got.entry(0).or_default().extend_from_slice(&d),
+                Received::StreamData(id, d) => got.entry(id).or_default().extend_from_slice(&d),
+                Received::Opened(id) => {
+                    got.entry(id).or_default();
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+fn lines(b: &[u8]) -> usize {
+    b.iter().filter(|x| **x == b'\n').count()
+}
+
+/// A multiplexed lite connection: the operator channel plus two pane
+/// streams; closing one pane ends only its viewer child, while the
+/// operator and the other pane keep working. A refused open closes only
+/// that stream.
+#[cfg(unix)]
+#[tokio::test]
+async fn mux_closes_one_stream_and_keeps_the_rest() {
+    let bin = tempfile::tempdir().unwrap();
+    let exe = bin.path().join("fake-jonggrang");
+    let out = bin.path().display().to_string();
+    jg_core::testexec::write_executable(
+        &exe,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n*--pane-stream*)\n  p=$(echo \"$*\" | sed 's/.*--pane-stream \\([^ ]*\\).*/\\1/')\n  \
+             echo $$ > {out}/pid-$p\n  printf '\\006\\000\\000\\000\\002{{}}'\n  exec sleep 30;;\n\
+             *) echo \"$*\"; exec cat;;\nesac\n"
+        ),
+    );
+    let h = host_with(|cfg| cfg.exe = exe).await;
+    for websocket in [false, true] {
+        let seed = pair(&h, Mode::Control, websocket).await;
+        let mut c = LiteClient::dial_mux(h.addr, websocket, &seed, &h.id(), StreamKind::Operator)
+            .await
+            .unwrap();
+        assert!(c.mux(), "the host grants multiplexing to device streams");
+        let (p1, p2) = (format!("w{websocket}:p1"), format!("w{websocket}:p2"));
+        c.send(PING).await.unwrap();
+        c.open(1, StreamKind::Pane).await.unwrap();
+        c.send_to(1, format!("{{\"pane\":\"{p1}\"}}\n").as_bytes())
+            .await
+            .unwrap();
+        c.open(2, StreamKind::Pane).await.unwrap();
+        c.send_to(2, format!("{{\"pane\":\"{p2}\"}}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut got = HashMap::new();
+        collect(&mut c, &mut got, |g| {
+            g.get(&0).is_some_and(|b| lines(b) >= 2)
+                && g.get(&1).is_some_and(|b| b.len() >= 7)
+                && g.get(&2).is_some_and(|b| b.len() >= 7)
+        })
+        .await;
+        let op = String::from_utf8_lossy(&got[&0]).to_string();
+        assert!(op.starts_with("mcp --operator --mode control\n"), "{op}");
+        assert!(op.contains("\"ping\""), "{op}");
+        for id in [1, 2] {
+            assert_eq!(
+                frames(&got[&id]).await,
+                vec![(wire::TAG_SNAPSHOT, b"{}".to_vec())]
+            );
+        }
+        let mine = |h: &Host| {
+            h.d.status()
+                .connections
+                .iter()
+                .filter(|x| x.transport == "lite" && x.device == hex(&seed))
+                .count()
+        };
+        assert_eq!(mine(&h), 3);
+        let pid = |p: &str| {
+            std::fs::read_to_string(bin.path().join(format!("pid-{p}")))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        let alive = |pid: &str| {
+            std::process::Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let (pid1, pid2) = (pid(&p1), pid(&p2));
+        assert!(alive(&pid1) && alive(&pid2));
+
+        // Close pane 1 alone: its child ends, nothing else does.
+        c.close_stream(1).await.unwrap();
+        let t0 = Instant::now();
+        while alive(&pid1) && t0.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive(&pid1), "the closed stream's child outlived it");
+        assert!(alive(&pid2), "closing one stream ended another");
+        assert_eq!(mine(&h), 2);
+
+        // The operator channel still answers.
+        got.clear();
+        c.send(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"again\"}\n")
+            .await
+            .unwrap();
+        collect(&mut c, &mut got, |g| {
+            g.get(&0).is_some_and(|b| lines(b) >= 1)
+        })
+        .await;
+        assert!(String::from_utf8_lossy(&got[&0]).contains("\"again\""));
+
+        // A stream the lite transport does not serve: refused alone.
+        c.open(3, StreamKind::Pair).await.unwrap();
+        let refused = tokio::time::timeout(Duration::from_secs(10), c.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&refused, Received::StreamClose(3, code, _) if *code == CLOSE_REFUSED),
+            "{refused:?}"
+        );
+        // A reused id is a protocol error: the whole connection closes.
+        // (Checked last, as it ends the connection.)
+        assert!(alive(&pid2));
+        assert_eq!(mine(&h), 2);
+        c.open(2, StreamKind::Pane).await.unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match c.recv().await.unwrap() {
+                    Received::Data(_) | Received::StreamData(..) | Received::Opened(_) => continue,
+                    other => return other,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(&end, Received::Close(code, r) if *code == CLOSE_REFUSED && r.contains("reused")),
+            "{end:?}"
+        );
+        let t0 = Instant::now();
+        while (alive(&pid2) || mine(&h) > 0) && t0.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive(&pid2), "the connection's streams end with it");
+        assert_eq!(mine(&h), 0);
+    }
+    h.d.shutdown().await;
+}
+
+/// Older peers keep the old behaviour: a device that does not offer
+/// multiplexing gets one stream per connection, the pair stream never
+/// multiplexes, and a device offering it to a host that does not grant
+/// it falls back to one stream per connection.
+#[tokio::test]
+async fn mux_falls_back_for_old_peers() {
+    let h = host().await;
+    let seed = pair(&h, Mode::Control, false).await;
+    // An old device: no flag, no stream records, the old close.
+    let mut c = LiteClient::dial(h.addr, false, &seed, &h.id(), StreamKind::Operator)
+        .await
+        .unwrap();
+    assert!(!c.mux());
+    assert!(c.open(1, StreamKind::Pane).await.is_err());
+    c.send(PING).await.unwrap();
+    let mut pending = Vec::new();
+    assert_eq!(
+        c.read_line(&mut pending).await.unwrap(),
+        "mcp --operator --mode control"
+    );
+    c.close().await;
+    // Pair streams are never multiplexed.
+    let p = LiteClient::dial_mux(h.addr, false, &random_bytes(), &h.id(), StreamKind::Pair)
+        .await
+        .unwrap();
+    assert!(!p.mux());
+    p.close().await;
+    h.d.shutdown().await;
+
+    // An old host: it reads the flag but grants nothing.
+    let host_seed = random_bytes();
+    let host_id = jonggrang_sdk_core::lite::ed25519_public(&host_seed);
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let old = tokio::spawn(async move {
+        let (s, _) = l.accept().await.unwrap();
+        let (r, w) = s.into_split();
+        let (mut reader, mut writer) = open_io(r, w).await.unwrap();
+        let msg = reader.next().await.unwrap().unwrap();
+        let mut resp = Responder::new(&host_seed, random_bytes());
+        let hello = resp.read_hello(&msg).unwrap();
+        assert_eq!(hello.flags, FLAG_MUX, "the device offers multiplexing");
+        let (out, t) = resp.reply(&Reply::accept(HOST_MAX_RECORD)).unwrap();
+        let mut framed = Vec::new();
+        frame_message(&out, &mut framed).unwrap();
+        writer.send(&framed).await.unwrap();
+        assert!(!t.unwrap().mux());
+    });
+    let c = LiteClient::dial_mux(addr, false, &random_bytes(), &host_id, StreamKind::Operator)
+        .await
+        .unwrap();
+    assert!(!c.mux(), "an old host grants no multiplexing");
+    old.await.unwrap();
+}

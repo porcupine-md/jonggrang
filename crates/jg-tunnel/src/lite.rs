@@ -20,13 +20,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use jonggrang_sdk_core::lite::{
-    frame_message, take_message, Initiator, Record, Reply, Responder, Transport, MAX_MESSAGE,
+    frame_message, take_message, Initiator, Record, Reply, Responder, Transport, FLAG_MUX,
+    MAX_MESSAGE,
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -58,6 +59,11 @@ const REPLAY_MAX: usize = 65536;
 const WS_MAX_FRAME: u64 = 1 << 17;
 /// Longest WebSocket upgrade request (all header lines).
 const WS_MAX_REQUEST: usize = 8192;
+/// Most streams open at once on one multiplexed connection.
+pub const MUX_MAX_STREAMS: usize = 64;
+/// Most device bytes queued for one stream's handler before the host
+/// closes that stream.
+const MUX_MAX_QUEUED: usize = 8 << 20;
 
 /// The daemon's lite bookkeeping.
 #[derive(Default)]
@@ -336,16 +342,7 @@ async fn handshake(
                 .map(|()| Accepted::Pair(peer)),
         },
         Some(kind @ (StreamKind::Operator | StreamKind::Term | StreamKind::Pane)) => {
-            let peer_key = d.check_not_peer(&device, kind);
-            let dev = d.device(&device).filter(|_| peer_key.is_ok());
-            let known = d.inner.devices_has(&device);
-            match dev {
-                None if known => Err("this device's pairing expired; pair it again".into()),
-                _ if peer_key.is_err() => Err(peer_key.unwrap_err()),
-                dev => check_kind(dev.as_ref().map(|x| x.mode), kind, false)
-                    .and_then(|()| dev.ok_or_else(|| "not paired".to_string()))
-                    .map(|dev| Accepted::Device(dev, kind)),
-            }
+            device_verdict(d, &device, kind).map(|dev| Accepted::Device(dev, kind))
         }
         Some(k) => Err(format!(
             "the {k} stream is not served on the lite transport"
@@ -371,8 +368,13 @@ async fn handshake(
             return Ok(None);
         }
     };
+    // Device streams may multiplex (when the device offers it too).
+    let flags = match accepted {
+        Accepted::Device(..) => FLAG_MUX,
+        _ => 0,
+    };
     let (out, transport) = resp
-        .reply(&Reply::accept(HOST_MAX_RECORD))
+        .reply(&Reply::accept(HOST_MAX_RECORD).with_flags(flags))
         .map_err(|e| anyhow!("{e}"))?;
     let mut transport = transport.ok_or_else(|| anyhow!("no transport"))?;
     let mut framed = Vec::new();
@@ -389,6 +391,20 @@ async fn handshake(
     Ok(Some((reader, writer, transport, first, accepted)))
 }
 
+/// May this device open a `kind` stream now: paired, not expired, not a
+/// peer's key, and its mode allows the kind.
+fn device_verdict(d: &Daemon, device: &str, kind: StreamKind) -> Result<Device, String> {
+    let peer_key = d.check_not_peer(device, kind);
+    let dev = d.device(device).filter(|_| peer_key.is_ok());
+    let known = d.inner.devices_has(device);
+    match dev {
+        None if known => Err("this device's pairing expired; pair it again".into()),
+        _ if peer_key.is_err() => Err(peer_key.unwrap_err()),
+        dev => check_kind(dev.as_ref().map(|x| x.mode), kind, false)
+            .and_then(|()| dev.ok_or_else(|| "not paired".to_string())),
+    }
+}
+
 /// Moves records between the connection and the stream handler until
 /// either side ends, the host closes it (revoke, mode change, shutdown)
 /// or a record fails to decrypt.
@@ -401,6 +417,13 @@ async fn pump(
     accepted: Accepted,
     from: SocketAddr,
 ) {
+    let accepted = match accepted {
+        Accepted::Device(dev, kind) if transport.mux() => {
+            let io = (reader, writer, transport);
+            return mux_pump(d, io, dev, kind, first, from).await;
+        }
+        a => a,
+    };
     let (close_tx, mut close_rx) = watch::channel::<Option<(u32, String)>>(None);
     let (handler_side, pump_side) = tokio::io::duplex(64 * 1024);
     let (mut pr, mut pw) = tokio::io::split(pump_side);
@@ -516,6 +539,8 @@ async fn pump(
                         net_reason = format!("closed by the device ({code}): {reason}");
                         break;
                     }
+                    // Stream records are refused by `open` without FLAG_MUX.
+                    Ok(_) => end = Some((CLOSE_REFUSED, "bad record: not multiplexed".into())),
                     Err(e) => end = Some((CLOSE_REFUSED, format!("bad record: {e}"))),
                 },
                 _ => {
@@ -564,6 +589,324 @@ async fn pump(
                     .reason(format!("lite: {net_reason}")),
             );
         }
+    }
+}
+
+// ---- multiplexed connections (FLAG_MUX) ---------------------------------
+
+/// What a stream's tasks hand the mux pump.
+enum MuxOut {
+    Data(u32, Vec<u8>),
+    /// The handler ended the stream.
+    Done(u32),
+}
+
+/// One open stream of a multiplexed connection.
+struct MuxStream {
+    conn: ConnId,
+    kind: StreamKind,
+    dev: Device,
+    /// Device bytes for the handler (unbounded: the pump never waits on a
+    /// handler; [`MUX_MAX_QUEUED`] caps it).
+    input: mpsc::UnboundedSender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+    tasks: [tokio::task::AbortHandle; 3],
+}
+
+impl MuxStream {
+    /// Ends the stream's tasks (the handler sees its input end and its
+    /// output break) and unregisters it.
+    fn stop(self, d: &Daemon, why: &str) {
+        for t in &self.tasks {
+            t.abort();
+        }
+        if d.inner.conns.lock().unwrap().remove(&self.conn).is_some() {
+            d.log(
+                Event::new("disconnect")
+                    .device(&self.dev.id)
+                    .name(&self.dev.name)
+                    .kind(self.kind)
+                    .reason(format!("lite: {why}")),
+            );
+        }
+    }
+}
+
+/// Registers and starts a stream: its handler, a task feeding it device
+/// bytes and one sending its output back to the pump.
+#[allow(clippy::too_many_arguments)]
+fn mux_start(
+    d: &Daemon,
+    id: u32,
+    dev: Device,
+    kind: StreamKind,
+    from: SocketAddr,
+    close_tx: &watch::Sender<Option<(u32, String)>>,
+    out: &mpsc::Sender<MuxOut>,
+    chunk: usize,
+) -> MuxStream {
+    let conn = ConnId::Lite(d.inner.lite.next_id.fetch_add(1, Ordering::SeqCst));
+    d.inner.conns.lock().unwrap().insert(
+        conn,
+        Conn {
+            device: dev.id.clone(),
+            name: dev.name.clone(),
+            kind,
+            mode: dev.mode,
+            since: now(),
+            transport: "lite",
+            // Every stream of a connection is the same device and mode:
+            // a revoke or mode change closes the whole connection.
+            closer: Closer::Lite(close_tx.clone()),
+        },
+    );
+    d.log(
+        Event::new("connect")
+            .device(&dev.id)
+            .name(&dev.name)
+            .kind(kind)
+            .mode(dev.mode)
+            .reason(format!("lite from {from} (stream {id})")),
+    );
+    let (handler_side, pump_side) = tokio::io::duplex(64 * 1024);
+    let (mut pr, mut pw) = tokio::io::split(pump_side);
+    let handler = {
+        let (d, dev) = (d.clone(), dev.clone());
+        tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(handler_side);
+            let mut r = BufReader::new(r);
+            if read_header(&mut r).await.is_ok() {
+                let _ = serve_device(&d, &dev, kind, r, &mut w).await;
+            }
+            let _ = w.shutdown().await;
+        })
+    };
+    let (input, mut input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let feeder = {
+        let queued = queued.clone();
+        tokio::spawn(async move {
+            while let Some(b) = input_rx.recv().await {
+                queued.fetch_sub(b.len(), Ordering::SeqCst);
+                if pw.write_all(&b).await.is_err() {
+                    break;
+                }
+            }
+            let _ = pw.shutdown().await;
+        })
+    };
+    let reader = {
+        let out = out.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; chunk];
+            loop {
+                match pr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if out.send(MuxOut::Data(id, buf[..n].to_vec())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = out.send(MuxOut::Done(id)).await;
+        })
+    };
+    // A revoke between the lookup and the insert: enforce once more.
+    d.enforce();
+    MuxStream {
+        conn,
+        kind,
+        dev,
+        input,
+        queued,
+        tasks: [
+            handler.abort_handle(),
+            feeder.abort_handle(),
+            reader.abort_handle(),
+        ],
+    }
+}
+
+/// The pump of a multiplexed connection: stream 0 is the Hello's (plain
+/// data records), the device opens more with open records, and either
+/// side closes one stream with a stream close record while the others and
+/// the connection stay up. The connection ends when the device closes it
+/// or goes away, a record fails, the host closes it (revoke, mode change,
+/// shutdown) or the daemon stops.
+async fn mux_pump(
+    d: Daemon,
+    (mut reader, mut writer, mut transport): (MsgReader, MsgWriter, Transport),
+    dev: Device,
+    kind: StreamKind,
+    first: Vec<u8>,
+    from: SocketAddr,
+) {
+    let (close_tx, mut close_rx) = watch::channel::<Option<(u32, String)>>(None);
+    let (out_tx, mut out_rx) = mpsc::channel::<MuxOut>(64);
+    let chunk = (transport.max_data() - 4).min(16 * 1024);
+    let mut streams: HashMap<u32, MuxStream> = HashMap::new();
+    let device = dev.id.clone();
+    let s0 = mux_start(&d, 0, dev, kind, from, &close_tx, &out_tx, chunk);
+    streams.insert(0, s0);
+    let mut last_id = 0u32;
+    let (net_tx, mut net_rx) = mpsc::channel::<io::Result<Option<Vec<u8>>>>(8);
+    let read_task = tokio::spawn(async move {
+        loop {
+            let m = reader.next().await;
+            let end = !matches!(m, Ok(Some(_)));
+            if net_tx.send(m).await.is_err() || end {
+                return;
+            }
+        }
+    });
+    // Device bytes for stream `id`; false when the stream overflowed.
+    let feed = |streams: &HashMap<u32, MuxStream>, id: u32, b: &[u8]| -> bool {
+        let Some(s) = streams.get(&id) else {
+            return true; // closed already: dropped
+        };
+        if s.queued.fetch_add(b.len(), Ordering::SeqCst) + b.len() > MUX_MAX_QUEUED {
+            return false;
+        }
+        let _ = s.input.send(b.to_vec());
+        true
+    };
+    let mut out = Vec::new();
+    let mut end: Option<(u32, String)> = None;
+    let mut net_reason = String::new();
+    // Streams to close from the host side: (id, code, reason).
+    let mut host_close: Vec<(u32, u32, String)> = Vec::new();
+    if !feed(&streams, 0, &first) {
+        host_close.push((0, CLOSE_REFUSED, "stream input overflow".into()));
+    }
+    while end.is_none() {
+        for (id, code, reason) in host_close.drain(..) {
+            if let Some(s) = streams.remove(&id) {
+                s.stop(&d, &reason);
+            }
+            out.clear();
+            if transport
+                .seal_stream_close(id, code, &reason, &mut out)
+                .is_err()
+                || writer.send(&out).await.is_err()
+            {
+                net_reason = "the device went away".into();
+                end = Some((CLOSE_DONE, net_reason.clone()));
+            }
+        }
+        if end.is_some() {
+            break;
+        }
+        tokio::select! {
+            m = net_rx.recv() => match m {
+                Some(Ok(Some(mut msg))) => match transport.open(&mut msg) {
+                    Ok(Record::Data(b)) => {
+                        if !feed(&streams, 0, b) {
+                            host_close.push((0, CLOSE_REFUSED, "stream input overflow".into()));
+                        }
+                    }
+                    Ok(Record::StreamData { stream, data }) => {
+                        if !feed(&streams, stream, data) {
+                            host_close.push((stream, CLOSE_REFUSED, "stream input overflow".into()));
+                        }
+                    }
+                    Ok(Record::Open { stream, alpn }) => {
+                        if stream <= last_id {
+                            end = Some((CLOSE_REFUSED, format!("stream id {stream} reused")));
+                            continue;
+                        }
+                        last_id = stream;
+                        let verdict = match StreamKind::from_alpn(alpn) {
+                            Some(k @ (StreamKind::Operator | StreamKind::Term | StreamKind::Pane)) => {
+                                if streams.len() >= MUX_MAX_STREAMS {
+                                    Err((Some(k), format!("more than {MUX_MAX_STREAMS} streams")))
+                                } else {
+                                    device_verdict(&d, &device, k)
+                                        .map(|dev| (dev, k))
+                                        .map_err(|e| (Some(k), e))
+                                }
+                            }
+                            Some(k) => Err((
+                                Some(k),
+                                format!("the {k} stream is not served on the lite transport"),
+                            )),
+                            None => Err((None, "unknown stream kind".into())),
+                        };
+                        match verdict {
+                            Ok((dev, k)) => {
+                                // Accepted: the open record echoed, before any of its data.
+                                out.clear();
+                                if transport.seal_open(stream, alpn, &mut out).is_err()
+                                    || writer.send(&out).await.is_err()
+                                {
+                                    net_reason = "the device went away".into();
+                                    break;
+                                }
+                                let s = mux_start(&d, stream, dev, k, from, &close_tx, &out_tx, chunk);
+                                streams.insert(stream, s);
+                            }
+                            Err((k, why)) => {
+                                refuse_event(&d, &device, k, &why);
+                                host_close.push((stream, CLOSE_REFUSED, why));
+                            }
+                        }
+                    }
+                    Ok(Record::StreamClose { stream, code, reason }) => {
+                        if let Some(s) = streams.remove(&stream) {
+                            s.stop(&d, &format!("stream closed by the device ({code}): {reason}"));
+                        }
+                    }
+                    Ok(Record::Close { code, reason }) => {
+                        net_reason = format!("closed by the device ({code}): {reason}");
+                        break;
+                    }
+                    Err(e) => end = Some((CLOSE_REFUSED, format!("bad record: {e}"))),
+                },
+                _ => {
+                    net_reason = "the device went away".into();
+                    break;
+                }
+            },
+            o = out_rx.recv() => match o {
+                Some(MuxOut::Data(id, b)) if streams.contains_key(&id) => {
+                    out.clear();
+                    let sealed = if id == 0 {
+                        transport.seal_data(&b, &mut out)
+                    } else {
+                        transport.seal_stream_data(id, &b, &mut out)
+                    };
+                    if sealed.is_err() || writer.send(&out).await.is_err() {
+                        net_reason = "the device went away".into();
+                        break;
+                    }
+                }
+                Some(MuxOut::Done(id)) if streams.contains_key(&id) => {
+                    host_close.push((id, CLOSE_DONE, "done".into()));
+                }
+                _ => {}
+            },
+            r = close_rx.changed() => {
+                let v = close_rx.borrow().clone();
+                match (r, v) {
+                    (_, Some(c)) => end = Some(c),
+                    (Err(_), None) => end = Some((CLOSE_DONE, "done".into())),
+                    _ => {}
+                }
+            }
+            _ = d.stopped() => end = Some((crate::daemon::CLOSE_SHUTDOWN, "host daemon stopped".into())),
+        }
+    }
+    if let Some((code, reason)) = &end {
+        out.clear();
+        if transport.seal_close(*code, reason, &mut out).is_ok() {
+            let _ = writer.send(&out).await;
+        }
+        net_reason = reason.clone();
+    }
+    writer.close().await;
+    read_task.abort();
+    for (_, s) in streams.drain() {
+        s.stop(&d, &net_reason);
     }
 }
 
@@ -867,6 +1210,12 @@ async fn client_pump(
 pub enum Received {
     Data(Vec<u8>),
     Close(u32, String),
+    /// Bytes of multiplexed stream `id` (stream 0's arrive as `Data`).
+    StreamData(u32, Vec<u8>),
+    /// The host closed multiplexed stream `id`: code and reason.
+    StreamClose(u32, u32, String),
+    /// The host accepted the open of multiplexed stream `id`.
+    Opened(u32),
     /// The connection ended without a close record.
     End,
 }
@@ -887,10 +1236,20 @@ pub fn hello_message(
     host_id: &[u8; 32],
     kind: StreamKind,
 ) -> Result<(Initiator, Vec<u8>)> {
+    hello_message_flags(device_seed, host_id, kind, 0)
+}
+
+/// [`hello_message`] offering feature `flags` ([`FLAG_MUX`]).
+pub fn hello_message_flags(
+    device_seed: &[u8; 32],
+    host_id: &[u8; 32],
+    kind: StreamKind,
+    flags: u8,
+) -> Result<(Initiator, Vec<u8>)> {
     let mut init =
         Initiator::new(device_seed, host_id, random_bytes()).map_err(|e| anyhow!("{e}"))?;
     let msg = init
-        .hello(kind, HOST_MAX_RECORD)
+        .hello_flags(kind.alpn(), HOST_MAX_RECORD, flags)
         .map_err(|e| anyhow!("{e}"))?;
     let mut framed = Vec::new();
     frame_message(&msg, &mut framed).map_err(|e| anyhow!("{e}"))?;
@@ -947,8 +1306,31 @@ impl LiteClient {
         host_id: &[u8; 32],
         kind: StreamKind,
     ) -> Result<LiteClient> {
+        Self::dial_flags(addr, websocket, device_seed, host_id, kind, 0).await
+    }
+
+    /// [`LiteClient::dial`] offering multiplexing ([`FLAG_MUX`]):
+    /// [`LiteClient::mux`] says whether the host granted it.
+    pub async fn dial_mux(
+        addr: SocketAddr,
+        websocket: bool,
+        device_seed: &[u8; 32],
+        host_id: &[u8; 32],
+        kind: StreamKind,
+    ) -> Result<LiteClient> {
+        Self::dial_flags(addr, websocket, device_seed, host_id, kind, FLAG_MUX).await
+    }
+
+    async fn dial_flags(
+        addr: SocketAddr,
+        websocket: bool,
+        device_seed: &[u8; 32],
+        host_id: &[u8; 32],
+        kind: StreamKind,
+        flags: u8,
+    ) -> Result<LiteClient> {
         let (mut reader, mut writer) = connect_raw(addr, websocket).await?;
-        let (init, hello) = hello_message(device_seed, host_id, kind)?;
+        let (init, hello) = hello_message_flags(device_seed, host_id, kind, flags)?;
         writer.send(&hello).await?;
         let msg = reader
             .next()
@@ -984,8 +1366,57 @@ impl LiteClient {
             match self.transport.open(&mut msg).map_err(|e| anyhow!("{e}"))? {
                 Record::Data(b) => Received::Data(b.to_vec()),
                 Record::Close { code, reason } => Received::Close(code, reason.to_string()),
+                Record::StreamData { stream: 0, data } => Received::Data(data.to_vec()),
+                Record::StreamData { stream, data } => Received::StreamData(stream, data.to_vec()),
+                Record::StreamClose {
+                    stream,
+                    code,
+                    reason,
+                } => Received::StreamClose(stream, code, reason.to_string()),
+                Record::Open { stream, .. } => Received::Opened(stream),
             },
         )
+    }
+
+    /// Whether the host granted multiplexing ([`LiteClient::dial_mux`]).
+    pub fn mux(&self) -> bool {
+        self.transport.mux()
+    }
+
+    /// Opens stream `id` (above every earlier one; stream 0 is the one
+    /// dialled) of `kind` on a multiplexed connection, and writes its
+    /// stream header. The host answers [`Received::Opened`], or
+    /// [`Received::StreamClose`] for a refusal.
+    pub async fn open(&mut self, id: u32, kind: StreamKind) -> Result<()> {
+        let mut out = Vec::new();
+        self.transport
+            .seal_open(id, kind.alpn(), &mut out)
+            .map_err(|e| anyhow!("{e}"))?;
+        self.writer.send(&out).await?;
+        self.send_to(id, STREAM_HEADER).await
+    }
+
+    /// Sends bytes of stream `id` (multiplexed; 0 is the dialled stream).
+    pub async fn send_to(&mut self, id: u32, data: &[u8]) -> Result<()> {
+        if id == 0 {
+            return self.send(data).await;
+        }
+        let mut out = Vec::new();
+        self.transport
+            .seal_stream_data(id, data, &mut out)
+            .map_err(|e| anyhow!("{e}"))?;
+        self.writer.send(&out).await?;
+        Ok(())
+    }
+
+    /// Closes stream `id` alone (multiplexed).
+    pub async fn close_stream(&mut self, id: u32) -> Result<()> {
+        let mut out = Vec::new();
+        self.transport
+            .seal_stream_close(id, CLOSE_DONE, "done", &mut out)
+            .map_err(|e| anyhow!("{e}"))?;
+        self.writer.send(&out).await?;
+        Ok(())
     }
 
     /// Reads data records until one line (`\n`) is complete; an error when
@@ -1000,6 +1431,8 @@ impl LiteClient {
                 Received::Data(b) => pending.extend_from_slice(&b),
                 Received::Close(code, reason) => bail!("closed ({code}): {reason}"),
                 Received::End => bail!("the connection ended"),
+                // Other streams of a multiplexed connection: not this line.
+                Received::StreamData(..) | Received::StreamClose(..) | Received::Opened(_) => {}
             }
         }
     }

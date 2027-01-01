@@ -93,6 +93,7 @@ fn both_sides_agree_and_exchange_records() {
         match dt.open(&mut msg[s..]).unwrap() {
             Record::Data(d) => got.extend_from_slice(d),
             Record::Close { code, reason } => closed = Some((code, reason.to_string())),
+            other => panic!("unexpected {other:?}"),
         }
         buf = rest;
     }
@@ -177,6 +178,7 @@ fn claimed_id_must_match_the_static_key() {
         device_id: ed25519_public(&[0x66; 32]),
         max_record: MIN_RECORD,
         alpn: StreamKind::Operator.alpn().to_vec(),
+        flags: 0,
     }
     .encode()
     .unwrap();
@@ -244,6 +246,7 @@ fn interop_with_snow_and_pinned_vector() {
         device_id: ed25519_public(&DEVICE_SEED),
         max_record: 2048,
         alpn: StreamKind::Operator.alpn().to_vec(),
+        flags: 0,
     };
     let mut sm1 = vec![0u8; 1024];
     let n = snow_dev

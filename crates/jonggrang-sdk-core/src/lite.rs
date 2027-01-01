@@ -59,8 +59,16 @@ pub const HELLO_OVERHEAD: usize = 32 + 32 + TAG_LEN + TAG_LEN;
 /// Bytes of the second handshake message besides the Reply payload.
 pub const REPLY_OVERHEAD: usize = 32 + TAG_LEN;
 
+/// Hello/Reply feature flag: the connection multiplexes streams (open,
+/// data and close records per stream id; docs/protocol.md, "Lite
+/// multiplexing"). In effect only when both sides set it.
+pub const FLAG_MUX: u8 = 0x01;
+
 const RECORD_DATA: u8 = 0;
 const RECORD_CLOSE: u8 = 1;
+const RECORD_OPEN: u8 = 2;
+const RECORD_STREAM_DATA: u8 = 3;
+const RECORD_STREAM_CLOSE: u8 = 4;
 
 /// Why a lite handshake or record failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,6 +322,9 @@ pub struct Hello {
     pub max_record: u16,
     /// The stream kind's ALPN, e.g. `jonggrang/operator/1`.
     pub alpn: Vec<u8>,
+    /// Feature flags ([`FLAG_MUX`]); 0 for a peer that knows none (the
+    /// byte is then left out, as older devices send it).
+    pub flags: u8,
 }
 
 impl Hello {
@@ -322,7 +333,8 @@ impl Hello {
         StreamKind::from_alpn(&self.alpn)
     }
 
-    /// `[version u8][device id 32][max record u16 BE][alpn len u8][alpn]`.
+    /// `[version u8][device id 32][max record u16 BE][alpn len u8][alpn]`,
+    /// then `[flags u8]` when any flag is set.
     pub fn encode(&self) -> Result<Vec<u8>> {
         if self.max_record < MIN_RECORD {
             return Err(LiteError::Malformed("hello (max record below 1024)"));
@@ -335,6 +347,9 @@ impl Hello {
         out.extend_from_slice(&self.max_record.to_be_bytes());
         out.push(alpn_len);
         out.extend_from_slice(&self.alpn);
+        if self.flags != 0 {
+            out.push(self.flags);
+        }
         Ok(out)
     }
 
@@ -353,10 +368,12 @@ impl Hello {
         if max_record < MIN_RECORD {
             return Err(bad);
         }
+        let flags = b.get(36 + alpn_len).copied().unwrap_or(0);
         Ok(Hello {
             device_id,
             max_record,
             alpn,
+            flags,
         })
     }
 }
@@ -370,6 +387,9 @@ pub struct Reply {
     pub max_record: u16,
     /// Why it was refused (empty when accepted).
     pub reason: String,
+    /// Feature flags the host grants (accepted only; a subset of the
+    /// Hello's): [`FLAG_MUX`].
+    pub flags: u8,
 }
 
 impl Reply {
@@ -379,7 +399,14 @@ impl Reply {
             code: 0,
             max_record,
             reason: String::new(),
+            flags: 0,
         }
+    }
+
+    /// The same, granting `flags`.
+    pub fn with_flags(mut self, flags: u8) -> Self {
+        self.flags = flags;
+        self
     }
 
     /// Refused with this close code and reason.
@@ -388,15 +415,22 @@ impl Reply {
             code,
             max_record: MIN_RECORD,
             reason: reason.into(),
+            flags: 0,
         }
     }
 
-    /// `[code u32 BE][max record u16 BE][reason UTF-8]`.
+    /// `[code u32 BE][max record u16 BE][reason UTF-8]`; an acceptance
+    /// with flags is `[0 u32][max record u16 BE][flags u8]` (its reason is
+    /// empty; a host sends flags only to a Hello that set them).
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(6 + self.reason.len());
+        let mut out = Vec::with_capacity(7 + self.reason.len());
         out.extend_from_slice(&self.code.to_be_bytes());
         out.extend_from_slice(&self.max_record.to_be_bytes());
-        out.extend_from_slice(self.reason.as_bytes());
+        if self.code == 0 && self.flags != 0 {
+            out.push(self.flags);
+        } else {
+            out.extend_from_slice(self.reason.as_bytes());
+        }
         out
     }
 
@@ -408,14 +442,23 @@ impl Reply {
         }
         let code = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
         let max_record = u16::from_be_bytes([b[4], b[5]]);
-        let reason = core::str::from_utf8(&b[6..]).map_err(|_| bad.clone())?;
         if code == 0 && max_record < MIN_RECORD {
             return Err(bad);
         }
+        if code == 0 {
+            return Ok(Reply {
+                code,
+                max_record,
+                reason: String::new(),
+                flags: b.get(6).copied().unwrap_or(0),
+            });
+        }
+        let reason = core::str::from_utf8(&b[6..]).map_err(|_| bad.clone())?;
         Ok(Reply {
             code,
             max_record,
             reason: reason.into(),
+            flags: 0,
         })
     }
 }
@@ -436,6 +479,7 @@ pub struct Initiator {
     e: [u8; 32],
     device_id: [u8; 32],
     max_record: u16,
+    flags: u8,
 }
 
 impl Initiator {
@@ -453,6 +497,7 @@ impl Initiator {
             e: ephemeral,
             device_id: ed25519_public(device_seed),
             max_record: MIN_RECORD,
+            flags: 0,
         })
     }
 
@@ -466,13 +511,21 @@ impl Initiator {
     /// (the peer stream of two servers, `jonggrang/peer/1`): asks for the
     /// raw `alpn` (at most 255 bytes).
     pub fn hello_alpn(&mut self, alpn: &[u8], max_record: u16) -> Result<Vec<u8>> {
+        self.hello_flags(alpn, max_record, 0)
+    }
+
+    /// Like [`Initiator::hello_alpn`], offering feature `flags`
+    /// ([`FLAG_MUX`]); [`Transport::flags`] says which the host granted.
+    pub fn hello_flags(&mut self, alpn: &[u8], max_record: u16, flags: u8) -> Result<Vec<u8>> {
         let payload = Hello {
             device_id: self.device_id,
             max_record,
             alpn: alpn.to_vec(),
+            flags,
         }
         .encode()?;
         self.max_record = max_record;
+        self.flags = flags;
         let mut out = Vec::with_capacity(HELLO_OVERHEAD + payload.len());
         let e_pub = x25519_base(&self.e);
         out.extend_from_slice(&e_pub);
@@ -510,6 +563,7 @@ impl Initiator {
             send_max: reply.max_record as usize,
             recv_max: self.max_record as usize,
             hash: self.sym.h,
+            flags: reply.flags & self.flags,
         })
     }
 }
@@ -529,6 +583,7 @@ pub struct Responder {
     re: [u8; 32],
     rs: [u8; 32],
     peer_max: u16,
+    peer_flags: u8,
 }
 
 impl Responder {
@@ -545,6 +600,7 @@ impl Responder {
             re: [0; 32],
             rs: [0; 32],
             peer_max: MIN_RECORD,
+            peer_flags: 0,
         }
     }
 
@@ -570,6 +626,7 @@ impl Responder {
             return Err(LiteError::BadIdentity);
         }
         self.peer_max = hello.max_record;
+        self.peer_flags = hello.flags;
         Ok(hello)
     }
 
@@ -577,6 +634,11 @@ impl Responder {
     /// when `reply` accepts (`None` for a refusal: send the message, then
     /// close the connection).
     pub fn reply(mut self, reply: &Reply) -> Result<(Vec<u8>, Option<Transport>)> {
+        // Grant only what the device offered: an older device never sees
+        // the flags byte.
+        let mut reply = reply.clone();
+        reply.flags &= self.peer_flags;
+        let reply = &reply;
         let payload = reply.encode();
         if reply.code == 0 && reply.max_record < MIN_RECORD {
             return Err(LiteError::Malformed("reply (max record below 1024)"));
@@ -601,6 +663,7 @@ impl Responder {
             send_max: self.peer_max as usize,
             recv_max: reply.max_record as usize,
             hash: self.sym.h,
+            flags: reply.flags,
         };
         Ok((out, Some(t)))
     }
@@ -628,6 +691,33 @@ pub enum Record<'a> {
         /// The reason.
         reason: &'a str,
     },
+    /// Multiplexed connections only: the device opens stream `stream`
+    /// (a new id, above every earlier one) of the kind with this ALPN.
+    Open {
+        /// The new stream's id (never 0: stream 0 is the Hello's).
+        stream: u32,
+        /// The stream kind's ALPN.
+        alpn: &'a [u8],
+    },
+    /// Multiplexed connections only: bytes of stream `stream` (stream 0's
+    /// bytes travel as [`Record::Data`]).
+    StreamData {
+        /// The stream id.
+        stream: u32,
+        /// The bytes.
+        data: &'a [u8],
+    },
+    /// Multiplexed connections only: the sender is done with stream
+    /// `stream` in both directions (the connection and its other streams
+    /// stay up). Nothing is sent back; records for a closed id are dropped.
+    StreamClose {
+        /// The stream id.
+        stream: u32,
+        /// A close code from [`crate::close`].
+        code: u32,
+        /// The reason.
+        reason: &'a str,
+    },
 }
 
 /// The encrypted channel after the handshake (the Noise transport phase).
@@ -637,9 +727,20 @@ pub struct Transport {
     send_max: usize,
     recv_max: usize,
     hash: [u8; 32],
+    flags: u8,
 }
 
 impl Transport {
+    /// The feature flags both sides agreed on ([`FLAG_MUX`]).
+    pub fn flags(&self) -> u8 {
+        self.flags
+    }
+
+    /// Whether this connection multiplexes streams ([`FLAG_MUX`]).
+    pub fn mux(&self) -> bool {
+        self.flags & FLAG_MUX != 0
+    }
+
     /// The handshake hash: the same on both sides, unique per connection.
     pub fn handshake_hash(&self) -> &[u8; 32] {
         &self.hash
@@ -692,6 +793,55 @@ impl Transport {
         )
     }
 
+    /// Appends an open record for stream `stream` of the kind `alpn`
+    /// (multiplexed connections only).
+    pub fn seal_open(&mut self, stream: u32, alpn: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        self.need_mux()?;
+        let n = u8::try_from(alpn.len()).map_err(|_| LiteError::Malformed("open (alpn)"))?;
+        let mut head = [0u8; 5];
+        head[..4].copy_from_slice(&stream.to_be_bytes());
+        head[4] = n;
+        self.seal_one(RECORD_OPEN, &head, alpn, out)
+    }
+
+    /// Appends `data` of stream `stream` as records (multiplexed
+    /// connections only; stream 0 uses [`Transport::seal_data`]).
+    pub fn seal_stream_data(&mut self, stream: u32, data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        self.need_mux()?;
+        for chunk in data.chunks(self.max_data() - 4) {
+            self.seal_one(RECORD_STREAM_DATA, &stream.to_be_bytes(), chunk, out)?;
+        }
+        Ok(())
+    }
+
+    /// Appends a close record for stream `stream` alone (multiplexed
+    /// connections only).
+    pub fn seal_stream_close(
+        &mut self,
+        stream: u32,
+        code: u32,
+        reason: &str,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        self.need_mux()?;
+        let mut end = reason.len().min(self.max_data() - 8);
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut head = [0u8; 8];
+        head[..4].copy_from_slice(&stream.to_be_bytes());
+        head[4..].copy_from_slice(&code.to_be_bytes());
+        self.seal_one(RECORD_STREAM_CLOSE, &head, &reason.as_bytes()[..end], out)
+    }
+
+    fn need_mux(&self) -> Result<()> {
+        if self.mux() {
+            Ok(())
+        } else {
+            Err(LiteError::Malformed("stream record without multiplexing"))
+        }
+    }
+
     /// Decrypts one transport message in place (without its length prefix:
     /// see [`take_message`]).
     pub fn open<'a>(&mut self, msg: &'a mut [u8]) -> Result<Record<'a>> {
@@ -707,6 +857,34 @@ impl Transport {
                 let reason = core::str::from_utf8(&rest[4..])
                     .map_err(|_| LiteError::Malformed("close record"))?;
                 Ok(Record::Close { code, reason })
+            }
+            Some((&k, rest))
+                if self.mux()
+                    && rest.len() >= 4
+                    && matches!(k, RECORD_OPEN | RECORD_STREAM_DATA | RECORD_STREAM_CLOSE) =>
+            {
+                let stream = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+                let rest = &rest[4..];
+                match k {
+                    RECORD_STREAM_DATA => Ok(Record::StreamData { stream, data: rest }),
+                    RECORD_OPEN => match rest.split_first() {
+                        Some((&n, alpn)) if alpn.len() == n as usize && stream != 0 => {
+                            Ok(Record::Open { stream, alpn })
+                        }
+                        _ => Err(LiteError::Malformed("open record")),
+                    },
+                    _ if rest.len() >= 4 => {
+                        let code = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]);
+                        let reason = core::str::from_utf8(&rest[4..])
+                            .map_err(|_| LiteError::Malformed("stream close record"))?;
+                        Ok(Record::StreamClose {
+                            stream,
+                            code,
+                            reason,
+                        })
+                    }
+                    _ => Err(LiteError::Malformed("stream close record")),
+                }
             }
             _ => Err(LiteError::Malformed("record")),
         }
@@ -733,6 +911,7 @@ pub fn take_message(buf: &[u8]) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn hex(s: &str) -> [u8; 32] {
         let mut out = [0u8; 32];
@@ -762,10 +941,25 @@ mod tests {
             device_id: [7; 32],
             max_record: 4096,
             alpn: StreamKind::Operator.alpn().to_vec(),
+            flags: 0,
         };
         let b = h.encode().unwrap();
         assert_eq!(b.len(), 36 + 20);
         assert_eq!(Hello::decode(&b).unwrap(), h);
+        let m = Hello {
+            flags: FLAG_MUX,
+            ..h.clone()
+        };
+        let mb = m.encode().unwrap();
+        assert_eq!(mb.len(), 36 + 21);
+        assert_eq!(Hello::decode(&mb).unwrap(), m);
+        let a = Reply::accept(4096).with_flags(FLAG_MUX);
+        assert_eq!(a.encode().len(), 7);
+        assert_eq!(Reply::decode(&a.encode()).unwrap(), a);
+        assert_eq!(
+            Reply::decode(&Reply::accept(4096).encode()).unwrap().flags,
+            0
+        );
         assert_eq!(h.kind(), Some(StreamKind::Operator));
         assert!(Hello::decode(&b[..40]).is_err());
         let r = Reply::refuse(1, "not paired");
@@ -785,6 +979,75 @@ mod tests {
         assert_eq!(h.kind(), None);
         assert_eq!(h.device_id, ed25519_public(&dev));
         assert!(init.hello_alpn(&[0u8; 256], 4096).is_err(), "alpn over 255");
+    }
+
+    /// Both sides' transports after a handshake offering `dev_flags` and
+    /// granting `host_flags`.
+    fn pair_of(dev_flags: u8, host_flags: u8) -> (Transport, Transport) {
+        let host = [3u8; 32];
+        let dev = [5u8; 32];
+        let mut init = Initiator::new(&dev, &ed25519_public(&host), [9; 32]).unwrap();
+        let msg = init
+            .hello_flags(StreamKind::Operator.alpn(), 4096, dev_flags)
+            .unwrap();
+        let mut resp = Responder::new(&host, [11; 32]);
+        assert_eq!(resp.read_hello(&msg).unwrap().flags, dev_flags);
+        let (out, ht) = resp
+            .reply(&Reply::accept(4096).with_flags(host_flags))
+            .unwrap();
+        (init.finish(&out).unwrap(), ht.unwrap())
+    }
+
+    #[test]
+    fn mux_is_granted_only_when_both_sides_set_it() {
+        for (d, h, want) in [
+            (FLAG_MUX, FLAG_MUX, true),
+            (0, FLAG_MUX, false),
+            (FLAG_MUX, 0, false),
+        ] {
+            let (dt, ht) = pair_of(d, h);
+            assert_eq!((dt.mux(), ht.mux()), (want, want), "{d} {h}");
+        }
+    }
+
+    #[test]
+    fn stream_records_round_trip() {
+        let (mut dt, mut ht) = pair_of(FLAG_MUX, FLAG_MUX);
+        let mut out = Vec::new();
+        dt.seal_open(3, StreamKind::Pane.alpn(), &mut out).unwrap();
+        dt.seal_stream_data(3, b"hi", &mut out).unwrap();
+        dt.seal_stream_close(3, 7, "bye", &mut out).unwrap();
+        let mut got = Vec::new();
+        let mut rest = &out[..];
+        while let Some((a, b)) = take_message(rest) {
+            let mut m = rest[a..b].to_vec();
+            got.push(match ht.open(&mut m).unwrap() {
+                Record::Open { stream, alpn } => (stream, alpn.to_vec(), 0),
+                Record::StreamData { stream, data } => (stream, data.to_vec(), 1),
+                Record::StreamClose {
+                    stream,
+                    code,
+                    reason,
+                } => (
+                    stream,
+                    [&code.to_be_bytes()[..], reason.as_bytes()].concat(),
+                    2,
+                ),
+                other => panic!("{other:?}"),
+            });
+            rest = &rest[b..];
+        }
+        assert_eq!(
+            got,
+            vec![
+                (3, StreamKind::Pane.alpn().to_vec(), 0),
+                (3, b"hi".to_vec(), 1),
+                (3, b"\0\0\0\x07bye".to_vec(), 2),
+            ]
+        );
+        // Without multiplexing stream records are neither sealed nor read.
+        let (mut dt, _) = pair_of(0, FLAG_MUX);
+        assert!(dt.seal_open(1, b"x", &mut Vec::new()).is_err());
     }
 
     #[test]
