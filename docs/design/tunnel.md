@@ -214,6 +214,20 @@ need a shell that a `control` device may not run and the host already runs
 jonggrang. Putting a fake `ssh` first on `PATH` would also hit the user's
 own ssh use, so that alternative was rejected.
 
+Through the shim, candi's remote attach sends exactly these host commands
+(`candi/src/remote/attach/tunnel.rs`; all start with `jonggrang`, so they
+go out as argv, not `sh -c`, and a `control` device may run them):
+
+| Command | What for |
+|---|---|
+| `jonggrang runtime session list --json` | the session list (picker and `--session` check) |
+| `jonggrang runtime status client --json` | the version check: compare this binary's release and build with the host's |
+| `jonggrang runtime [--session S] remote-client-bridge` | the attach bridge: candi's client protocol over the exec stream's stdio; `--session S` is left out for the default session |
+
+`is_remote_bridge` in `crates/jg-cli/src/runtime.rs` recognises the bridge
+form, and `crates/jg-cli/src/tunnel/attach_test.rs` runs all three through
+the shim.
+
 The shim keeps the attach change small, but it carries ssh's quirks (shell
 quoting of the remote command, `-T`). The candi stream can later replace
 the exec bridge for attach itself.

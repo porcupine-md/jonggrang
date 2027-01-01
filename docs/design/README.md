@@ -8,3 +8,4 @@ read its page in the [documentation](../README.md).
 | Note | About |
 |---|---|
 | [Peers](peers.md) | goals, reused tunnel pieces, the `jonggrang/peer/1` wire protocol and pairing exchange, decisions and design questions behind [Peers](../peers.md) |
+| [Tunnel](tunnel.md) | the iroh stream kinds and ALPNs, the ssh-compatible shim and the host commands it sends, pairing and auth, decisions and roadmap behind [Tunnel](../tunnel.md) |
