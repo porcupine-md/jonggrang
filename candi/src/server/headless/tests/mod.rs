@@ -313,6 +313,117 @@ fn a_new_toast_goes_to_the_host_log_once() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn host_log_lines(log: &std::path::Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The operator's `notify` calls candi `notification.show` and writes its
+/// own host.notify {source: notify}; candi must add nothing for it, so a
+/// notify is exactly one host.notify.
+#[test]
+fn notification_show_writes_no_host_notify_of_its_own() {
+    let mut server = test_headless_server();
+    let dir = unique_test_dir("toast-show");
+    let log = dir.join("operator-confirm").join("events.jsonl");
+    server.host_log = Some(log.clone());
+    server.app.state.toast_config.delivery = config::ToastDelivery::Candi;
+    let (shell_tx, _shell_control, _shell_frames) = test_client_writer();
+    server.clients.insert(
+        1,
+        ClientConnection::new_with_mode(
+            ClientConnectionMode::ClientShell,
+            (80, 24),
+            crate::kitty_graphics::HostCellSize::default(),
+            1,
+            RenderEncoding::SemanticFrame,
+            Some(shell_tx),
+        ),
+    );
+    let response = server.handle_notification_show_api(
+        "notify".into(),
+        api::schema::NotificationShowParams {
+            title: "deploy done".into(),
+            body: Some("all green".into()),
+            position: None,
+            sound: api::schema::NotificationShowSound::None,
+        },
+    );
+    assert!(response.contains("\"shown\":true"), "{response}");
+    server.note_host_toast();
+    assert!(host_log_lines(&log).is_empty());
+    shutdown_test_runtimes(&mut server);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Under Terminal delivery the in-UI toast is also forwarded to the
+/// foreground client as a Notify: still one host.notify line per toast,
+/// while a client toast that is not the in-UI one is logged by itself.
+#[test]
+fn a_toast_under_terminal_delivery_is_one_host_notify() {
+    let mut server = test_headless_server();
+    let dir = unique_test_dir("toast-terminal");
+    let log = dir.join("operator-confirm").join("events.jsonl");
+    server.host_log = Some(log.clone());
+    server.app.state.toast_config.delivery = config::ToastDelivery::Terminal;
+    let (tx, _control, _frames) = test_client_writer();
+    server.clients.insert(
+        1,
+        ClientConnection::new(
+            (80, 24),
+            crate::kitty_graphics::HostCellSize::default(),
+            1,
+            RenderEncoding::SemanticFrame,
+            Some(tx),
+        ),
+    );
+    server.foreground_client_id = Some(1);
+    server.sync_foreground_client_state();
+    server.app.state.toast = Some(crate::app::state::ToastNotification {
+        kind: crate::app::state::ToastKind::UpdateInstalled,
+        title: "reloaded config".into(),
+        context: "using config.toml".into(),
+        position: None,
+        target: None,
+    });
+    // the forward of headless.rs (title, body) and the flat one of the
+    // pane-state paths ("title: body")
+    assert!(server.send_notify_to_foreground_client(
+        protocol::NotifyKind::Toast,
+        "reloaded config",
+        Some("using config.toml".into()),
+    ));
+    assert!(server.send_flat_toast_to_foreground_client(
+        protocol::NotifyKind::Toast,
+        "reloaded config: using config.toml",
+    ));
+    server.note_host_toast();
+    server.note_host_toast();
+    let lines = host_log_lines(&log);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["source"], "candi");
+    assert_eq!(lines[0]["title"], "reloaded config");
+
+    // an agent toast under Terminal delivery never sets state.toast: the
+    // notify itself is its one line
+    server.app.state.toast = None;
+    server.note_host_toast();
+    assert!(server.send_notify_to_foreground_client(
+        protocol::NotifyKind::Toast,
+        "claude finished",
+        Some("ws · 1".into()),
+    ));
+    server.note_host_toast();
+    let lines = host_log_lines(&log);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[1]["title"], "claude finished");
+    shutdown_test_runtimes(&mut server);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn default_headless_size_is_effective_without_clients() {
     let server = test_headless_server();

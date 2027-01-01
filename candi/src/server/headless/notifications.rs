@@ -214,7 +214,12 @@ impl HeadlessServer {
         body: Option<String>,
     ) -> bool {
         let message = message.into();
-        let toast = (kind != protocol::NotifyKind::Sound).then(|| (message.clone(), body.clone()));
+        // A notify that carries the in-UI toast (`state.toast`, forwarded
+        // under Terminal/System delivery) is logged by note_host_toast:
+        // log only the ones that do not, so each toast is one host.notify.
+        let toast = (kind != protocol::NotifyKind::Sound
+            && !self.notify_is_state_toast(&message, body.as_deref()))
+        .then(|| (message.clone(), body.clone()));
         let sent = self.send_to_foreground_client(ServerMessage::Notify {
             kind,
             message,
@@ -234,6 +239,22 @@ impl HeadlessServer {
             );
         }
         sent
+    }
+
+    /// Whether a client notify (title, body) shows the current in-UI toast,
+    /// also when it was flattened to `title: body` on the way.
+    pub(super) fn notify_is_state_toast(&self, title: &str, body: Option<&str>) -> bool {
+        fn flat(title: &str, body: Option<&str>) -> String {
+            match body.filter(|b| !b.is_empty()) {
+                Some(b) => format!("{title}: {b}"),
+                None => title.to_string(),
+            }
+        }
+        self.app
+            .state
+            .toast
+            .as_ref()
+            .is_some_and(|t| flat(&t.title, Some(&t.context)) == flat(title, body))
     }
 
     /// Write the in-UI toast to the host log (`host.notify`, source candi)

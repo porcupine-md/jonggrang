@@ -908,7 +908,9 @@ starts now.
   when it is about a pane, `workspace` and `pane`. Its scope is that
   workspace's root directory, so an operator limited to the project
   rooted there sees it; a toast about no workspace is for whole-session
-  operators only. The `notify` tool's own toast is not written again by
+  operators only. Each toast is one line: an in-UI toast that is also
+  handed to the client (`terminal` or `system`) is not written twice, and
+  the `notify` tool's own toast is not written again by
   candi (candi hands it to the client as a custom notification, which is
   not logged), and the semantic agent notifications candi sends the
   client for its own notification policy are not logged either (the
