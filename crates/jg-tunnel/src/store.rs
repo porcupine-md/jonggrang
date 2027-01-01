@@ -411,25 +411,97 @@ fn open_private_append(path: &Path) -> Result<std::fs::File> {
 }
 
 /// Writes `bytes` to `path` through a `0600` temp file in the same dir and
-/// a rename, so a reader never sees half a file.
+/// a rename, so a reader never sees half a file. The temp name is unique
+/// per call (pid, a process-wide counter and the clock), so concurrent
+/// writers, even threads of one process such as the CLI and an in-process
+/// daemon, never share (and steal) each other's temp file. A missing dir
+/// is created (`0700`).
 pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    ensure_private_dir(dir)?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = dir.join(format!(
+        ".{name}.{}.{}.{nanos:08x}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let res = (|| {
         let mut f = create_private(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    res
+}
+
+/// Creates `dir` (`0700`) when it is missing; an existing dir is left as is.
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    set_mode(dir, 0o700)
+}
+
+/// Holds an exclusive lock on `<dir>/.<name>.lock` (a `0600` file next to
+/// `path`) until the guard drops: wrap a read-modify-write of `path` in it
+/// so writers in other processes or threads don't lose each other's
+/// changes. The lock file is never removed (removing it would let two
+/// writers lock different inodes).
+pub fn lock_beside(path: &Path) -> Result<std::fs::File> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    ensure_private_dir(dir)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lock = dir.join(format!(".{name}.lock"));
+    let f = open_private_lock(&lock)?;
+    f.lock()
+        .with_context(|| format!("locking {}", lock.display()))?;
+    Ok(f)
+}
+
+#[cfg(unix)]
+fn open_private_lock(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn open_private_lock(path: &Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))
 }
 
 #[cfg(unix)]
@@ -537,5 +609,32 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    }
+
+    /// Threads of one process (the CLI and an in-process daemon) writing
+    /// the same file at once: a temp name shared between them let one
+    /// rename steal the other's temp file (`writing …: No such file`).
+    #[test]
+    fn atomic_writes_from_many_threads_never_collide() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("missing").join("x.json");
+        let hs: Vec<_> = (0..8)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        write_private_atomic(&path, format!("{t}-{i}").as_bytes()).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["x.json".to_string()], "{names:?}");
     }
 }

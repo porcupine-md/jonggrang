@@ -1268,3 +1268,30 @@ fn backoff_with_bounds() {
     b.reset();
     assert_eq!(b.next_delay().as_secs(), 30);
 }
+
+/// The CLI (`peer scope`, `peer mode` …) and the daemon (pairing, mode
+/// sync, revoke state) update `peers.json` at once: no update may lose
+/// another's change, and none may fail on a vanished temp file.
+#[test]
+fn concurrent_store_updates_lose_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("tunnel").join("peers.json");
+    let hs: Vec<_> = (0..8)
+        .map(|t| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..20 {
+                    let id = format!("{t:02}{i:02}");
+                    PeerStore::update(&path, |s| {
+                        s.upsert(row(&id, &format!("p{id}"), PeerMode::ReadOnly))
+                    })
+                    .unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in hs {
+        h.join().unwrap();
+    }
+    assert_eq!(PeerStore::load(&path).unwrap().peers.len(), 160);
+}

@@ -36,7 +36,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use crate::pair_uri::{PairUri, PairUriError};
-use crate::store::{log_event, now, write_private_atomic, Devices, Event, TunnelDir};
+use crate::store::{lock_beside, log_event, now, write_private_atomic, Devices, Event, TunnelDir};
 use crate::{StreamKind, STREAM_HEADER};
 
 /// The ALPN of the peer stream (also the lite handshake's ALPN).
@@ -267,8 +267,11 @@ impl PeerStore {
         write_private_atomic(path, &serde_json::to_vec_pretty(self)?)
     }
 
-    /// Loads, applies `f`, saves: one read-modify-write.
+    /// Loads, applies `f`, saves: one read-modify-write, under the lock
+    /// file beside `path` ([`lock_beside`]) so the CLI and the daemon
+    /// never lose each other's changes.
     pub fn update<T>(path: &Path, f: impl FnOnce(&mut PeerStore) -> Result<T>) -> Result<T> {
+        let _lock = lock_beside(path)?;
         let mut s = PeerStore::load(path)?;
         let out = f(&mut s)?;
         s.save(path)?;
