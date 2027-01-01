@@ -65,7 +65,8 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
 - **`peer list`** with the mode granted and received, scope, transport,
   online (`yes/iroh`, `yes/lite`), queued count and state (`active`,
   `expired`, `revoked by peer`, `removing (revoke pending)`) and the scope the peer gives us (`/ there:`);
-  `peer mode`, `peer scope`, `peer rename`, `peer remove`, `peer log`.
+  `peer mode`, `peer scope`, `peer rename`, `peer remove`, `peer log`
+  (`+agents` in the scope where agents are shared).
   `invite`, `add`, `rename`, `remove`, `mode` and `scope` refuse to run
   for an agent.
 - **Mode and scope changes reach the other side.** The hello carries the
@@ -91,8 +92,14 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   receiving side it lands in the link bus as `From "name@peer"`. Messages
   queued while the peer is down are delivered once when it is back.
 - **`link_list`** (MCP) and `jonggrang link list` have one row per peer: its address
-  (`<agent>@peer`), status, and queued, delivered, refused and expired counts. The
-  peer's agents are not shared (`agents: not shared`).
+  (`<agent>@peer`), status, and queued, delivered, refused and expired counts.
+  Its agents are listed as `<agent>@peer` rows when it shares them, else
+  `agents: not shared`.
+- **Agent sharing, opt-in per peer.** `peer scope <peer> --agents on`
+  lets that peer see our agents (name, role, status, current task id) in
+  the projects of its scope; off by default. It reaches the other side
+  like mode and scope, and its `link_list` and `status --peers` show them
+  ([Agent sharing](#agent-sharing)).
 - **Delegated tasks**: `task_add {board: "@peer"}` (lead), the offer
   waiting for `peer accept` / `peer refuse` (or `peer_tasks: auto`), proxy
   tasks `id@peer`, `task_wait` and `task_get` (and `jonggrang task get
@@ -126,8 +133,8 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
 
 Still open:
 
-- **No agent sharing**, no `peers` tab in the board, and the browser and
-  SDK clients do not speak `peer` ([Open questions](#open-questions)).
+- No `peers` tab in the board, and the browser and SDK clients do not
+  speak `peer` ([Open questions](#open-questions)).
 
 ## Try it on one machine
 
@@ -290,8 +297,8 @@ user decides what A may do on B.*
 `peer list` shows each peer: name, id prefix, the mode **you** granted it,
 the mode it granted you, scope (here, and `/ there:` the projects it
 gives you), transport, online or not, and queued messages.
-`peer mode <peer> <mode>` and `peer scope <peer> --project P` change what
-it may do here; the peer is told at once (a `mode` envelope) and its
+`peer mode <peer> <mode>` and `peer scope <peer> --project P` (or
+`--agents on|off`) change what it may do here; the peer is told at once (a `mode` envelope) and its
 `peer list` shows the new mode and scope it received. `peer rename <peer>
 <new>` changes only the name you use here. `peer remove <peer>` revokes it here and closes
 its links at once; the other side sees `revoked` and stops retrying. If
@@ -321,8 +328,43 @@ Each side stores, per peer:
 - **projects**: which of this server's projects the peer may see and
   message into. Default: none until named at approval. A message to an
   agent in another project is refused.
+- **agents**: whether the peer sees this server's agents in those
+  projects (`peer scope <peer> --agents on|off`). Default: off.
 
 Unlike tunnel devices, scope here is **per peer**, not per daemon.
+
+### Agent sharing
+
+A peer does not see your agents unless you share them with it:
+
+```bash
+jonggrang peer scope lab --agents on     # lab sees our agents in its projects
+jonggrang peer scope lab --agents off    # and no longer
+jonggrang peer scope lab --project api --agents on   # both at once
+```
+
+- **What leaves**, per project in the peer's scope: each agent's name,
+  role, status (`working`, `idle` …) and current task id. Task titles
+  stay what the board already shows the peer; pane output, context use,
+  harness, leases and goals never leave. With sharing on, the board's
+  tasks and approvals also carry their assignee names.
+- **How it travels.** The agents ride on the board the peer reads
+  (`board_get`), so each read counts against the 30 board reads a minute
+  that peer may make (then `rate_limited`). Nothing is pushed.
+- **It reaches the other side** as mode and scope do: in every hello and
+  in a `mode` envelope at once (`mode_changed` in its `tunnel.log`, `mode_out` in
+  ours). The live link closes and reconnects, so the next read already
+  follows the new setting. `peer list` shows `+agents` after the scope it
+  applies to (ours, and `/ there:` the peer's).
+- **On the other side**, `link_list` and `jonggrang link list` list the
+  peer's agents as `<agent>@peer` rows (`<agent>@peer/project` when it
+  shares more than one project), read live through the tunnel daemon
+  (`unavailable: offline` when it cannot be reached), and
+  `jonggrang status --peers` shows `agents: worker-1 (worker, working t3)`
+  under each board. Messages still go to any agent name in scope, shared
+  or not; an unknown one is still refused (`unknown_agent`).
+- **An older peer** (no `agents` in its grant) reads as not sharing, and
+  sees our setting only as a richer board.
 
 ### Messages across servers
 
@@ -435,7 +477,7 @@ board; `--watch` redraws both):
        ● api-routes  running   Routes
        ◇ api-docs    approval  Docs
        approval api-docs  code ✔, security …
-       agents: not shared
+       agents: worker-1 (worker, working api-routes), lead (lead, idle)
      delegated from here:
        ● users-schema@a  running  Users schema
    @c  offline, last seen 3h ago · control here, read-only there · 2 queued
@@ -450,8 +492,9 @@ board; `--watch` redraws both):
   title, status, deps), approvals with their review lanes, and counts per
   status. The peer builds it from its ledger with the same fields as the
   operator's `team_status` and cuts it to our scope before it leaves:
-  **agents, and the assignee names that would reveal them, only when the
-  peer shares them**, which no option does yet (`agents: not shared`).
+  **agents (name, role, status, current task id), and the assignee names
+  that would reveal them, only when the peer shares them** (`peer scope
+  --agents on` there; else `agents: not shared`).
   Leases, events, goals, paths, gates and memory never leave; titles go
   through the secret redactor and are cut to 200 characters. A peer may
   read 30 boards a minute (then `rate_limited`). A board
@@ -483,10 +526,10 @@ All of these exist (`jonggrang peer --help`).
 | `jonggrang peer remove <peer>` | 1 | revoke a peer here and close its links |
 | `jonggrang peer rename <peer> <new>` | 1 | rename a peer here only (duplicates refused) |
 | `jonggrang peer mode <peer> <read-only\|control>` | 1 | change what the peer may do here (the peer is told) |
-| `jonggrang peer scope <peer> --project P…` | 1 | change which projects the peer sees (the peer is told) |
+| `jonggrang peer scope <peer> [--project P…] [--agents on\|off]` | 1 | change which projects the peer sees, and whether it sees our agents there (the peer is told) |
 | `jonggrang peer log [-n N]` | 1 | peer events (pair, connect, message in/out, refuse, revoke); also in `tunnel log` |
 | `link_send {to: "name@peer"}` | 1 | message an agent on a peer (store and forward) |
-| `link_list`, `jonggrang link list` | 1 | also lists peers, with queued, delivered, refused and expired counts (their agents: not shared yet) |
+| `link_list`, `jonggrang link list` | 1 | also lists peers, with queued, delivered, refused and expired counts, and their agents as `<agent>@peer` rows when they share them |
 | `task_add {board: "@peer"}` (lead) | 2 | delegate a task to a peer's board |
 | `jonggrang peer offers [--all]` | 2 | task offers from peers, with the gate each would run here |
 | `jonggrang peer accept <peer/id> [--yes]` | 2 | accept an offer: it becomes a local task (user or lead only) |
@@ -501,7 +544,8 @@ and `scope` refuse to run for an agent.
 New file, in the tunnel dir (`0600`, a credential store agents cannot
 read): `peers.json`, one row per peer: host id, local name, addresses
 (iroh and lite), mode granted, mode received, projects, projects
-received (kept up to date by the peer's `mode` envelopes), added, expiry.
+received, agents (shared with it) and agents received (kept up to date by
+the peer's `mode` envelopes), added, expiry.
 The outbox lives in each project's ledger.
 
 ## Wire protocol sketch
@@ -515,7 +559,10 @@ A new stream kind over the existing tunnel, both transports:
 - Either side may dial. One connection per pair of peers; if both dial at
   once, the connection from the lower host id wins and the other closes.
 - After `JGT\x01`, a hello line each way:
-  `{"v": 1, "host": "<id>", "name": "b", "version": "0.48.0", "features": ["msg", "task"]}`.
+  `{"v": 1, "host": "<id>", "name": "b", "version": "0.48.0", "features": ["msg", "task"]}`,
+  plus `"grant": {"mode": "control", "projects": ["api"], "agents": true}`: what
+  the sender gives the receiver there (`agents` left out while off; a `mode`
+  envelope carries the same object when it changes).
   The intersection of `features` is what the link may carry.
 - Then one JSON line per envelope, both directions:
 
@@ -583,6 +630,12 @@ peer whose mode or scope changed is closed with `mode changed`.
   stream, and a peer key cannot open term, exec, ssh, candi or fwd.
 - **What a peer can do here**, by mode: `read-only` reads the boards in
   scope and sends messages to agents in scope; `control` also offers tasks.
+- **What a peer sees of our agents.** Nothing by default: boards leave
+  without agents or assignee names. Only after `peer scope <peer> --agents
+  on` does a board it reads carry, per project in its scope, each agent's
+  name, role, status and current task id (and the assignees of tasks and
+  approvals). Never pane output, context use, the harness, leases or
+  goals. These reads share the 30 a minute limit.
 - **What a peer can never do**, in any mode: run a command or a shell,
   type into a pane, attach, read files, read or write memory, edit leases,
   approve reviews, add agents, change this side's peer settings, or reach
@@ -652,8 +705,11 @@ the status reached there. In short:
 
 Besides the open items in [What shipped and what is open](#what-shipped-and-what-is-open):
 
-- Should a peer be able to see the other side's agent list by default, or
-  only when shared (`peer scope --agents`)?
+Decided: a peer does **not** see the other side's agents by default; each
+side opts in per peer with `peer scope <peer> --agents on`
+([Agent sharing](#agent-sharing)). Agent names and what they work on say
+a lot about a team, so sharing them is an explicit choice, like the scope.
+
 - Is `@peer` addressing enough, or do people want `@peer/project` always?
 - Should delegated task results carry a patch, so B can apply the change
   without access to A's remote?

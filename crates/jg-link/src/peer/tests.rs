@@ -41,6 +41,8 @@ fn peer(id: &str, name: &str, projects: &[&str]) -> Peer {
         expires: None,
         revoked_by_peer: false,
         received_projects: None,
+        agents: false,
+        received_agents: false,
     }
 }
 

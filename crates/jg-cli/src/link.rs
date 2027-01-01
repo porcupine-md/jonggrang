@@ -366,6 +366,29 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
                             n("expired")
                         ))
                     );
+                    match r["agents"].as_array() {
+                        Some(ags) if ags.is_empty() => {
+                            println!("{}", dim(&format!("{}  no agents", pad("", 10))))
+                        }
+                        Some(ags) => {
+                            for a in ags {
+                                let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
+                                println!(
+                                    "{}  {}  {}  {}  {}",
+                                    bold(&pad(&s("address"), 10)),
+                                    pad("peer", 6),
+                                    dim(&pad(&s("role"), 8)),
+                                    pad(&agent_status(&s("status")), 8),
+                                    a["task"].as_str().map(bold).unwrap_or_else(|| dim("—")),
+                                );
+                            }
+                        }
+                        None => {
+                            if let Some(why) = r["agents"].as_str() {
+                                println!("{}", dim(&format!("{}  agents: {why}", pad("", 10))));
+                            }
+                        }
+                    }
                 }
             }
             Ok(0)
@@ -374,8 +397,10 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
 }
 
 /// One row per paired server in `peers_file`, with its message counts in
-/// this project's ledger, as MCP `link_list` shows them (a peer's agents are
-/// not shared). Peers removed since keep a `removed` row while counts remain.
+/// this project's ledger, as MCP `link_list` shows them: its agents as
+/// `<agent>@peer` rows when it shares them (`peer scope --agents on` there),
+/// else `agents: "not shared"`. Peers removed since keep a `removed` row
+/// while counts remain.
 pub fn peer_rows(l: &jg_core::SqliteLedger, peers_file: Option<&std::path::Path>) -> Vec<Value> {
     let all = peers_file
         .map(jg_core::peermsg::load_peers)
@@ -399,7 +424,10 @@ pub fn peer_rows(l: &jg_core::SqliteLedger, peers_file: Option<&std::path::Path>
                 "delivered": c.map_or(0, |c| c.delivered),
                 "refused": c.map_or(0, |c| c.refused),
                 "expired": c.map_or(0, |c| c.expired),
-                "agents": "not shared",
+                "agents": match peers_file {
+                    Some(f) if p.active(now) => jg_core::peermsg::peer_agents(f, p),
+                    _ => json!("not shared"),
+                },
             })
         })
         .collect();

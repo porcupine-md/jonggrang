@@ -33,6 +33,8 @@ fn peer(projects: &[&str]) -> Peer {
         expires: None,
         revoked_by_peer: false,
         received_projects: None,
+        agents: false,
+        received_agents: false,
     }
 }
 
@@ -104,6 +106,46 @@ fn peer_board_is_served_only_for_projects_in_scope() {
     // No scope: nothing.
     let none = serve_board(&peer(&[]), &FakeBoards, "").unwrap();
     assert!(boards_of(&none).is_empty());
+}
+
+/// Agents leave only for a peer we share them with (`peer scope
+/// --agents on`): name, role, status and task id, never more.
+#[test]
+fn peer_board_carries_agents_only_when_shared() {
+    let mut p = peer(&["api"]);
+    let off = serve_board(&p, &FakeBoards, "api").unwrap();
+    assert_eq!(off["agents_shared"], false);
+    assert!(off.get("agents").is_none());
+    assert!(!off.to_string().contains("worker-1"));
+    p.agents = true;
+    let on = serve_board(&p, &FakeBoards, "").unwrap();
+    let b = &boards_of(&on)[0];
+    assert_eq!(b["agents_shared"], true);
+    assert_eq!(
+        b["agents"],
+        json!([{"name": "worker-1", "role": "worker", "status": "busy", "task": "api-docs"}])
+    );
+    assert!(!on.to_string().contains("src/**"));
+    // What link_list on the other side makes of it.
+    let rows = jg_core::peermsg::peer_agent_rows("b", &on);
+    assert_eq!(rows[0]["address"], "worker-1@b");
+    assert_eq!(rows[0]["task"], "api-docs");
+    let both = json!({"boards": [b, {"project": "web", "agents": [{"name": "lead"}]}]});
+    let rows = jg_core::peermsg::peer_agent_rows("b", &both);
+    assert_eq!(rows[0]["address"], "worker-1@b/api");
+    assert_eq!(rows[1]["address"], "lead@b/web");
+}
+
+#[test]
+fn status_peers_text_shows_shared_agents() {
+    let mut s = sample();
+    s[0].boards = vec![board_view(&full_board(), "api", true)];
+    let got = peers_text(&s, 20_000);
+    assert!(
+        got.contains("agents: worker-1 (worker, busy api-docs)"),
+        "{got}"
+    );
+    assert!(!got.contains("agents: not shared"), "{got}");
 }
 
 fn proxy(id: &str, status: &str, reason: &str) -> PeerTask {

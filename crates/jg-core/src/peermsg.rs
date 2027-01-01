@@ -214,6 +214,105 @@ impl PeerRef {
     }
 }
 
+/// How long `link_list` waits for a peer's agents (its board) over the
+/// tunnel daemon.
+pub const PEER_AGENTS_WAIT_SECS: u64 = 3;
+
+/// The `agents` value of a peer's `link_list` row: `"not shared"` unless
+/// it shares them (`peer scope --agents on` there), else its agents read
+/// live over the tunnel daemon (`peers_file`'s dir holds `ctl.sock`) as
+/// `<agent>@peer` rows ([`peer_agent_rows`]), or `"unavailable: <why>"`
+/// (offline, no daemon here, rate limited). Each read is one board read
+/// on the peer, inside its per-peer limit (30 a minute).
+pub fn peer_agents(peers_file: &Path, p: &PeerRef) -> serde_json::Value {
+    if !received_agents(peers_file, &p.id) {
+        return json!("not shared");
+    }
+    let sock = peers_file.with_file_name("ctl.sock");
+    match ctl_board(&sock, &p.id) {
+        Ok(board) => json!(peer_agent_rows(&p.name, &board)),
+        Err(why) => json!(format!("unavailable: {why}")),
+    }
+}
+
+/// Whether peer `id`'s row in `peers_file` says it shares its agents
+/// with us (`received_agents`, set from its hello or `mode` envelope).
+pub fn received_agents(peers_file: &Path, id: &str) -> bool {
+    let Some(v) = std::fs::read(peers_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return false;
+    };
+    v["peers"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"] == id))
+        .is_some_and(|p| p["received_agents"] == true)
+}
+
+/// One `peer_board` request to the tunnel daemon at `sock`: the board, or
+/// why there is none.
+fn ctl_board(sock: &Path, peer: &str) -> std::result::Result<serde_json::Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    let mut c = UnixStream::connect(sock)
+        .map_err(|_| "the tunnel daemon is not running here".to_string())?;
+    let wait = std::time::Duration::from_secs(PEER_AGENTS_WAIT_SECS + 2);
+    let _ = c.set_read_timeout(Some(wait));
+    let _ = c.set_write_timeout(Some(wait));
+    let req = json!({"op": "peer_board", "peer": peer, "project": "",
+                     "wait": PEER_AGENTS_WAIT_SECS});
+    let mut line = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    c.write_all(&line).map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    BufReader::new(c)
+        .read_line(&mut answer)
+        .map_err(|_| "no answer from the tunnel daemon".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&answer)
+        .map_err(|_| "no answer from the tunnel daemon".to_string())?;
+    if let Some(e) = v["unavailable"].as_str().or(v["error"].as_str()) {
+        return Err(e.to_string());
+    }
+    Ok(v["board"].clone())
+}
+
+/// The agents in a peer's board answer (`{"boards":[…]}` or one board),
+/// as `link_list` rows: `name`, `address` (`name@peer`, or
+/// `name@peer/project` when it shares more than one project), `project`,
+/// `role`, `status` and `task` (the current task id, or null).
+pub fn peer_agent_rows(peer: &str, board: &serde_json::Value) -> Vec<serde_json::Value> {
+    let boards: Vec<&serde_json::Value> = match board["boards"].as_array() {
+        Some(a) => a.iter().collect(),
+        None if board.is_object() => vec![board],
+        None => vec![],
+    };
+    let several = boards.iter().filter(|b| b["error"].is_null()).count() > 1;
+    let mut rows = Vec::new();
+    for b in boards {
+        let project = b["project"].as_str().unwrap_or_default();
+        for a in b["agents"].as_array().into_iter().flatten() {
+            let Some(name) = a["name"].as_str() else {
+                continue;
+            };
+            let address = if several && !project.is_empty() {
+                format!("{name}@{peer}/{project}")
+            } else {
+                format!("{name}@{peer}")
+            };
+            rows.push(json!({
+                "name": name,
+                "address": address,
+                "project": project,
+                "role": a["role"],
+                "status": a["status"],
+                "task": a["task"],
+            }));
+        }
+    }
+    rows
+}
+
 #[derive(Deserialize)]
 struct PeersFile {
     #[serde(default)]

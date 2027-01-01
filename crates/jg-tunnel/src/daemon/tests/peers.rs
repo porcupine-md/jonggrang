@@ -488,6 +488,27 @@ async fn a_mode_or_scope_change_reaches_the_other_side() {
         store(&a).get(&bid).unwrap().received == PeerMode::ReadOnly
     })
     .await;
+
+    // Agent sharing: off by default; B turns it on (`peer scope --agents
+    // on`) and A learns it the same way, then off again.
+    assert!(!store(&a).get(&bid).unwrap().received_agents);
+    for on in [true, false] {
+        PeerStore::update(&crate::peer::peers_path(&b.h.dir), |s| {
+            s.get_mut(&aid).unwrap().agents = on;
+            Ok(())
+        })
+        .unwrap();
+        b.h.d.reload_peers().unwrap();
+        until("A sees the agent sharing", || {
+            store(&a).get(&bid).unwrap().received_agents == on
+        })
+        .await;
+    }
+    assert!(events(&a.h, "mode_changed").iter().any(|e| e
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("read-only on web,docs, agents shared (was read-only on web,docs)")));
     a.h.d.shutdown().await;
     b.h.d.shutdown().await;
 }
@@ -556,6 +577,8 @@ async fn an_unacked_revoke_is_given_up_after_the_window() {
         expires: None,
         revoked_by_peer: false,
         received_projects: None,
+        agents: false,
+        received_agents: false,
     };
     let id = gone.id.clone();
     PeerStore::update(&path, |s| {

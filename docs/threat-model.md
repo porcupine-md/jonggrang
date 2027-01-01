@@ -141,7 +141,8 @@ Deployment facts:
   Status: enforced and tested end to end (I31, I32, e2e `peers-iroh`, `peers-tasks`). `peer mode` and
   `peer scope` reach the other side at once (a `mode` envelope, and the grant in every hello), so its
   `received` mode follows; either way this side always checks its own grant. Boards leave cut to the
-  scope, every string redacted (I36).
+  scope, every string redacted (I36). Agents (name, role, status, current task id) leave only for a
+  peer given `peer scope --agents on` (off by default), inside the board-read limit.
 - W11 Floods and replays: message storms, board-read storms, huge bodies, replayed or resent
   envelopes. Where: S9.
   Status: per peer 60 messages a minute and 1000 an hour, 64 KiB a body, 10 task offers an hour,

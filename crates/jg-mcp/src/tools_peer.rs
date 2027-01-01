@@ -197,9 +197,11 @@ impl Server<'_> {
         })))
     }
 
-    /// One `link_list` row per paired server, with its message counts here.
-    /// A peer's agents are not listed: sharing them is not offered yet.
+    /// One `link_list` row per paired server, with its message counts here
+    /// and its agents as `<agent>@peer` rows when it shares them
+    /// (`peermsg::peer_agents`), else `agents: "not shared"`.
     pub(crate) fn peer_rows(&self) -> Vec<Value> {
+        let file = peers_file();
         let all = peers();
         // Never create a ledger just to list (a root without one: no counts).
         let root = self.ledger.root();
@@ -224,7 +226,10 @@ impl Server<'_> {
                     "delivered": c.map_or(0, |c| c.delivered),
                     "refused": c.map_or(0, |c| c.refused),
                     "expired": c.map_or(0, |c| c.expired),
-                    "agents": "not shared",
+                    "agents": match &file {
+                        Some(f) if p.active(t) => peermsg::peer_agents(f, p),
+                        _ => json!("not shared"),
+                    },
                 })
             })
             .collect();

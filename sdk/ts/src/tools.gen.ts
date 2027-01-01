@@ -2254,7 +2254,7 @@ export abstract class ToolMethods {
    * The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), transport, online and queued messages. Pairing, mode, scope, rename and remove stay local.
    *
    * Tool `peer_list`; modes: read-only, control, full.
-   * @returns The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.
+   * @returns The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.
    */
   peerList(args?: PeerListArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("peer_list", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

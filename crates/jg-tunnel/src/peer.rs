@@ -144,6 +144,15 @@ pub struct Peer {
     /// hello or a `mode` envelope); `None`: not told yet (an older peer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_projects: Option<Vec<String>>,
+    /// We share our agents with it (`peer scope <peer> --agents on`): its
+    /// board reads of projects in its scope carry our agents' names,
+    /// roles, status and current task id. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents: bool,
+    /// It shares its agents with us, as it last told us (a hello or a
+    /// `mode` envelope); false from an older peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub received_agents: bool,
 }
 
 impl Peer {
@@ -517,14 +526,18 @@ pub struct Hello {
     pub grant: Option<Grant>,
 }
 
-/// What one side lets the other do: its mode and the projects it may name
-/// there. Carried in the [`Hello`] and in a `mode` envelope (body: this as
-/// JSON) when it changes.
+/// What one side lets the other do: its mode, the projects it may name
+/// there and whether it sees that side's agents. Carried in the [`Hello`]
+/// and in a `mode` envelope (body: this as JSON) when it changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub mode: PeerMode,
     #[serde(default)]
     pub projects: Vec<String>,
+    /// The sender shares its agents (`peer scope --agents on`); absent
+    /// (false) from an older peer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents: bool,
 }
 
 /// The envelope type that tells the other side its new [`Grant`].
@@ -538,6 +551,7 @@ impl Grant {
         Grant {
             mode: peer.granted,
             projects: peer.projects.clone(),
+            agents: peer.agents,
         }
     }
 
@@ -550,7 +564,16 @@ impl Grant {
 
     /// Whether `peer`'s row already says this is what we received.
     pub fn matches_received(&self, peer: &Peer) -> bool {
-        peer.received == self.mode && peer.received_projects.as_ref() == Some(&self.projects)
+        peer.received == self.mode
+            && peer.received_projects.as_ref() == Some(&self.projects)
+            && peer.received_agents == self.agents
+    }
+
+    /// Records this grant as what `peer` lets us do there.
+    pub fn apply_received(&self, peer: &mut Peer) {
+        peer.received = self.mode;
+        peer.received_projects = Some(self.projects.clone());
+        peer.received_agents = self.agents;
     }
 
     /// The `mode` envelope that announces this grant.
@@ -816,10 +839,10 @@ pub const BOARD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What of a board a peer may see: the project name, its tasks (id,
 /// title, status, deps), approvals (id, title, lanes) and counts per
-/// status. Agents, and the assignee names that would reveal them, only
-/// with `agents` (a peer's agents are not shared yet: `peer scope
-/// --agents` does not exist). Leases, events, memory, paths, gates and
-/// goals never leave. Unknown fields of `full` are dropped, so a richer
+/// status. Agents (name, role, status, current task id: no pane output),
+/// and the assignee names that would reveal them, only with `agents`
+/// (the peer's [`Peer::agents`], `peer scope --agents on`). Leases,
+/// events, memory, paths, gates and goals never leave. Unknown fields of `full` are dropped, so a richer
 /// board source cannot widen what a peer sees. Every string that leaves
 /// (titles above all: free text an agent or a human wrote) goes through
 /// `jg_hook::security::redact`, as messages do, and titles are cut to
@@ -1715,7 +1738,8 @@ where
 }
 
 /// Answers a [`BoardGet`] from the peer: only for projects in its scope
-/// (any mode may read), each cut to that scope with [`board_view`]. An
+/// (any mode may read), each cut to that scope with [`board_view`] (our
+/// agents only when we share them with it, [`Peer::agents`]). An
 /// empty project: every project in scope, as `{"boards":[…]}` (one that
 /// cannot be read here shows as `{"project","error"}`).
 pub fn serve_board(
@@ -1723,7 +1747,11 @@ pub fn serve_board(
     inbox: &dyn Inbox,
     project: &str,
 ) -> Result<serde_json::Value, String> {
-    let one = |p: &str| inbox.board(peer, p).map(|full| board_view(&full, p, false));
+    let one = |p: &str| {
+        inbox
+            .board(peer, p)
+            .map(|full| board_view(&full, p, peer.agents))
+    };
     if project.is_empty() {
         let boards: Vec<serde_json::Value> = peer
             .projects
@@ -1895,7 +1923,7 @@ impl Links {
     }
 
     /// Closes the links of peers that are gone from `store`, expired, or
-    /// whose granted mode or project scope changed (`started`: the row each
+    /// whose granted mode, project scope or agent sharing changed (`started`: the row each
     /// link started with, i.e. its [`LinkCtx::peer`] snapshot). Returns the
     /// closed peer ids.
     pub fn enforce(&self, store: &PeerStore, started: &HashMap<String, Peer>) -> Vec<String> {
@@ -1912,6 +1940,10 @@ impl Links {
                 Some(p) if started.get(&id).is_some_and(|s| s.projects != p.projects) => Some((
                     crate::daemon::CLOSE_MODE_CHANGED,
                     "scope changed; reconnect",
+                )),
+                Some(p) if started.get(&id).is_some_and(|s| s.agents != p.agents) => Some((
+                    crate::daemon::CLOSE_MODE_CHANGED,
+                    "agent sharing changed; reconnect",
                 )),
                 _ => None,
             };

@@ -229,7 +229,7 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | Events and history | [operator-mcp.md](operator-mcp.md) | events_wait, events_history, events/subscribe |  |
 | Files and git | [files-and-git.md](files-and-git.md) | diff, files_read, files_list, grep, git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, git_branch_switch |  |
 | Host info | [operator-mcp.md](operator-mcp.md) | host_info |  |
-| Peers (server-to-server) | [peers.md](peers.md) | peer_list, peer_status | Pairing (peer invite, peer add), peer mode, scope, rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own. |
+| Peers (server-to-server) | [peers.md](peers.md) | peer_list, peer_status | Pairing (peer invite, peer add), peer mode, scope (projects and agent sharing, `peer scope --agents`), rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own. |
 | Tunnel and paired devices | [tunnel.md](tunnel.md) | tunnel_status, tunnel_devices | tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel. |
 | Port forwarding, file copy, ssh | [tunnel.md](tunnel.md) | tunnel streams (protocol.md), not operator tools | tunnel forward, cp and connect are client-side commands over their own streams; there is nothing on the host to list. |
 | Autostart at login | [sessions.md](sessions.md) | autostart_status | autostart enable and disable install a user service on the host: done by the user there. |
@@ -2945,11 +2945,11 @@ The servers paired with this one as peers (`jonggrang peer list --json`): name, 
 
 No parameters.
 
-**Result** (json): The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.
+**Result** (json): The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"peer_list"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"[\n  {\n    \"added\": 1798723244,\n    \"daemon\": true,\n    \"expires\": null,\n    \"granted\": \"read-only\",\n    \"id\": \"ab12…\",\n    \"name\": \"box\",\n    \"online\": \"iroh\",\n    \"projects\": [\n      \"app\"\n    ],\n    \"queued\": 0,\n    \"received\": \"control\",\n    \"received_projects\": [\n      \"api\"\n    ],\n    \"state\": \"active\",\n    \"transport\": \"iroh\"\n  }\n]","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"[\n  {\n    \"added\": 1798723244,\n    \"agents\": false,\n    \"daemon\": true,\n    \"expires\": null,\n    \"granted\": \"read-only\",\n    \"id\": \"ab12…\",\n    \"name\": \"box\",\n    \"online\": \"iroh\",\n    \"projects\": [\n      \"app\"\n    ],\n    \"queued\": 0,\n    \"received\": \"control\",\n    \"received_agents\": true,\n    \"received_projects\": [\n      \"api\"\n    ],\n    \"state\": \"active\",\n    \"transport\": \"iroh\"\n  }\n]","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -2958,6 +2958,7 @@ The result text, parsed:
 [
   {
     "added": 1798723244,
+    "agents": false,
     "daemon": true,
     "expires": null,
     "granted": "read-only",
@@ -2969,6 +2970,7 @@ The result text, parsed:
     ],
     "queued": 0,
     "received": "control",
+    "received_agents": true,
     "received_projects": [
       "api"
     ],

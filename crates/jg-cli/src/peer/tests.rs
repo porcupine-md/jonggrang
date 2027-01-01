@@ -123,12 +123,34 @@ fn pair(lite: bool, via_uri: bool) {
         (v["was"].as_str(), v["daemon_notified"].as_bool()),
         (Some("control"), Some(true))
     );
-    let v = set_scope(&a.dir, &bee, vec!["api".into(), "docs".into()]).unwrap();
+    let v = set_scope(&a.dir, &bee, Some(vec!["api".into(), "docs".into()]), None).unwrap();
     assert_eq!(v["projects"], json!(["api", "docs"]));
+    assert_eq!(v["agents"], false, "agents are not shared by default");
     let r = &rows(&a.dir).unwrap()[0];
     assert_eq!(
-        (r["granted"].as_str(), r["projects"].clone()),
-        (Some("read-only"), json!(["api", "docs"]))
+        (
+            r["granted"].as_str(),
+            r["projects"].clone(),
+            r["agents"].clone()
+        ),
+        (Some("read-only"), json!(["api", "docs"]), json!(false))
+    );
+    // --agents alone keeps the projects.
+    let v = set_scope(&a.dir, &bee, None, Some(true)).unwrap();
+    assert_eq!(
+        (
+            v["projects"].clone(),
+            v["agents"].clone(),
+            v["was_agents"].clone()
+        ),
+        (json!(["api", "docs"]), json!(true), json!(false))
+    );
+    let rs = rows(&a.dir).unwrap();
+    assert_eq!(rs[0]["agents"], true);
+    assert!(
+        list_text(&rs).contains("api,docs +agents"),
+        "{}",
+        list_text(&rs)
     );
     let ev: Vec<String> = log(&a.dir, 50)
         .unwrap()
@@ -277,8 +299,25 @@ fn peer_cli_parses() {
     assert!(T::try_parse_from(["t", "add", "--lite", "1.2.3.4", "--host", "x"]).is_ok());
     assert!(
         T::try_parse_from(["t", "scope", "p"]).is_err(),
-        "scope needs --project"
+        "scope needs --project or --agents"
     );
+    let t = T::try_parse_from(["t", "scope", "p", "--agents", "on"]).unwrap();
+    assert!(matches!(
+        t.c,
+        PeerCmd::Scope {
+            agents: Some(true),
+            ..
+        }
+    ));
+    let t = T::try_parse_from(["t", "scope", "p", "--project", "a", "--agents", "off"]).unwrap();
+    assert!(matches!(
+        t.c,
+        PeerCmd::Scope {
+            agents: Some(false),
+            ..
+        }
+    ));
+    assert!(T::try_parse_from(["t", "scope", "p", "--agents", "maybe"]).is_err());
     assert!(T::try_parse_from(["t", "log", "-n", "3"]).is_ok());
     assert!(T::try_parse_from(["t", "rename", "a", "b"]).is_ok());
     assert!(T::try_parse_from(["t", "rename", "a"]).is_err());

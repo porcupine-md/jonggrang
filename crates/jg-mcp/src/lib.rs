@@ -1481,7 +1481,7 @@ fn core_tool_defs() -> Vec<Value> {
         ),
         tool(
             "link_list",
-            "List agents with role, status, current task and context use, then paired servers (peers) with their queued/delivered/refused message counts (a peer's agents are not shared).",
+            "List agents with role, status, current task and context use, then paired servers (peers) with their queued/delivered/refused/expired message counts and, when the peer shares them (`peer scope --agents on` there), its agents as `<agent>@peer` rows (name, role, status, current task id); otherwise `agents: not shared`.",
             json!({}),
             &[],
         ),

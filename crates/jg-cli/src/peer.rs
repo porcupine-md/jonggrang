@@ -6,7 +6,8 @@
 //! - `invite [--mode M] [--project P]… [--expires D] [--lite] [--no-qr] [--yes]`
 //! - `add <ticket|uri> [--code C] [--name N]`, `add --lite ADDR[:PORT] --host ID …`
 //!   (`--grant M` and `--project P` answer "what may it do here" without a prompt)
-//! - `list`, `remove <peer>`, `mode <peer> <mode>`, `scope <peer> --project P…`, `log`
+//! - `list`, `remove <peer>`, `mode <peer> <mode>`,
+//!   `scope <peer> [--project P…] [--agents on|off]`, `log`
 //!
 //! - `offers [--all]`, `accept <peer/id> [--yes]`, `refuse <peer/id> [--reason T]`:
 //!   task offers from peers (phase 2, `peer/tasks.rs`)
@@ -113,12 +114,18 @@ pub enum PeerCmd {
         /// read-only or control.
         mode: String,
     },
-    /// Change which projects here a peer sees (the peer is told).
+    /// Change which projects here a peer sees, and whether it sees our
+    /// agents there (the peer is told).
+    #[command(group(clap::ArgGroup::new("what").required(true).multiple(true).args(["projects", "agents"])))]
     Scope {
         peer: String,
         /// A project name; repeat. Replaces the scope.
-        #[arg(long = "project", value_name = "P", required = true)]
+        #[arg(long = "project", value_name = "P")]
         projects: Vec<String>,
+        /// Share our agents (name, role, status, current task id) in the
+        /// projects of its scope: on or off (default off).
+        #[arg(long, value_name = "on|off", value_parser = parse_on_off)]
+        agents: Option<bool>,
     },
     /// Peer events: pair, connect, messages, refusals, revokes.
     Log {
@@ -276,12 +283,21 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
             });
             Ok(0)
         }
-        PeerCmd::Scope { peer, projects } => {
+        PeerCmd::Scope {
+            peer,
+            projects,
+            agents,
+        } => {
             refuse_agent("scope")?;
-            let v = set_scope(&d, &peer, check_projects(projects)?)?;
+            let projects = if projects.is_empty() {
+                None
+            } else {
+                Some(check_projects(projects)?)
+            };
+            let v = set_scope(&d, &peer, projects, agents)?;
             print(json, &v, || {
                 format!(
-                    "{} now sees: {}",
+                    "{} now sees: {}; our agents: {}",
                     v["name"].as_str().unwrap_or(""),
                     v["projects"]
                         .as_array()
@@ -290,7 +306,12 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
                             .filter_map(Value::as_str)
                             .collect::<Vec<_>>()
                             .join(", "))
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
+                    if v["agents"] == true {
+                        "shared"
+                    } else {
+                        "not shared"
+                    }
                 )
             });
             Ok(0)
@@ -312,6 +333,15 @@ pub fn run(cmd: PeerCmd, json: bool) -> Result<i32> {
         PeerCmd::Offers { .. } | PeerCmd::Accept { .. } | PeerCmd::Refuse { .. } => {
             unreachable!("handled by tasks::run")
         }
+    }
+}
+
+/// `on` / `off` (also true/false, yes/no) for `peer scope --agents`.
+fn parse_on_off(s: &str) -> Result<bool, String> {
+    match s.trim() {
+        "on" | "true" | "yes" => Ok(true),
+        "off" | "false" | "no" => Ok(false),
+        other => Err(format!("{other:?}: on or off")),
     }
 }
 
@@ -812,6 +842,8 @@ fn removing_row(r: &RemovedPeer, daemon: bool) -> Value {
         "received": null,
         "projects": [],
         "received_projects": null,
+        "agents": false,
+        "received_agents": false,
         "transport": r.transport.clone().unwrap_or_else(|| "iroh".into()),
         "online": null,
         "queued": null,
@@ -840,6 +872,8 @@ fn row(p: &Peer, live: Option<&Value>, daemon: bool, now: u64) -> Value {
         "received": p.received,
         "projects": p.projects,
         "received_projects": p.received_projects,
+        "agents": p.agents,
+        "received_agents": p.received_agents,
         "transport": p.transport.clone().unwrap_or_else(|| "iroh".into()),
         "online": live.and_then(|l| l["online"].as_str()),
         "queued": live.and_then(|l| l["queued"].as_u64()),
@@ -876,6 +910,9 @@ fn list_text(rows: &[Value]) -> String {
         if scope.is_empty() {
             scope = "-".into();
         }
+        if r["agents"] == true {
+            scope.push_str(" +agents");
+        }
         if let Some(there) = r["received_projects"].as_array() {
             let there: Vec<&str> = there.iter().filter_map(Value::as_str).collect();
             scope.push_str(&format!(
@@ -886,6 +923,9 @@ fn list_text(rows: &[Value]) -> String {
                     there.join(",")
                 }
             ));
+            if r["received_agents"] == true {
+                scope.push_str(" +agents");
+            }
         }
         if r["state"] != "active" {
             scope.push_str(&format!(" ({})", r["state"].as_str().unwrap_or("")));
@@ -969,28 +1009,51 @@ pub fn set_mode(d: &TunnelDir, query: &str, mode: PeerMode) -> Result<Value> {
     Ok(json!({"id": p.id, "name": p.name, "granted": mode, "was": was, "daemon_notified": live}))
 }
 
-pub fn set_scope(d: &TunnelDir, query: &str, projects: Vec<String>) -> Result<Value> {
-    let (p, was) = PeerStore::update(&peers_path(d), |s| {
+/// Sets a peer's project scope (`None`: kept) and whether it sees our
+/// agents (`None`: kept). The daemon tells the peer (`mode` envelope).
+pub fn set_scope(
+    d: &TunnelDir,
+    query: &str,
+    projects: Option<Vec<String>>,
+    agents: Option<bool>,
+) -> Result<Value> {
+    let (p, was, was_agents) = PeerStore::update(&peers_path(d), |s| {
         let id = s.find(query)?.id.clone();
         let p = s.get_mut(&id).expect("found above");
-        let was = std::mem::replace(&mut p.projects, projects);
-        Ok((p.clone(), was))
+        let was = match projects {
+            Some(ps) => std::mem::replace(&mut p.projects, ps),
+            None => p.projects.clone(),
+        };
+        let was_agents = p.agents;
+        if let Some(a) = agents {
+            p.agents = a;
+        }
+        Ok((p.clone(), was, was_agents))
     })?;
+    let on_off = |b: bool| if b { "on" } else { "off" };
     log_peer(
         d,
         Event::new("scope")
             .device(&p.id)
             .name(&p.name)
             .reason(format!(
-                "projects {} (was {})",
+                "projects {}, agents {} (was {}, agents {})",
                 p.projects.join(","),
-                was.join(",")
+                on_off(p.agents),
+                was.join(","),
+                on_off(was_agents)
             )),
     );
     let live = reload(d);
-    Ok(
-        json!({"id": p.id, "name": p.name, "projects": p.projects, "was": was, "daemon_notified": live}),
-    )
+    Ok(json!({
+        "id": p.id,
+        "name": p.name,
+        "projects": p.projects,
+        "agents": p.agents,
+        "was": was,
+        "was_agents": was_agents,
+        "daemon_notified": live,
+    }))
 }
 
 /// The last `n` peer events of `tunnel.log`.

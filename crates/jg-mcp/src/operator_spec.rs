@@ -428,8 +428,8 @@ fn host_docs() -> Vec<ToolDoc> {
     };
     vec![
         d("peer_list",
-          "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.",
-          r#"[{"name": "box", "id": "ab12…", "granted": "read-only", "received": "control", "projects": ["app"], "received_projects": ["api"], "transport": "iroh", "online": "iroh", "queued": 0, "daemon": true, "state": "active", "added": 1798723244, "expires": null}]"#),
+          "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.",
+          r#"[{"name": "box", "id": "ab12…", "granted": "read-only", "received": "control", "projects": ["app"], "received_projects": ["api"], "agents": false, "received_agents": true, "transport": "iroh", "online": "iroh", "queued": 0, "daemon": true, "state": "active", "added": 1798723244, "expires": null}]"#),
         d("peer_status",
           "`{project, peers}`: `peers` as `jonggrang status --peers --json` prints it: per peer its board (tasks, approvals; agents only if shared) within the scope it gives us, the proxy tasks delegated to it, or offline with when it was last seen and what is queued.",
           r#"{"project": "/home/me/code/app", "peers": []}"#),
@@ -471,7 +471,7 @@ pub const FEATURES: &[(&str, &str, &str, &str)] = &[
     ("Events and history", "operator-mcp.md", "events_wait, events_history, events/subscribe", ""),
     ("Files and git", "files-and-git.md", "diff, files_read, files_list, grep, git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, git_branch_switch", ""),
     ("Host info", "operator-mcp.md", "host_info", ""),
-    ("Peers (server-to-server)", "peers.md", "peer_list, peer_status", "Pairing (peer invite, peer add), peer mode, scope, rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own."),
+    ("Peers (server-to-server)", "peers.md", "peer_list, peer_status", "Pairing (peer invite, peer add), peer mode, scope (projects and agent sharing, `peer scope --agents`), rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own."),
     ("Tunnel and paired devices", "tunnel.md", "tunnel_status, tunnel_devices", "tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel."),
     ("Port forwarding, file copy, ssh", "tunnel.md", "tunnel streams (protocol.md), not operator tools", "tunnel forward, cp and connect are client-side commands over their own streams; there is nothing on the host to list."),
     ("Autostart at login", "sessions.md", "autostart_status", "autostart enable and disable install a user service on the host: done by the user there."),

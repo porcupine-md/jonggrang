@@ -17,6 +17,8 @@ fn row(id: &str, name: &str, granted: PeerMode) -> Peer {
         expires: None,
         revoked_by_peer: false,
         received_projects: None,
+        agents: false,
+        received_agents: false,
     }
 }
 
@@ -52,6 +54,8 @@ impl Inbox for RecInbox {
             "tasks": [{"id": "t1", "title": project, "status": "running",
                        "assignee": "worker-1", "goal": "secret"}],
             "leases": [{"glob": "src/**"}],
+            "agents": [{"name": "worker-1", "role": "worker", "status": "working",
+                        "task": "t1", "pane": "secret pane output", "context": 0.5}],
         }))
     }
 }
@@ -983,6 +987,7 @@ async fn the_hello_carries_the_grant() {
         Grant {
             mode: PeerMode::Control,
             projects: vec!["api".into()],
+            agents: false,
         },
         "bad project names are dropped"
     );
@@ -1012,6 +1017,7 @@ async fn a_mode_envelope_updates_the_grant_not_the_inbox() {
     let g = Grant {
         mode: PeerMode::Control,
         projects: vec!["web".into()],
+        agents: true,
     };
     a.outbox.push("host-b", g.envelope()).unwrap();
     a.outbox.wake.notify_waiters();
@@ -1027,9 +1033,10 @@ async fn a_mode_envelope_updates_the_grant_not_the_inbox() {
 #[test]
 fn grant_matches_received() {
     let mut p = row("x", "x", PeerMode::ReadOnly);
-    let g = Grant {
+    let mut g = Grant {
         mode: PeerMode::ReadOnly,
         projects: vec!["api".into()],
+        agents: false,
     };
     assert!(!g.matches_received(&p), "unknown scope is not a match");
     p.received_projects = Some(vec!["api".into()]);
@@ -1039,6 +1046,64 @@ fn grant_matches_received() {
     let e = g.envelope();
     assert_eq!(e.kind, MODE_ENVELOPE);
     assert_eq!(serde_json::from_str::<Grant>(&e.body).unwrap(), g);
+    // Agent sharing is part of the grant.
+    g.agents = true;
+    assert!(!g.matches_received(&p));
+    g.apply_received(&mut p);
+    assert!(p.received_agents && g.matches_received(&p));
+    assert_eq!(p.received_projects, Some(vec!["api".to_string()]));
+}
+
+/// A grant from a build before agent sharing has no `agents` field: it
+/// reads as not shared, and ours leaves it out while off, so an older
+/// peer sees exactly the grant it knows.
+#[test]
+fn an_older_grant_means_agents_not_shared() {
+    let old: Grant = serde_json::from_str(r#"{"mode":"control","projects":["api"]}"#).unwrap();
+    assert!(!old.agents);
+    let mut p = row("x", "x", PeerMode::ReadOnly);
+    p.received_agents = true;
+    old.apply_received(&mut p);
+    assert!(!p.received_agents, "an older peer's grant turns it off");
+    let off = serde_json::to_string(&Grant::of(&row("y", "y", PeerMode::ReadOnly))).unwrap();
+    assert!(!off.contains("agents"), "{off}");
+    let mut on = row("y", "y", PeerMode::ReadOnly);
+    on.agents = true;
+    assert!(serde_json::to_string(&Grant::of(&on))
+        .unwrap()
+        .contains(r#""agents":true"#));
+    // An older peers.json row: not shared either way.
+    let p: Peer = serde_json::from_str(
+        r#"{"id":"x","name":"x","granted":"read-only","received":"read-only","added":0}"#,
+    )
+    .unwrap();
+    assert!(!p.agents && !p.received_agents);
+}
+
+#[tokio::test]
+async fn shared_agents_ride_the_board_and_the_hello() {
+    let (a, mut b) = pair();
+    b.other.agents = true; // b shares its agents with a
+    let (_ca, _ea, _cb, _eb) = link(&a, &b);
+    until("a hears b's grant", || !a.grants.lock().unwrap().is_empty()).await;
+    assert!(a.grants.lock().unwrap()[0].agents);
+    until("b hears a's grant", || !b.grants.lock().unwrap().is_empty()).await;
+    assert!(!b.grants.lock().unwrap()[0].agents, "off by default");
+    until("link up", || a.state.link_has("board") == Some(true)).await;
+    let all = a.state.board("", Duration::from_secs(5)).await.unwrap();
+    let board = &all["boards"][0];
+    assert_eq!(board["agents_shared"], true);
+    assert_eq!(
+        board["agents"],
+        serde_json::json!([{"name": "worker-1", "role": "worker", "status": "working", "task": "t1"}])
+    );
+    let text = all.to_string();
+    for hidden in ["secret pane output", "secret", "src/**", "context"] {
+        assert!(!text.contains(hidden), "{hidden} leaked: {text}");
+    }
+    // b does not see a's agents.
+    let back = b.state.board("api", Duration::from_secs(5)).await.unwrap();
+    assert!(back.get("agents").is_none(), "{back}");
 }
 
 #[test]

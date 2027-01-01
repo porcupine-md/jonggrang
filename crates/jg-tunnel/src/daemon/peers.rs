@@ -143,6 +143,15 @@ fn peer_name_from(text: &str, fallback: &str) -> String {
 }
 
 /// Projects as `a,b`, or `no projects`.
+/// `, agents shared` when `on`, else nothing (log text).
+fn agents_text(on: bool) -> &'static str {
+    if on {
+        ", agents shared"
+    } else {
+        ""
+    }
+}
+
 fn scope_text(ps: &[String]) -> String {
     if ps.is_empty() {
         "no projects".into()
@@ -324,6 +333,7 @@ fn clean_projects(v: Vec<String>) -> Vec<String> {
     Grant {
         mode: PeerMode::ReadOnly,
         projects: v,
+        agents: false,
     }
     .cleaned()
     .projects
@@ -448,6 +458,8 @@ pub(crate) async fn host_pair<R, W>(
         expires: expires_at,
         revoked_by_peer: false,
         received_projects: grant.projects.map(clean_projects),
+        agents: false,
+        received_agents: false,
     };
     let saved = PeerStore::update(&peers_path(&d.inner.cfg.dir), |s| s.upsert(peer));
     let reply = match saved {
@@ -589,6 +601,8 @@ where
         expires: reply.expires,
         revoked_by_peer: false,
         received_projects: reply.projects.map(clean_projects),
+        agents: false,
+        received_agents: false,
     };
     PeerStore::update(peers, |s| s.upsert(peer.clone()))?;
     Ok(peer)
@@ -779,11 +793,12 @@ impl Daemon {
                         .name(&p.name)
                         .kind("peer")
                         .reason(format!(
-                            "{} seq {}: told it may {} on {}",
+                            "{} seq {}: told it may {} on {}{}",
                             e.id,
                             e.seq,
                             p.granted,
-                            scope_text(&p.projects)
+                            scope_text(&p.projects),
+                            agents_text(p.agents)
                         )),
                 ),
                 Err(e) => self.log(
@@ -798,24 +813,23 @@ impl Daemon {
     }
 
     /// The peer `p` told us what it lets us do there (`g`): saves it as
-    /// `received` / `received_projects` and logs `mode_changed` when it
+    /// `received` / `received_projects` / `received_agents` and logs `mode_changed` when it
     /// differs from what `peers.json` says.
     pub(crate) fn peer_granted(&self, id: &str, g: &Grant) {
         let changed = PeerStore::update(&self.peers_file(), |s| {
             Ok(match s.get_mut(id) {
                 Some(p) if !g.matches_received(p) => {
-                    let was = (p.received, p.received_projects.clone());
-                    p.received = g.mode;
-                    p.received_projects = Some(g.projects.clone());
+                    let was = (p.received, p.received_projects.clone(), p.received_agents);
+                    g.apply_received(p);
                     Some((p.name.clone(), was))
                 }
                 _ => None,
             })
         });
-        if let Ok(Some((name, (mode, projects)))) = changed {
+        if let Ok(Some((name, (mode, projects, agents)))) = changed {
             let _ = self.reload_peers();
             let was = match projects {
-                Some(ps) => format!("{mode} on {}", scope_text(&ps)),
+                Some(ps) => format!("{mode} on {}{}", scope_text(&ps), agents_text(agents)),
                 None => mode.to_string(),
             };
             self.log(
@@ -824,9 +838,10 @@ impl Daemon {
                     .name(name)
                     .kind("peer")
                     .reason(format!(
-                        "it now lets us {} on {} (was {was})",
+                        "it now lets us {} on {}{} (was {was})",
                         g.mode,
-                        scope_text(&g.projects)
+                        scope_text(&g.projects),
+                        agents_text(g.agents)
                     )),
             );
         }

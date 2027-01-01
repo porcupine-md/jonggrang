@@ -332,14 +332,23 @@ fn board_text(o: &mut String, b: &Value) {
             let names = ags
                 .iter()
                 .map(|a| {
-                    format!(
-                        "{} ({})",
-                        a["name"].as_str().unwrap_or("?"),
-                        a["status"].as_str().unwrap_or("?")
-                    )
+                    let mut what = vec![a["role"].as_str(), a["status"].as_str()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if let Some(t) = a["task"].as_str() {
+                        what.push_str(&format!(" {t}"));
+                    }
+                    format!("{} ({what})", a["name"].as_str().unwrap_or("?"))
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
+            let names = if names.is_empty() {
+                "none".into()
+            } else {
+                names
+            };
             o.push_str(&format!("       {}\n", muted(&format!("agents: {names}"))));
         }
         None => o.push_str(&format!("       {}\n", muted("agents: not shared"))),

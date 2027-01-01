@@ -195,6 +195,68 @@ fn link_list_shows_peers_with_counts_not_their_agents() {
     assert_eq!(gone["status"], "expired or revoked");
 }
 
+/// A peer that shares its agents (`received_agents` in peers.json): its
+/// agents come as `<agent>@peer` rows, read over the tunnel daemon's
+/// `peer_board` (a fake daemon here); no daemon: why not.
+#[test]
+fn link_list_shows_a_sharing_peers_agents() {
+    use std::io::{BufRead, BufReader, Write};
+    let s = sandbox();
+    let dir = s._d.path().to_path_buf();
+    std::fs::write(
+        dir.join("peers.json"),
+        r#"{"peers":[
+          {"id":"aaaa1111bbbb","name":"lab","granted":"read-only","received":"read-only","added":1,"projects":["proj"],"received_agents":true}]}"#,
+    )
+    .unwrap();
+    let i = FakeInbox::default();
+    let lab = |t: &str| -> Value {
+        let v: Value = serde_json::from_str(t).unwrap();
+        v.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["peer"] == "lab")
+            .cloned()
+            .unwrap()
+    };
+    let (t, _) = call("link_list", json!({}), &worker(), &s.ledger, &i);
+    assert_eq!(
+        lab(&t)["agents"],
+        "unavailable: the tunnel daemon is not running here"
+    );
+
+    let listener = std::os::unix::net::UnixListener::bind(dir.join("ctl.sock")).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let (c, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(c.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let req: Value = serde_json::from_str(&line).unwrap();
+        let answer = json!({"board": {"boards": [{"project": "api", "agents_shared": true,
+            "agents": [{"name": "worker-1", "role": "worker", "status": "working", "task": "t3"},
+                       {"name": "lead", "role": "lead", "status": "idle", "task": null}]}]}});
+        (&c).write_all(format!("{answer}\n").as_bytes()).unwrap();
+        req
+    });
+    let (t, err) = call("link_list", json!({}), &worker(), &s.ledger, &i);
+    assert!(!err, "{t}");
+    let req = daemon.join().unwrap();
+    assert_eq!(
+        (&req["op"], &req["peer"], &req["project"]),
+        (&json!("peer_board"), &json!("aaaa1111bbbb"), &json!(""))
+    );
+    assert_eq!(
+        lab(&t)["agents"],
+        json!([
+            {"name": "worker-1", "address": "worker-1@lab", "project": "api",
+             "role": "worker", "status": "working", "task": "t3"},
+            {"name": "lead", "address": "lead@lab", "project": "api",
+             "role": "lead", "status": "idle", "task": null},
+        ])
+    );
+}
+
 #[test]
 fn task_add_to_a_peer_board_needs_control_and_makes_a_proxy() {
     let s = sandbox();

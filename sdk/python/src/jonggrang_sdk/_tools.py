@@ -1772,9 +1772,11 @@ class AsyncTools:
 
         Returns: The `jonggrang peer list --json` array: one row per paired peer (name,
         id, granted and received mode, projects = the project names shared with it,
-        received_projects = those it shares with us, transport, online, queued, state,
-        added, expires). An operator limited to some projects or sessions sees only
-        those project names in both lists, and no peer that shares none of them.
+        received_projects = those it shares with us, agents = whether we share our
+        agents with it, received_agents = whether it shares its agents with us,
+        transport, online, queued, state, added, expires). An operator limited to some
+        projects or sessions sees only those project names in both lists, and no peer
+        that shares none of them.
 
         Modes: read-only, control, full.
         """
@@ -3308,9 +3310,11 @@ class SyncTools:
 
         Returns: The `jonggrang peer list --json` array: one row per paired peer (name,
         id, granted and received mode, projects = the project names shared with it,
-        received_projects = those it shares with us, transport, online, queued, state,
-        added, expires). An operator limited to some projects or sessions sees only
-        those project names in both lists, and no peer that shares none of them.
+        received_projects = those it shares with us, agents = whether we share our
+        agents with it, received_agents = whether it shares its agents with us,
+        transport, online, queued, state, added, expires). An operator limited to some
+        projects or sessions sees only those project names in both lists, and no peer
+        that shares none of them.
 
         Modes: read-only, control, full.
         """

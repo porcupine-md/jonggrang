@@ -321,7 +321,7 @@
         "api": "peer_list, peer_status",
         "docs": "peers.md",
         "feature": "Peers (server-to-server)",
-        "local_only": "Pairing (peer invite, peer add), peer mode, scope, rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own."
+        "local_only": "Pairing (peer invite, peer add), peer mode, scope (projects and agent sharing, `peer scope --agents`), rename and remove: pairing needs a human on each side and the mode grants authority, so a remote client must not raise its own."
       },
       {
         "api": "tunnel_status, tunnel_devices",
@@ -4326,10 +4326,11 @@
         "name": "peer_list",
         "result": {
           "content": "json",
-          "description": "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.",
+          "description": "The `jonggrang peer list --json` array: one row per paired peer (name, id, granted and received mode, projects = the project names shared with it, received_projects = those it shares with us, agents = whether we share our agents with it, received_agents = whether it shares its agents with us, transport, online, queued, state, added, expires). An operator limited to some projects or sessions sees only those project names in both lists, and no peer that shares none of them.",
           "example": [
             {
               "added": 1798723244,
+              "agents": false,
               "daemon": true,
               "expires": null,
               "granted": "read-only",
@@ -4341,6 +4342,7 @@
               ],
               "queued": 0,
               "received": "control",
+              "received_agents": true,
               "received_projects": [
                 "api"
               ],
