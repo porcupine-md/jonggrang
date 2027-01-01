@@ -212,9 +212,9 @@
         "source": "ledger"
       },
       {
-        "fields": "project, seq, at, agent, data: {state, from, since, detail: {text?, answer_keys}}",
+        "fields": "project, seq, at, agent, data: {state, from, since, detail: {text?, kind?, tool?, target?, options?, options_source?, dialog?, answer_keys}}",
         "kind": "agent.state",
-        "notes": "An agent's state changed (working, needs_input, idle, blocked, failed), from its harness hooks; team_status shows the same state. from is null for the first report.",
+        "notes": "An agent's state changed (working, needs_input, idle, blocked, failed), from its harness hooks or from the board's pane scan; team_status shows the same state. from is null for the first report. detail carries the needs_input fields team_status shows: kind (permission, question or trust_folder), tool and target of the pending tool call, options [{key, label}] with options_source pane or fallback, dialog (a blocking startup dialog on the pane: trust, bypass or mcp); answer_keys is deprecated, derived from options. A pane-scan update (options read from the pane, or a startup dialog appearing or clearing) is also an agent.state event, not only hook reports.",
         "source": "ledger"
       },
       {
