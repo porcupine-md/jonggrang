@@ -21,8 +21,9 @@ assets from GitHub Releases.
    `sdk/python/pyproject.toml`, `__version__` in
    `sdk/python/src/jonggrang_sdk/operator.py`) and the ESP32 firmware
    (`sdk/esp32-iroh/Cargo.toml`, its own workspace: update the
-   `esp32-iroh`, `jonggrang-sdk`, `jonggrang-sdk-core` and `jg-tunnel`
-   versions in `sdk/esp32-iroh/Cargo.lock` too). Leave the operator
+   `esp32-iroh`, `jg-hook`, `jg-proto`, `jg-tunnel`, `jonggrang-sdk` and
+   `jonggrang-sdk-core` versions in `sdk/esp32-iroh/Cargo.lock` by hand
+   too: an offline `cargo update` there downgrades unrelated crates). Leave the operator
    protocol version alone.
 2. Add the version's entry to [CHANGELOG.md](../CHANGELOG.md) (Keep a
    Changelog style: Added / Changed / Removed / Fixed, user-facing changes

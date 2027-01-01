@@ -7,6 +7,105 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.49.0] - 2027-01-01
+
+Peers are complete ([Peers](docs/peers.md), status: complete): a revoke
+now reaches a peer that is offline, undelivered envelopes expire, agents
+can be shared with a peer, the board has a peers view, and peer state is
+in the operator API and every SDK. The operator protocol version did not
+change: the new tools and fields are additions.
+
+### Added
+
+- Peers: `jonggrang peer scope <peer> --agents on|off` (default off) lets
+  that peer see, for the projects in its scope, our agents' names, roles,
+  status and current task id (no titles or pane output beyond what its
+  board scope already allows). It syncs live like mode and scope (hello
+  and `mode` envelope; `mode_changed` in `peer log`) and is served through
+  the existing board-read limit (30 a minute per peer). On the other side,
+  `link_list` and `jonggrang link list` show `<agent>@peer` rows,
+  `jonggrang status --peers` shows their role, status and task, and `peer
+  list` shows `+agents` (JSON `agents` / `received_agents`). A peer on an
+  older build reads as not sharing.
+- Peers: undelivered outbox envelopes expire after `peers.outbox_expiry`
+  in `jonggrang.yaml` (default `7d`; forms such as `12h`, `90m`, `2w`,
+  `1h30m`; `0` or `never` turns it off). An expired row is marked
+  `expired` (event `peer.expired`) and the sender gets a message from
+  `jonggrang` naming the message or task offer and the peer. An expired
+  task offer ends its proxy task as blocked ("offer expired: <peer> was
+  unreachable for …"), so a `task_wait` on it wakes. `link_list` (MCP and
+  CLI) gains an `expired` count. The tunnel daemon sweeps at most once a
+  minute. New page [Project config keys](docs/config.md).
+- Board: a read-only **peers** view (`p`, rebindable as the `peers`
+  action in `[board.keys]`; key and hint only when this server has a
+  peer): one row per peer (mode, transport, online, queued/expired,
+  state, scope, shared agents), proxy tasks to and from peers, and the
+  last 12 `peer log` lines. See [Keybindings](docs/keybindings.md#peers-view).
+- Operator API: `peer_log {limit, offset}` and `link_list {project}`
+  (read-only), and `link_send {to: "name@peer", message}` (control; peer
+  addresses only, local agents are refused). `peer_list` takes an
+  optional `project` and then adds that project's message counts
+  (queued/delivered/refused/expired) and the peer's shared agents. A
+  project-scoped operator sees only peers that share one of its projects,
+  in all four tools. In every SDK (Rust, C, TypeScript, Python).
+- e2e scenario `peers-lifecycle`: agent sharing on/off, operator
+  `peer_list`/`peer_log`, outbox expiry (jonggrang notice, proxy blocked)
+  and a revoke delivered to an offline peer by the retry loop.
+
+### Changed
+
+- Peers: `peer remove` of a peer that is offline now reaches it. The
+  removed peer keeps a pending revoke with its last known addresses; the
+  tunnel daemon dials it (iroh, then lite) and delivers the revoke,
+  retrying from 30 s, doubling up to 1 h, until the peer acks or 7 days
+  pass. The peer applies it as it would over a live link (`revoked by
+  peer`, its outbox for us dropped, waiting senders told). Until then our
+  `peer list` shows `removing (revoke pending)`; `peer log` records
+  `revoke_sent`, `revoke_retry`, `revoke_acked` and `revoke_gave_up`.
+  Pairing the same peer again cancels the pending revoke. Rows removed by
+  older builds are never dialed.
+- Peer trust changes (`peer mode`, `peer scope`, `peer scope --agents`)
+  are listed as never remote in the API's "Feature → API" table, with
+  pairing and revoke: they set what another server may do here.
+- Changing agent sharing closes and reconnects the live link, as a scope
+  change does.
+
+### Fixed
+
+- Peers: a refused envelope's `refused` status and the `jonggrang`
+  refusal message to the sender are now written in one transaction, so a
+  reader that sees `refused` also sees the notice (a macOS CI flake).
+- macOS: `jonggrang clean`'s automatic prune skipped whenever any
+  cargo or rustc ran on the machine (for example the test runner); it now
+  counts only processes of this project (cwd via one batched `lsof`, or
+  a command line naming the project), stays fail-safe when there is no
+  `lsof`, and the skip reason says what it saw (e.g. `cargo 42 (cwd
+  /x)`). This fix is in the v0.48.0 tag but was missing from its notes.
+- Tests: the peer tasks test waited for a proxy's status but not its
+  result, and the tunnel tests could fail to spawn `jonggrang` while a
+  concurrent build relinked it (also in the v0.48.0 tag).
+
+### Docs
+
+- [Peers](docs/peers.md): status complete, a "What shipped" section, the
+  remaining items framed as open design questions, the client decision
+  (browser and SDK clients read peer state and message peers' agents,
+  but never pair, revoke or change trust).
+- [Release](docs/release.md): the ESP32 lockfile step names all six
+  packages to bump by hand.
+
+### Known limits
+
+- The revoke retry backoff has no config knob; `peers-lifecycle` waits
+  for the real first retry (about 2 minutes in all).
+- An envelope can go out up to a minute past its expiry (counts already
+  report it as expired). Without a running tunnel daemon, rows are only
+  counted as expired, not marked, and no notice is sent. Reply envelopes
+  jonggrang itself queued get no notice when they expire.
+- `link_list` reads shared agents live: up to about 5 s per sharing peer
+  that does not answer. Quitting the board can wait for one such read.
+- A scoped operator never sees a `removing (revoke pending)` row.
+
 ## [0.48.0] - 2026-12-31
 
 The operator protocol version did not change: the new pane stream, frame
@@ -1651,6 +1750,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.49.0]: https://github.com/porcupine-md/jonggrang/compare/v0.48.0...v0.49.0
 [0.48.0]: https://github.com/porcupine-md/jonggrang/compare/v0.47.0...v0.48.0
 [0.47.0]: https://github.com/porcupine-md/jonggrang/compare/v0.46.0...v0.47.0
 [0.46.0]: https://github.com/porcupine-md/jonggrang/compare/v0.45.0...v0.46.0

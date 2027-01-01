@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "esp32-iroh"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "embuild",
  "env_logger",
@@ -2219,7 +2219,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jg-hook"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "globset",
  "jg-proto",
@@ -2230,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "jg-proto"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2239,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "jg-tunnel"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -2329,7 +2329,7 @@ dependencies = [
 
 [[package]]
 name = "jonggrang-sdk"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "jonggrang-sdk-core"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",

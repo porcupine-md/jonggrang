@@ -32,7 +32,7 @@ export interface PairOptions {
 }
 
 /** SDK version, sent as `clientInfo.version`. */
-export const SDK_VERSION = "0.48.0";
+export const SDK_VERSION = "0.49.0";
 
 export interface ClientOptions {
   /** `clientInfo.name` in `initialize`: shown in the host's confirm prompts and log. */
