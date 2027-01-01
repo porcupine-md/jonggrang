@@ -2136,6 +2136,10 @@ export interface HarnessInfo {
    * true, false or "unknown".
    */
   logged_in: boolean | string;
+  /**
+   * What decided logged_in.
+   */
+  logged_in_source: string;
 }
 
 /**
@@ -2826,7 +2830,7 @@ export abstract class ToolMethods {
    * The host this operator runs on: host name, jonggrang version and binary path, OS and architecture, system uptime, the agent harnesses (installed, logged in; harness_status has more), and (control and full mode) the names of the tunnel devices paired with it.
    *
    * Tool `host_info`; modes: read-only, control, full.
-   * @returns `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+   * @returns `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in, logged_in_source}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
    */
   hostInfo(args?: HostInfoArgs, opts?: CallOptions): Promise<HostInfo> {
     return this.callTool("host_info", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<HostInfo>;
@@ -3546,7 +3550,7 @@ export abstract class ToolMethods {
    * The agent harnesses on the host (claude, codex, pi, opencode): installed, path, version and whether it is logged in, decided only from the presence of its credential file or keychain entry (never its contents).
    *
    * Tool `harness_status`; modes: read-only, control, full.
-   * @returns `{harnesses: [{harness, installed, path, version, logged_in, how, transcript}]}` for claude, codex, pi and opencode: path on $PATH or null; version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes; null when it fails); logged_in true, false or "unknown", decided only from the presence of the harness's credential file (claude `~/.claude/.credentials.json` or Claude Code's macOS keychain entry, codex `~/.codex/auth.json`, pi `~/.pi/agent/auth.json`, opencode `~/.local/share/opencode/auth.json`; contents are never read; without one: false for claude and codex, "unknown" for pi and opencode, which may use API keys from the environment); how: what decided it; transcript: agent_transcript can read its log.
+   * @returns `{harnesses: [{harness, installed, path, version, logged_in, logged_in_source, how, transcript}]}` for claude, codex, pi and opencode: path on $PATH or null; version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes; null when it fails); logged_in true, false or "unknown", a local guess (no network call) from the harness's credential file and the provider API-key variables it reads: claude `~/.claude/.credentials.json`, Claude Code's macOS keychain entry, or ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_OAUTH_TOKEN; codex `~/.codex/auth.json` holding a token or API key, or OPENAI_API_KEY / CODEX_API_KEY; pi `~/.pi/agent/auth.json` with a provider, or a provider key variable pi reads; opencode `~/.local/share/opencode/auth.json` with a provider, or a provider key variable opencode reads. The credential file wins over the environment; nothing found: false. "unknown": a credential file that is not readable JSON, or (no provider found) a pi models.json or opencode global config that may hold keys and is not inspected. Secret values are never returned or logged: only presence is checked. logged_in_source: what decided it, credential_file, env, none or unknown; how: that file or variable name (never a value); transcript: agent_transcript can read its log.
    */
   harnessStatus(args?: HarnessStatusArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("harness_status", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

@@ -835,9 +835,12 @@ For a client that shows agents live (the desktop app):
   ([Panes in other sessions](#panes-in-other-sessions)).
 - `harness_status` (read-only; summarised in `host_info.harnesses`): per
   harness installed, path, version (`--version`, 5 s timeout, cached 10
-  minutes) and `logged_in` (true, false or "unknown"), decided only from the
-  presence of the harness's credential file or keychain entry. Contents are
-  never read, returned or logged.
+  minutes), `logged_in` (true, false or "unknown") and `logged_in_source`
+  (`credential_file`, `env`, `none` or `unknown`). This is a local guess,
+  made without a network call, from the harness's credential file (or
+  keychain entry) and the provider API-key variables it reads. Only
+  presence is checked: secret values are never returned or logged. Details
+  per harness: [Login status](teams.md#login-status).
 
 ### Lease requests and task detail
 

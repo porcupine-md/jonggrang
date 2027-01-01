@@ -600,6 +600,12 @@ fn harness_status_reports_every_harness_without_reading_credentials() {
             "{h}"
         );
         assert!(h["how"].is_string());
+        let src = h["logged_in_source"].as_str().unwrap();
+        assert!(
+            ["credential_file", "env", "none", "unknown"].contains(&src),
+            "{h}"
+        );
+        assert_eq!(h["logged_in"] == "unknown", src == "unknown", "{h}");
         assert_eq!(h["path"].is_null(), h["installed"] == false, "{h}");
     }
     assert_eq!(hs[0]["transcript"], true);

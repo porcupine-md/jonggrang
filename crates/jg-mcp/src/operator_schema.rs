@@ -76,6 +76,11 @@ fn harness_info() -> Value {
                 json!({"type": ["boolean", "string"], "description": "true, false or \"unknown\"."}),
                 true,
             ),
+            (
+                "logged_in_source",
+                json!({"type": "string", "enum": ["credential_file", "env", "none", "unknown"], "description": "What decided logged_in."}),
+                true,
+            ),
         ],
     )
 }

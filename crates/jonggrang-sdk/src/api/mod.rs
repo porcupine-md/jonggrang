@@ -917,7 +917,11 @@ pub struct HarnessInfo {
     /// `true`, `false` or `"unknown"`.
     #[serde(default)]
     pub logged_in: Value,
-    /// What decided `logged_in`.
+    /// What decided `logged_in`: `credential_file`, `env`, `none` or
+    /// `unknown` (`None` from an older host).
+    #[serde(default)]
+    pub logged_in_source: Option<String>,
+    /// What decided `logged_in`, for people (a path or variable name).
     #[serde(default)]
     pub how: Option<String>,
     /// agent_transcript can read its log.

@@ -238,6 +238,10 @@ fn typed_results_carry_the_spec_example_fields() {
     let h = api::HarnessStatusArgs::decode(example("harness_status")).unwrap();
     assert_eq!(h.harnesses[0].harness, "claude");
     assert_eq!(h.harnesses[0].logged_in, serde_json::json!(true));
+    assert_eq!(
+        h.harnesses[0].logged_in_source.as_deref(),
+        Some("credential_file")
+    );
     let r = api::TaskRetryArgs::decode(example("task_retry")).unwrap();
     assert_eq!(r.status.as_deref(), Some("queued"));
     let t = api::TeamGetArgs::decode(example("team_get")).unwrap();

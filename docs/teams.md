@@ -761,6 +761,33 @@ then project files (a last resort for a harness that takes neither). The
 launch uses the first that works. Project files left by an older jonggrang
 win over all of them until `up` removes them.
 
+### Login status
+
+The operator API's `harness_status` (and `host_info.harnesses`) reports
+`logged_in` (`true`, `false` or `"unknown"`) for claude, codex, pi and
+opencode, with `logged_in_source`: `credential_file`, `env`, `none` or
+`unknown`. It is a cheap local guess: no network call, no login attempt.
+A credential file is parsed only to see whether an entry is present and
+non-empty, and an environment variable only to see whether it is set.
+Secret values are never returned, printed or logged. `how` names the file
+or the variable, never its value.
+
+| Harness | Logged in when | Env variables checked |
+|---|---|---|
+| claude | `~/.claude/.credentials.json` exists (or in `$CLAUDE_CONFIG_DIR`), or on macOS the keychain entry `Claude Code-credentials` | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` |
+| codex | `~/.codex/auth.json` (or in `$CODEX_HOME`) holds a token or an `OPENAI_API_KEY` | `OPENAI_API_KEY`, `CODEX_API_KEY` |
+| pi | `~/.pi/agent/auth.json` (or in `$PI_CODING_AGENT_DIR`) has at least one provider | the provider keys pi reads: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `XAI_API_KEY`, `ZAI_API_KEY` … |
+| opencode | `~/.local/share/opencode/auth.json` (or under `$XDG_DATA_HOME`) has at least one provider | the provider keys opencode reads: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GITHUB_TOKEN` … |
+
+The credential file wins over the environment. Nothing found gives `false`
+(`none`). `"unknown"` means jonggrang cannot tell: a codex, pi or opencode
+credential file that is not readable JSON, or, with no provider found, a pi
+`models.json` or an opencode global config
+(`~/.config/opencode/opencode.json[c]`) that may set provider keys inline.
+jonggrang does not inspect those files. The environment checked is the one of the
+jonggrang process that answers, usually the same shell the agents start
+from.
+
 ### Antigravity CLI (`agy`)
 
 Antigravity loads hooks and MCP servers only from `~/.gemini/config/` and

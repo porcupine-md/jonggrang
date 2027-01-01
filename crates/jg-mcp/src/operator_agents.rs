@@ -328,88 +328,17 @@ fn run_version(bin: &Path) -> Option<String> {
     Some(line.chars().take(120).collect())
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-}
-
-fn env_dir(key: &str) -> Option<PathBuf> {
-    std::env::var_os(key)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-/// Where a harness keeps its login: the credential files to look for (only
-/// their presence is checked).
-pub(crate) fn credential_files(harness: &str) -> Vec<PathBuf> {
-    let h = home();
-    match harness {
-        "claude" => {
-            let dir = env_dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| h.join(".claude"));
-            vec![dir.join(".credentials.json")]
-        }
-        "codex" => {
-            let dir = env_dir("CODEX_HOME").unwrap_or_else(|| h.join(".codex"));
-            vec![dir.join("auth.json")]
-        }
-        "pi" => {
-            let dir = env_dir("PI_CODING_AGENT_DIR").unwrap_or_else(|| h.join(".pi").join("agent"));
-            vec![dir.join("auth.json")]
-        }
-        "opencode" => {
-            let data = env_dir("XDG_DATA_HOME").unwrap_or_else(|| h.join(".local").join("share"));
-            vec![data.join("opencode").join("auth.json")]
-        }
-        _ => vec![],
-    }
-}
-
-/// macOS: is there a keychain entry named `service`? Asks `security`
-/// without `-w`, so the secret is never printed; its output is dropped.
-fn keychain_has(service: &str) -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    std::process::Command::new("security")
-        .args(["find-generic-password", "-s", service])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// (logged_in, how) from presence only. Without a credential file: false
-/// for claude and codex (their login lives there or in the keychain),
-/// "unknown" for pi and opencode (they may use provider keys from the
-/// environment, which is not inspected).
-pub(crate) fn login(harness: &str) -> (Value, String) {
-    if let Some(f) = credential_files(harness).into_iter().find(|f| f.is_file()) {
-        return (json!(true), format!("credential file {}", f.display()));
-    }
-    if harness == "claude" && keychain_has("Claude Code-credentials") {
-        return (
-            json!(true),
-            "keychain entry \"Claude Code-credentials\"".into(),
-        );
-    }
-    let files: Vec<String> = credential_files(harness)
-        .iter()
-        .map(|f| f.display().to_string())
-        .collect();
-    match harness {
-        "claude" | "codex" => (
-            json!(false),
-            format!("no credential file ({})", files.join(", ")),
+/// (logged_in, logged_in_source, how): jg_hook's local guess
+/// ([`jg_hook::harness::login`]): credential files and provider key
+/// variables, presence only; secret values are never read out.
+pub(crate) fn login(harness: &str) -> (Value, &'static str, String) {
+    match jg_hook::harness::login::login_status(harness) {
+        Some(l) => (
+            l.logged_in.map_or(json!("unknown"), |b| json!(b)),
+            l.source.as_str(),
+            l.how,
         ),
-        _ => (
-            json!("unknown"),
-            format!(
-                "no credential file ({}); it may use API keys from the environment",
-                files.join(", ")
-            ),
-        ),
+        None => (json!("unknown"), "unknown", "no login check".into()),
     }
 }
 
@@ -420,8 +349,13 @@ pub(crate) fn harness_status(full: bool) -> Vec<Value> {
         .iter()
         .map(|h| {
             let path = which(h);
-            let (logged_in, how) = login(h);
-            let mut v = json!({"harness": h, "installed": path.is_some(), "logged_in": logged_in});
+            let (logged_in, source, how) = login(h);
+            let mut v = json!({
+                "harness": h,
+                "installed": path.is_some(),
+                "logged_in": logged_in,
+                "logged_in_source": source,
+            });
             if full {
                 v["path"] = json!(path.as_ref().map(|p| p.display().to_string()));
                 v["version"] = json!(path.as_deref().and_then(version));

@@ -739,11 +739,11 @@ The host this operator runs on: host name, jonggrang version and binary path, OS
 
 No parameters.
 
-**Result** (json): `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
+**Result** (json): `{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in, logged_in_source}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"host_info"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"arch\": \"x86_64\",\n  \"device\": \"phone (k3x9…)\",\n  \"harnesses\": [\n    {\n      \"harness\": \"claude\",\n      \"installed\": true,\n      \"logged_in\": true\n    },\n    {\n      \"harness\": \"pi\",\n      \"installed\": false,\n      \"logged_in\": \"unknown\"\n    }\n  ],\n  \"host\": \"workbox\",\n  \"mode\": \"control\",\n  \"os\": \"linux\",\n  \"paired_devices\": [\n    \"laptop\"\n  ],\n  \"path\": \"/home/me/.local/bin/jonggrang\",\n  \"uptime_secs\": 86400,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"arch\": \"x86_64\",\n  \"device\": \"phone (k3x9…)\",\n  \"harnesses\": [\n    {\n      \"harness\": \"claude\",\n      \"installed\": true,\n      \"logged_in\": true,\n      \"logged_in_source\": \"credential_file\"\n    },\n    {\n      \"harness\": \"pi\",\n      \"installed\": false,\n      \"logged_in\": false,\n      \"logged_in_source\": \"none\"\n    }\n  ],\n  \"host\": \"workbox\",\n  \"mode\": \"control\",\n  \"os\": \"linux\",\n  \"paired_devices\": [\n    \"laptop\"\n  ],\n  \"path\": \"/home/me/.local/bin/jonggrang\",\n  \"uptime_secs\": 86400,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -756,12 +756,14 @@ The result text, parsed:
     {
       "harness": "claude",
       "installed": true,
-      "logged_in": true
+      "logged_in": true,
+      "logged_in_source": "credential_file"
     },
     {
       "harness": "pi",
       "installed": false,
-      "logged_in": "unknown"
+      "logged_in": false,
+      "logged_in_source": "none"
     }
   ],
   "host": "workbox",
@@ -4202,11 +4204,11 @@ The agent harnesses on the host (claude, codex, pi, opencode): installed, path, 
 
 No parameters.
 
-**Result** (json): `{harnesses: [{harness, installed, path, version, logged_in, how, transcript}]}` for claude, codex, pi and opencode: path on $PATH or null; version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes; null when it fails); logged_in true, false or "unknown", decided only from the presence of the harness's credential file (claude `~/.claude/.credentials.json` or Claude Code's macOS keychain entry, codex `~/.codex/auth.json`, pi `~/.pi/agent/auth.json`, opencode `~/.local/share/opencode/auth.json`; contents are never read; without one: false for claude and codex, "unknown" for pi and opencode, which may use API keys from the environment); how: what decided it; transcript: agent_transcript can read its log.
+**Result** (json): `{harnesses: [{harness, installed, path, version, logged_in, logged_in_source, how, transcript}]}` for claude, codex, pi and opencode: path on $PATH or null; version: the first line of `<bin> --version` (5 s timeout, cached 10 minutes; null when it fails); logged_in true, false or "unknown", a local guess (no network call) from the harness's credential file and the provider API-key variables it reads: claude `~/.claude/.credentials.json`, Claude Code's macOS keychain entry, or ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_OAUTH_TOKEN; codex `~/.codex/auth.json` holding a token or API key, or OPENAI_API_KEY / CODEX_API_KEY; pi `~/.pi/agent/auth.json` with a provider, or a provider key variable pi reads; opencode `~/.local/share/opencode/auth.json` with a provider, or a provider key variable opencode reads. The credential file wins over the environment; nothing found: false. "unknown": a credential file that is not readable JSON, or (no provider found) a pi models.json or opencode global config that may hold keys and is not inspected. Secret values are never returned or logged: only presence is checked. logged_in_source: what decided it, credential_file, env, none or unknown; how: that file or variable name (never a value); transcript: agent_transcript can read its log.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"harness_status"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"harnesses\": [\n    {\n      \"harness\": \"claude\",\n      \"how\": \"credential file /home/me/.claude/.credentials.json\",\n      \"installed\": true,\n      \"logged_in\": true,\n      \"path\": \"/home/me/.local/bin/claude\",\n      \"transcript\": true,\n      \"version\": \"2.1.0 (Claude Code)\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"harnesses\": [\n    {\n      \"harness\": \"claude\",\n      \"how\": \"credential file /home/me/.claude/.credentials.json\",\n      \"installed\": true,\n      \"logged_in\": true,\n      \"logged_in_source\": \"credential_file\",\n      \"path\": \"/home/me/.local/bin/claude\",\n      \"transcript\": true,\n      \"version\": \"2.1.0 (Claude Code)\"\n    }\n  ]\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -4219,6 +4221,7 @@ The result text, parsed:
       "how": "credential file /home/me/.claude/.credentials.json",
       "installed": true,
       "logged_in": true,
+      "logged_in_source": "credential_file",
       "path": "/home/me/.local/bin/claude",
       "transcript": true,
       "version": "2.1.0 (Claude Code)"

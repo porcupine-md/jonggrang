@@ -36,6 +36,7 @@ mod hermes;
 mod kilo;
 mod kimi;
 mod letta;
+pub mod login;
 mod mastracode;
 mod omp;
 mod opencode;
