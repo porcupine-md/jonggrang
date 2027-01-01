@@ -503,6 +503,12 @@
         "local_only": ""
       },
       {
+        "api": "one JSON line on stderr (code, message, hint) and exit status 80-88 (spec rpc.startupErrors); Rust SDK Error::Startup",
+        "docs": "operator-mcp.md#startup-failures",
+        "feature": "Startup failure reason (`jonggrang mcp --operator` that cannot start)",
+        "local_only": ""
+      },
+      {
         "api": "peer_list, peer_status, peer_log, link_list, link_send (to name@peer)",
         "docs": "peers.md",
         "feature": "Peers (server-to-server)",
@@ -696,7 +702,45 @@
         "2025-03-26",
         "2024-11-05"
       ],
-      "serverName": "jonggrang-operator"
+      "serverName": "jonggrang-operator",
+      "startupErrors": [
+        {
+          "code": "no_project",
+          "exit": 80
+        },
+        {
+          "code": "not_found",
+          "exit": 81
+        },
+        {
+          "code": "not_running",
+          "exit": 82
+        },
+        {
+          "code": "version",
+          "exit": 83
+        },
+        {
+          "code": "mode",
+          "exit": 84
+        },
+        {
+          "code": "config",
+          "exit": 85
+        },
+        {
+          "code": "auth",
+          "exit": 86
+        },
+        {
+          "code": "usage",
+          "exit": 87
+        },
+        {
+          "code": "internal",
+          "exit": 88
+        }
+      ]
     },
     "tools": [
       {

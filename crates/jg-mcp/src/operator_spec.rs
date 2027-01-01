@@ -552,6 +552,7 @@ pub const FEATURES: &[(&str, &str, &str, &str)] = &[
     ("Host info", "operator-mcp.md", "host_info", ""),
     ("Latency probe", "operator-mcp.md", "ping (the tool: the server clock and version); the JSON-RPC ping method for keep-alives", ""),
     ("Machine error codes", "operator-mcp.md", "data.code on every isError result and JSON-RPC error (spec operator.error_codes)", ""),
+    ("Startup failure reason (`jonggrang mcp --operator` that cannot start)", "operator-mcp.md#startup-failures", "one JSON line on stderr (code, message, hint) and exit status 80-88 (spec rpc.startupErrors); Rust SDK Error::Startup", ""),
     ("Peers (server-to-server)", "peers.md", "peer_list, peer_status, peer_log, link_list, link_send (to name@peer)", "Pairing (peer invite, peer add), rename and remove (the revoke): pairing needs a human on each side, so a remote client must not pair or unpair servers."),
     ("Peer trust: mode and scope (`peer mode`, `peer scope`, `peer scope --agents`)", "peers.md", "none: never remote", "They set what a paired server may do and see here (its authority, the projects and whether our agents are shared): a remote client must not raise its own or a peer's trust, so they are run on the host by its user."),
     ("Tunnel and paired devices", "tunnel.md", "tunnel_status, tunnel_devices", "tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel."),
@@ -660,6 +661,10 @@ pub fn rpc_spec() -> Value {
         "framing": "one JSON-RPC 2.0 message per line (newline-delimited JSON), both directions, as MCP's stdio transport",
         "protocolVersions": crate::PROTOCOL_VERSIONS,
         "serverName": "jonggrang-operator",
+        "startupErrors": crate::operator_startup::StartupCode::ALL
+            .iter()
+            .map(|c| json!({"code": c.as_str(), "exit": c.exit_code()}))
+            .collect::<Vec<_>>(),
         "methods": [
             {"method": "initialize", "params": "{protocolVersion, capabilities, clientInfo: {name, version}}",
              "result": "{protocolVersion, capabilities: {tools: {}, experimental?: {\"jonggrang/events\": {push: true}}}, serverInfo: {name, version}, instructions}",

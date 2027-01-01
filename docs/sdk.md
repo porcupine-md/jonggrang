@@ -215,6 +215,14 @@ op.close().await; // kills the child
   child exits on its own, pending and later calls fail with
   `Error::Closed` naming its exit status and the last lines of its
   stderr. A binary that cannot start is `Error::Unreachable`.
+- A server that could not start and printed its reason line
+  (`{"jonggrang_error": …}`, [Startup failures](operator-mcp.md#startup-failures))
+  is `Error::Startup { code, message, hint, exit_code }`, with
+  `Error::code()` set to its code (`no_project`, `version`, `mode`,
+  `config`, … in `jonggrang_sdk::STARTUP_CODES`, each with its exit
+  status). `jonggrang_sdk::startup_error(line, exit_code)` parses one
+  stderr line yourself. The TypeScript and Python stdio transports do not
+  parse it yet: they report the stderr text.
 - Feature `stdio` (in the default set). It spawns processes, so it is
   not part of `mobile` or the embedded feature sets.
 
@@ -372,6 +380,7 @@ Every call returns `jonggrang_sdk::Error`. Show its text to the user.
 | `Unreachable` | dial failed: daemon down, relay unreachable, timeout |
 | `Tool` | an operator tool refused (`isError`), such as a denied confirm or a project outside the scope |
 | `Cancelled` | a `PairCancel` fired ([Pairing progress and cancel](#pairing-progress-and-cancel)) |
+| `Startup` | a stdio operator server could not start and said why ([Stdio transport](#stdio-transport)) |
 | `Rpc`, `Protocol`, `Closed`, `Invalid`, `Io` | JSON-RPC error, bad data, stream ended, bad argument, local I/O |
 
 `Error::is_retryable()` is true for `ModeChanged`, `Closed` and

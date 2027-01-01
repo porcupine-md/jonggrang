@@ -424,6 +424,11 @@ Show the reason text to the user.
   `notifications/jonggrang/confirm_pending` notification are described in
   [Operator MCP](operator-mcp.md#granted-mode-error-codes-and-pending-confirms).
   A client must ignore notifications it does not know.
+- Stdio operator (`jonggrang mcp --operator`, local or over ssh): a
+  server that cannot start prints one stderr line
+  `{"jonggrang_error": {"code", "message", "hint"}}` and exits with the
+  code's own status (80–88). The table of codes is in
+  [Operator MCP](operator-mcp.md#startup-failures).
 
 ## Versions and compatibility
 

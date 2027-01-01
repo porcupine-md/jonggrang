@@ -245,3 +245,34 @@ async fn a_missing_binary_is_unreachable() {
         .unwrap_err();
     assert_eq!(e.code(), "unreachable", "{e}");
 }
+
+#[tokio::test]
+async fn a_startup_failure_is_typed() {
+    let Some((_dir, _script)) = fake() else {
+        return;
+    };
+    let child = r#"
+import sys
+sys.stderr.write("jonggrang: operator: invalid mode `root`\n")
+sys.stderr.write('{"jonggrang_error":{"code":"mode","message":"invalid mode `root`","hint":"pass --mode read-only, control or full"}}\n')
+sys.exit(84)
+"#;
+    let mut cmd = Command::new("python3");
+    cmd.arg("-I").arg("-c").arg(child);
+    let e = within(Operator::stdio(cmd)).await.unwrap_err();
+    assert_eq!(e.code(), "mode", "{e}");
+    match e {
+        jonggrang_sdk::Error::Startup {
+            message,
+            hint,
+            exit_code,
+            ..
+        } => {
+            assert_eq!(message, "invalid mode `root`");
+            assert!(hint.contains("--mode"));
+            assert_eq!(exit_code, Some(84));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(jonggrang_sdk::STARTUP_CODES.contains(&("mode", 84)));
+}

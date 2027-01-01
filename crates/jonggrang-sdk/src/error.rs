@@ -84,6 +84,18 @@ pub enum Error {
     /// Local I/O (key file, machine store, local endpoint).
     #[error("{0}")]
     Io(std::sync::Arc<std::io::Error>),
+    /// A stdio operator server (`jonggrang mcp --operator`, maybe over
+    /// ssh) could not start and said why in its stderr line
+    /// `{"jonggrang_error": {code, message, hint}}` (docs/operator-mcp.md,
+    /// Startup failures). `code` is one of [`STARTUP_CODES`] (a newer
+    /// host may add more); `exit_code` is the process's exit status.
+    #[error("the operator server could not start ({code}): {message}")]
+    Startup {
+        code: String,
+        message: String,
+        hint: String,
+        exit_code: Option<i32>,
+    },
 }
 
 impl From<std::io::Error> for Error {
@@ -109,7 +121,9 @@ impl Error {
     /// A stable machine-readable code: `not_paired`, `revoked`, `mode`
     /// (mode too low), `mode_changed`, `host_stopped`, `refused`,
     /// `pair_refused`, `version_mismatch`, `unreachable`, `closed`,
-    /// `protocol`, `invalid`, `io`, `rpc`, `cancelled`; for [`Error::Tool`]
+    /// `protocol`, `invalid`, `io`, `rpc`, `cancelled`; for
+    /// [`Error::Startup`] the server's startup code ([`STARTUP_CODES`]);
+    /// for [`Error::Tool`]
     /// and [`Error::Rpc`] the host's code ([`HOST_CODES`]) when it sent one
     /// (else `failed` and `rpc`).
     pub fn code(&self) -> &str {
@@ -130,6 +144,7 @@ impl Error {
             Error::Invalid(_) => "invalid",
             Error::Io(_) => "io",
             Error::Cancelled => "cancelled",
+            Error::Startup { code, .. } => code,
         }
     }
 
@@ -219,6 +234,40 @@ pub const HOST_CODES: &[&str] = &[
     "internal",
 ];
 
+/// Every startup code a stdio operator server prints in its
+/// `jonggrang_error` stderr line, with its exit status.
+pub const STARTUP_CODES: &[(&str, i32)] = &[
+    ("no_project", 80),
+    ("not_found", 81),
+    ("not_running", 82),
+    ("version", 83),
+    ("mode", 84),
+    ("config", 85),
+    ("auth", 86),
+    ("usage", 87),
+    ("internal", 88),
+];
+
+/// The startup error in one stderr line of a stdio operator server
+/// (`{"jonggrang_error": {code, message, hint}}`), else `None`.
+pub fn startup_error(line: &str, exit_code: Option<i32>) -> Option<Error> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let o = v.get("jonggrang_error")?;
+    let text = |k: &str| {
+        o.get(k)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let code = o.get("code")?.as_str()?.to_string();
+    Some(Error::Startup {
+        code,
+        message: text("message"),
+        hint: text("hint"),
+        exit_code,
+    })
+}
+
 /// An older host's finer `jonggrang.code` mapped onto [`HOST_CODES`].
 pub fn host_code_of_detail(detail: &str) -> &str {
     match detail {
@@ -295,6 +344,25 @@ mod tests {
         assert!(!c(2, "x").is_retryable());
         assert_eq!(Error::Cancelled.code(), "cancelled");
         assert!(!Error::Cancelled.is_retryable());
+    }
+
+    #[test]
+    fn startup_lines_parse() {
+        let e = startup_error(
+            r#"{"jonggrang_error":{"code":"mode","message":"invalid mode `x`","hint":"pass --mode"}}"#,
+            Some(84),
+        )
+        .unwrap();
+        assert_eq!(e.code(), "mode");
+        assert!(
+            matches!(&e, Error::Startup { hint, exit_code: Some(84), .. } if hint == "pass --mode")
+        );
+        assert!(!e.is_retryable());
+        assert!(e.to_string().contains("invalid mode"));
+        assert!(startup_error("jonggrang: operator: x", None).is_none());
+        assert!(startup_error(r#"{"error":"x"}"#, None).is_none());
+        let codes: std::collections::HashSet<i32> = STARTUP_CODES.iter().map(|c| c.1).collect();
+        assert_eq!(codes.len(), STARTUP_CODES.len());
     }
 
     #[test]

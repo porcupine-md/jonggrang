@@ -58,6 +58,44 @@ Register it in your MCP client as a stdio server with that command line
 | `--project PATH` | allow only this project root; repeatable. Other projects are invisible and refused |
 | `--allow-session NAME` | limit the operator to this candi session; repeatable. See [Allowed sessions](#allowed-sessions) |
 
+### Startup failures
+
+A server that cannot start exits before its first reply. Just before it
+exits, it prints its reason to stderr: a human line, a `hint:` line, and
+then one JSON line. A client (often behind ssh) reads the JSON line:
+
+```json
+{"jonggrang_error": {"code": "mode", "message": "invalid mode `root`; use read-only, control or full", "hint": "pass --mode read-only, control or full"}}
+```
+
+Each code has its own exit status, so a client that sees only the status
+can still classify the failure:
+
+| Code | Exit | When |
+|---|---|---|
+| `no_project` | 80 | a `--project` root that is not a directory on the host |
+| `not_found` | 81 | something named on the command line is not there (reserved) |
+| `not_running` | 82 | candi is not running for the session (reserved) |
+| `version` | 83 | the host does not know a flag the client sent: the host is older than the client. Update the host (`jonggrang update`) or drop the flag |
+| `mode` | 84 | the requested mode or scope is not allowed: an unknown `--mode`, or a `--session` outside `--allow-session` / `operator.sessions` |
+| `config` | 85 | the global team file (`~/.config/jonggrang/jonggrang.yaml`) cannot be read or is not YAML, or its `operator:` block has a bad value |
+| `auth` | 86 | pairing or the device was refused (reserved) |
+| `usage` | 87 | a malformed command line, such as a flag without its value |
+| `internal` | 88 | anything else: the host's I/O or a bug |
+
+- The codes reuse the operator [error codes](#granted-mode-error-codes-and-pending-confirms)
+  where they mean the same thing. A newer host may add codes: treat an
+  unknown one as `internal`. "Reserved" codes are part of the contract
+  but this version does not emit them yet.
+- Other exit statuses keep their usual meaning: 0 the client closed
+  stdin, 1 any other error, 126/127 the shell could not run `jonggrang`,
+  255 ssh failed.
+- `--help` and `--dump-spec` are not failures: they print as before.
+- A global team file that is not valid YAML stops the operator server
+  (`config`). An agent's own MCP server still ignores it.
+- The Rust SDK's stdio transport turns this line into `Error::Startup`
+  ([SDKs](sdk.md#stdio-transport)).
+
 ## Config
 
 The flags override an `operator:` block in the global team file

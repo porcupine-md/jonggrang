@@ -36,6 +36,7 @@ mod issues; // the `issues` tab and `jonggrang issues`: docs/issues.md
 mod lease;
 mod link;
 mod localmcp; // `jonggrang machine mcp`: docs/local-mcp.md
+mod mcp_startup; // `mcp --operator` startup failures: docs/operator-mcp.md
 mod mcpspec; // the client API spec: docs/api.md
 mod memory;
 mod newtab; // `jonggrang tab kinds|new`: candi's New tab chooser
@@ -157,11 +158,21 @@ fn install_webhook() {
     }
 }
 
+/// Serves `jonggrang mcp --operator`. A failure before serving prints
+/// its reason as one JSON line on stderr and exits with the reason's own
+/// status (docs/operator-mcp.md "Startup failures").
 fn operator_mcp(a: OperatorArgs) -> anyhow::Result<i32> {
     if let Some(what) = &a.dump_spec {
         return mcpspec::dump(what);
     }
-    let block = operator_block();
+    Ok(match operator_serve(a) {
+        Ok(()) => 0,
+        Err(e) => e.report(),
+    })
+}
+
+fn operator_serve(a: OperatorArgs) -> Result<(), jg_mcp::operator_startup::StartupError> {
+    let block = mcp_startup::operator_block()?;
     let session = std::env::var("CANDI_SESSION")
         .ok()
         .filter(|s| !s.is_empty())
@@ -172,14 +183,12 @@ fn operator_mcp(a: OperatorArgs) -> anyhow::Result<i32> {
         projects: a.projects,
         sessions: a.allow_sessions,
     };
-    let cfg = jg_mcp::operator::OperatorConfig::resolve(block.as_ref(), &flags, &session)
-        .map_err(|e| anyhow::anyhow!("operator: {e}"))?;
+    let cfg = mcp_startup::resolve(block.as_ref(), &flags, &session)?;
     if let Some(pane) = &a.pane_stream {
-        jg_mcp::operator_pane_stream::serve_stdio(cfg, pane, a.pane_scrollback)?;
-        return Ok(0);
+        return jg_mcp::operator_pane_stream::serve_stdio(cfg, pane, a.pane_scrollback)
+            .map_err(mcp_startup::internal);
     }
-    jg_mcp::operator::serve_stdio(cfg)?;
-    Ok(0)
+    jg_mcp::operator::serve_stdio(cfg).map_err(mcp_startup::internal)
 }
 
 #[derive(Subcommand)]
@@ -771,6 +780,9 @@ fn main() {
         Ok(cli) => cli,
         Err(e) => {
             let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+            if let Some(err) = mcp_startup::clap_error(&e, &args) {
+                std::process::exit(err.report());
+            }
             match json_usage_error(&e, &args) {
                 Some(line) => {
                     println!("{line}");

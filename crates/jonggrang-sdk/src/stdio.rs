@@ -185,6 +185,8 @@ pub(crate) struct StdioConn {
     child: Arc<Mutex<Child>>,
     closed: Arc<AtomicBool>,
     stderr: Arc<Mutex<VecDeque<String>>>,
+    /// Set when the child's stderr reached its end.
+    stderr_done: Arc<AtomicBool>,
     program: String,
 }
 
@@ -212,6 +214,23 @@ impl StdioConn {
         let Some(status) = status else {
             return fallback;
         };
+        // Let the stderr reader catch up with the last lines.
+        for _ in 0..50 {
+            if self.stderr_done.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let startup = self
+            .stderr
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|l| crate::error::startup_error(l, status.code()));
+        if let Some(e) = startup {
+            return e;
+        }
         let tail = self
             .stderr
             .lock()
@@ -250,8 +269,10 @@ pub(crate) fn spawn(
         return Err(Error::Unreachable(format!("{program:?}: no stdio pipes")));
     };
     let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
+    let stderr_done = Arc::new(AtomicBool::new(false));
     if let Some(err) = child.stderr.take() {
         let tail = stderr.clone();
+        let done = stderr_done.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(err).lines();
             while let Ok(Some(l)) = lines.next_line().await {
@@ -261,12 +282,16 @@ pub(crate) fn spawn(
                 }
                 t.push_back(l);
             }
+            done.store(true, Ordering::Relaxed);
         });
+    } else {
+        stderr_done.store(true, Ordering::Relaxed);
     }
     let conn = StdioConn {
         child: Arc::new(Mutex::new(child)),
         closed: Arc::new(AtomicBool::new(false)),
         stderr,
+        stderr_done,
         program,
     };
     Ok((conn, stdin, stdout))

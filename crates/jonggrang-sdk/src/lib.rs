@@ -76,7 +76,9 @@ pub mod wire;
 
 pub use client::{Client, PairCancel, PairProgress, PairReply, Relays, Session, DIAL_TIMEOUT};
 pub use device::{DeviceKey, FileStore, Machine, Mode, Ticket, TICKET_PREFIX};
-pub use error::{close, host_code_of_detail, Error, Result, HOST_CODES};
+pub use error::{
+    close, host_code_of_detail, startup_error, Error, Result, HOST_CODES, STARTUP_CODES,
+};
 pub use jonggrang_sdk_core::pair_uri::{PairTarget, PairUri, PairUriError, PAIR_URI_VERSION};
 pub use lite::{LiteAddr, LITE_PORT, LITE_WS_PATH};
 pub use operator::{

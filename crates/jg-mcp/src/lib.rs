@@ -33,6 +33,7 @@ pub mod operator_pane_stream;
 mod operator_plan;
 mod operator_seen;
 pub mod operator_spec;
+pub mod operator_startup;
 mod operator_tools;
 mod operator_tty;
 mod tools_agent;
