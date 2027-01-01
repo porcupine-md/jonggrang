@@ -7,6 +7,129 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.50.0] - 2027-01-01
+
+The desktop P0 APIs: an operator client can read an agent's transcript,
+see whether it is working or waiting for an answer, queue prompts for a
+busy agent, interrupt it, and check which harnesses are installed. Each
+agent's context budget now follows its model's real window. The operator
+protocol version did not change: the new tools, fields, events and error
+code are additions.
+
+### Added
+
+- Operator API: `agent_transcript {agent, project?, after?, limit?}`
+  (read-only) reads an agent's harness session log (Claude Code, Codex)
+  into structured events (user, assistant, tool_use, tool_result,
+  permission_request, system) with a cursor, so `after` returns only new
+  lines. Every text is redacted with the secrets filter and capped at
+  4 KiB (`truncated: true`); thinking blocks are skipped; only the log
+  jonggrang's own hooks recorded for that agent is read. Another harness
+  returns `supported: false`, not an error. A new push event
+  `agent.transcript` (agent and new cursor, not the text) arrives
+  through `events/subscribe` and `events_wait` when the log grows. Format:
+  [Agent transcripts](docs/transcript.md).
+- Agent state from the harness hooks: `working`, `needs_input` (the
+  question and, for a permission prompt, its answer keys), `idle`,
+  `blocked` or `failed`, one row per agent, with an `agent.state` event on
+  each change. Claude Code gets a `Notification` hook (`jonggrang hook
+  notification`). `team_status` agents gain `state`, `state_since` and
+  `needs_input: {text, answer_keys}`. See [Agents](docs/agents.md) and
+  [Architecture](docs/architecture.md).
+- Prompt queue for busy agents: `agent_prompt` gains `queue` (the
+  default while the agent is working or needs input) and `answer`, and
+  returns `{queued_id, position}`; the board types the prompt once the
+  agent is idle or blocked (an answer also while it needs input), in
+  order and at most once, across board restarts. New control tools
+  `agent_prompt_list`, `agent_prompt_cancel {id}` and
+  `agent_prompt_send_now {id, interrupt?}`; events `agent.prompt`
+  (queued, delivered, cancelled, dropped). A removed agent's queue is
+  dropped with a `jonggrang` note to each sender.
+- Operator API: `agent_interrupt {agent}` (control) sends esc to the
+  agent's pane, as `pane_keys` would.
+- Operator API: `harness_status` (read-only) reports, per harness
+  (claude, codex, pi, opencode), whether it is installed, its path and
+  version (`--version`, 5 s timeout, cached 10 minutes) and `logged_in`
+  (`true`, `false` or `"unknown"`), decided only from the presence of a
+  credential file or keychain entry, never its contents. `host_info`
+  summarizes it and gains `path`, the jonggrang binary's canonical path.
+- Operator API: `team_status` agents carry `context_tokens` and
+  `context_budget` (null when unknown), as `jonggrang status --json`
+  does. In every SDK (Rust `AgentSummary`, C, TypeScript, Python), with
+  all the tools above.
+- `jonggrang link send --root OTHER name MESSAGE` to an agent of another
+  project on this machine, for example its `lead`. See
+  [Messages to another project](docs/commands.md#messages-to-another-project).
+- e2e scenario `agent-conversation`: transcript with cursor and push,
+  state working → needs_input → idle, the prompt queue (cancel, send-now,
+  each prompt typed exactly once), interrupt, `harness_status`, and
+  `link send --root` between two projects both ways.
+
+### Changed
+
+- The context budget comes from each agent's model instead of a fixed
+  200k: an explicit `context_budget` in `jonggrang.yaml` or
+  `JG_CONTEXT_WINDOW` first, then a window the harness reports, then the
+  model id (a `[1m]` or `-1m` suffix means 1M), then the next known window
+  above the largest prompt seen, else 200k. `jonggrang status`, the board,
+  `team_status`, the watchdog (`restart_fresh_above`), checkpoints and the
+  handoff guard all use it. See [Project config keys](docs/config.md#context-budget).
+- Operator: a tool that forwards a candi method the host's candi does not
+  know (for example `pane.mark_seen` against an older host) now fails
+  with `unsupported: this host's candi (<version>) lacks <method>;
+  upgrade jonggrang on the host` (new error code `unsupported`) instead of
+  serde's list of every method.
+
+### Fixed
+
+- `context_used` above 1.0 (e.g. 1.26 for 252k tokens on a 1M model) and
+  fresh restarts and handoff guards firing far too early on 1M-context
+  models. An inferred budget never reports more than 100 %.
+- `jonggrang link send --root OTHER lead …` from a lead was refused as
+  "cannot send a message to yourself": the self check compared names
+  only. A sender from another project is now stored as
+  `name@<its project>`, resolved in its own ledger, and cannot pose as
+  one of the target project's agents.
+- A queued prompt now reaches an agent whose state is `blocked`.
+- Tests: the candi clipboard test
+  `clipboard_forking_wl_copy_preserves_successful_owner` failed in CI
+  (`owner pid: NotFound`): its fake `wl-copy` is now run as `/bin/sh
+  <script>` (no exec of a just-written file), and the test checks the
+  result before polling for the owner file. The `clean` and tunnel
+  attach tests failed the same way ("Text file busy") and now write their
+  helper scripts once, without keeping the write fd open.
+
+### Docs
+
+- New pages [Agents](docs/agents.md) (the prompt queue) and
+  [Agent transcripts](docs/transcript.md).
+- [Operator MCP](docs/operator-mcp.md): the new tools, and which tools
+  need `project` and when. [Protocol](docs/protocol.md): the new event
+  kinds. [SDKs](docs/sdk.md), [Teams](docs/teams.md),
+  [Project config keys](docs/config.md) (context budget),
+  [Validation](docs/validation.md), [e2e](docs/e2e.md).
+
+### Known limits
+
+- Claude Code rarely logs permission prompts in its transcript; the
+  `Notification` hook is the reliable source. Claude's permission answer
+  keys are the fixed 1/2/3 (the hook payload carries none). Codex has no
+  approval hook: its `needs_input` only comes from a turn that ends in a
+  question.
+- `failed` is derived on read (agent gone while it holds a task); exit
+  codes are not recorded.
+- A prompt left `delivering` by a board that died is settled as
+  delivered, not retried: it may be lost, never duplicated.
+- `harness_status` can take up to 5 s per harness that does not answer
+  `--version`. `logged_in` is presence-only, so pi and opencode without an
+  auth file report `"unknown"`.
+- `host_info.path` shows the home directory in every mode, read-only
+  included.
+- Only the `[1m]` / `-1m` model suffixes are known; other large-window
+  models reach 1M through the step-up rule. Current Claude Code hook
+  payloads report no window.
+- `link send --root` is CLI only: the MCP `link_send` has no root.
+
 ## [0.49.0] - 2027-01-01
 
 Peers are complete ([Peers](docs/peers.md), status: complete): a revoke
@@ -1750,6 +1873,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.50.0]: https://github.com/porcupine-md/jonggrang/compare/v0.49.0...v0.50.0
 [0.49.0]: https://github.com/porcupine-md/jonggrang/compare/v0.48.0...v0.49.0
 [0.48.0]: https://github.com/porcupine-md/jonggrang/compare/v0.47.0...v0.48.0
 [0.47.0]: https://github.com/porcupine-md/jonggrang/compare/v0.46.0...v0.47.0
