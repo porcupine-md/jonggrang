@@ -183,6 +183,102 @@ pub fn post_message(
     Ok((to_id, msg.id))
 }
 
+/// A local `link send` stored in the inbox (delivery is the caller's).
+#[derive(Debug)]
+pub struct Sent {
+    pub msg: Message,
+    /// The sender as recorded: its id here, or `name@<project>` from outside.
+    pub from_id: String,
+    pub to_id: String,
+    pub broadcast: bool,
+    pub unknown: bool,
+}
+
+/// Store `body` from `from` for `to` (`lead` = the team's lead, `*` = all)
+/// in `p`'s inbox. `home` is the caller's own project: when it is another
+/// project the sender becomes [`outside_label`] and the self check does not
+/// apply (their `lead` is not ours).
+pub fn store_send(
+    p: &Project,
+    home: &std::path::Path,
+    from: &str,
+    to: &str,
+    body: &str,
+) -> anyhow::Result<Sent> {
+    let to = resolve_lead(p, to);
+    let (from, from_id) = match outside_label(&p.root, home, from)? {
+        Some(label) => (label.clone(), label),
+        None => (from.to_string(), canon_agent(&p.ledger, from)),
+    };
+    let broadcast = to == BROADCAST;
+    let to_id = canon_agent(&p.ledger, &to);
+    if !broadcast && to_id == from_id {
+        anyhow::bail!("cannot send a message to yourself");
+    }
+    if body.trim().is_empty() {
+        anyhow::bail!("message is empty");
+    }
+    let unknown = !broadcast && matches!(p.ledger.get_agent(&to), Err(Error::NotFound(_)));
+    if unknown {
+        eprintln!(
+            "warning: no such agent yet: {to:?} is not registered; the message is stored \
+             and will be delivered if an agent with that name joins (see `link list`)"
+        );
+    }
+    let msg = p.inbox.send(&from, &to, body)?;
+    let _ = p.ledger.emit(
+        "link.sent",
+        None,
+        Some(&from_id),
+        json!({"to": if broadcast { BROADCAST } else { to_id.as_str() }, "message_id": msg.id}),
+    );
+    Ok(Sent {
+        msg,
+        from_id,
+        to_id,
+        broadcast,
+        unknown,
+    })
+}
+
+/// The sender label for a message sent into the project at `target` by a
+/// caller whose own project is `home` ($JG_ROOT, else the one found from the
+/// cwd). `None` when both are the same project, or when `home` is no
+/// jonggrang project (a shell outside any team keeps its plain name).
+/// Otherwise `name@<home project>`: `from` is resolved in the HOME ledger
+/// (an id becomes its name), never in the target's, and the `@` keeps it
+/// apart from every local agent name there, so it cannot pose as one.
+pub fn outside_label(
+    target: &std::path::Path,
+    home: &std::path::Path,
+    from: &str,
+) -> anyhow::Result<Option<String>> {
+    let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if canon(target) == canon(home) || !crate::project::is_initialised(home) {
+        return Ok(None);
+    }
+    let h = crate::project::open(home)?;
+    let name = h
+        .ledger
+        .get_agent(from)
+        .map(|a| a.name)
+        .unwrap_or_else(|_| from.to_string());
+    if name.contains('@') {
+        anyhow::bail!("a sender name cannot contain '@': {name:?}");
+    }
+    let project: String = crate::project::project_name(home)
+        .chars()
+        .map(|c| {
+            if c == '@' || c == '/' || c.is_whitespace() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    Ok(Some(format!("{name}@{project}")))
+}
+
 /// A diff review sink for the viewers: opens the project at `root` on each
 /// send and posts to the lead ([`send_to_lead`]).
 pub fn review_sink(root: &std::path::Path) -> jg_view::review::ReviewSink {
@@ -229,30 +325,16 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
                 }
                 return Ok(0);
             }
-            let to = resolve_lead(p, &to);
-            let from_id = canon_agent(&p.ledger, &from);
-            let broadcast = to == BROADCAST;
-            let to_id = canon_agent(&p.ledger, &to);
-            if !broadcast && to_id == from_id {
-                anyhow::bail!("cannot send a message to yourself");
-            }
-            if body.trim().is_empty() {
-                anyhow::bail!("message is empty");
-            }
-            let unknown = !broadcast && matches!(p.ledger.get_agent(&to), Err(Error::NotFound(_)));
-            if unknown {
-                eprintln!(
-                    "warning: no such agent yet: {to:?} is not registered; the message is stored \
-                     and will be delivered if an agent with that name joins (see `link list`)"
-                );
-            }
-            let msg = p.inbox.send(&from, &to, &body)?;
-            let _ = p.ledger.emit(
-                "link.sent",
-                None,
-                Some(&from_id),
-                json!({"to": if broadcast { BROADCAST } else { to_id.as_str() }, "message_id": msg.id}),
-            );
+            // `--root OTHER` from inside another project: the caller is an
+            // outside party there, shown as `name@<own project>`.
+            let home = crate::project::resolve_root(None);
+            let Sent {
+                msg,
+                from_id,
+                to_id,
+                broadcast,
+                unknown,
+            } = store_send(p, &home, &from, &to, &body)?;
             // `*`: every registered agent except the sender.
             let targets: Vec<AgentInfo> = if broadcast {
                 p.ledger
@@ -687,5 +769,73 @@ mod tests {
         let p = crate::project::open_unchecked(dir.path()).unwrap();
         assert_eq!(post_to_lead(&p, "human", "x").unwrap(), "lead");
         assert_eq!(p.inbox.unread("lead").unwrap().len(), 1);
+    }
+
+    fn project_with_lead(root: &std::path::Path, id: &str) -> Project {
+        std::fs::create_dir_all(root).unwrap();
+        let p = crate::project::open_unchecked(root).unwrap();
+        p.ledger
+            .register_agent(agent(id, "lead", Role::Lead))
+            .unwrap();
+        p.ledger
+            .register_agent(agent(&format!("{id}9"), "worker-1", Role::Worker))
+            .unwrap();
+        p
+    }
+
+    /// `link send --root B lead …` from A's lead reaches B's lead as
+    /// `lead@<A>`, B replies the same way, and inside one project the self
+    /// check still refuses.
+    #[test]
+    fn a_lead_messages_another_projects_lead_and_gets_a_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ra, rb) = (dir.path().join("alpha"), dir.path().join("beta"));
+        let a = project_with_lead(&ra, "a1");
+        let b = project_with_lead(&rb, "a2");
+
+        // A's lead (by id, as $JG_AGENT holds it) → B's lead.
+        let s = store_send(&b, &ra, "a1", "lead", "hello from alpha").unwrap();
+        assert_eq!(s.from_id, "lead@alpha");
+        assert_eq!(s.to_id, "a2");
+        let got = b.inbox.unread("a2").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].from, "lead@alpha");
+        assert_eq!(got[0].body, "hello from alpha");
+
+        // B's lead replies with --root A.
+        let r = store_send(&a, &rb, "lead", "lead", "on it").unwrap();
+        assert_eq!(r.from_id, "lead@beta");
+        let got = a.inbox.unread("a1").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].from, "lead@beta");
+
+        // Same project: still "to yourself" (by name and by id).
+        let e = store_send(&a, &ra, "lead", "lead", "x").unwrap_err();
+        assert!(e.to_string().contains("yourself"), "{e}");
+        assert!(store_send(&a, &ra, "a1", "lead", "x").is_err());
+        // The same root spelled differently is still the same project.
+        assert!(store_send(&a, &ra.join("."), "lead", "lead", "x").is_err());
+    }
+
+    /// An outside sender is always `name@project`: it can never pose as one
+    /// of the target's agents, whatever name it claims.
+    #[test]
+    fn an_outside_sender_cannot_pose_as_a_local_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ra, rb) = (dir.path().join("alpha"), dir.path().join("beta"));
+        let _a = project_with_lead(&ra, "a1");
+        let b = project_with_lead(&rb, "a2");
+        // Claims B's worker's name (and B's id): labelled, not resolved in B.
+        let s = store_send(&b, &ra, "worker-1", "lead", "hi").unwrap();
+        assert_eq!(s.from_id, "worker-1@alpha");
+        let s = store_send(&b, &ra, "a29", "lead", "hi").unwrap();
+        assert_eq!(s.from_id, "a29@alpha");
+        // A name with '@' would fake the label: refused.
+        assert!(store_send(&b, &ra, "lead@gamma", "lead", "hi").is_err());
+        // A caller outside any project keeps its plain name (the human).
+        let nowhere = dir.path().join("nowhere");
+        std::fs::create_dir_all(&nowhere).unwrap();
+        let s = store_send(&b, &nowhere, "human", "lead", "hi").unwrap();
+        assert_eq!(s.from_id, "human");
     }
 }

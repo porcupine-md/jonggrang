@@ -43,9 +43,27 @@
 | `jonggrang review …` | `list`, `next`, `approve tN [--note]`, `reject tN --reason`: the review flow of tasks awaiting approval, as the `review_*` tools. Reviewers act in their lane; the lead and the human approve or reject the whole task. See [Review from the command line](guards.md#review-from-the-command-line) |
 | `jonggrang diff tN` | that task's changes, from its base to the file now. On a terminal it opens the [diff viewer](files-and-git.md#diffs). Piped or with `--json` it prints plain text |
 | `jonggrang link …` | `send`, `inbox`, `list`. `quote --pane ID` sends text selected in a pane to the lead with its source. candi's **Send to lead…** runs it |
+| `jonggrang link send --root OTHER name MESSAGE` | message an agent of another project on this machine (e.g. its `lead`). See [Messages to another project](#messages-to-another-project) |
 | `jonggrang link send name@peer MESSAGE` | message an agent on a [peer](peers.md) server, as `link_send {to: "name@peer"}` does. See [Messages to peers](#messages-to-peers) |
 | `jonggrang memory …` | `list`, `show`, `search`, `doctor`, `add`, `drop`. See [Memory](memory.md) |
 | `jonggrang security …` | the security review lane: `install`, `packet tN`, `gate`, `audit`. See [Security](security.md) |
+
+### Messages to another project
+
+`jonggrang link send --root /path/to/B lead "…"` stores the message in
+project B's inbox. When the caller's own project (`$JG_ROOT`, else the one
+found from the cwd) is another jonggrang project, the caller is an outside
+party in B:
+
+- The sender is shown there as `name@<own project>`, e.g. `From "lead@alpha":`.
+  `name` is the caller's agent (`--agent` / `$JG_AGENT`, an id shown as its
+  name in the caller's own project, never looked up in B), or `human`.
+  The `@` keeps it apart from B's agent names, so it cannot pose as one of
+  B's agents; a sender name that contains `@` is refused.
+- So lead → lead works: A's `lead` is not B's `lead`. B replies the same way:
+  `jonggrang link send --root /path/to/A lead "…"`.
+- Inside one project the self check stays: `cannot send a message to yourself`.
+- A shell outside any project keeps its plain name.
 
 ### Messages to peers
 
