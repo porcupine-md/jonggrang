@@ -20,6 +20,13 @@ fn launch_args(yolo: bool) -> &'static [&'static str] {
     }
 }
 
+/// `up --ask`: allow every tool of our MCP server without a prompt, for
+/// this run only (`mcp__jonggrang` is Claude's server-wide rule). Bash,
+/// Edit, other servers … still ask.
+pub(super) fn ask_allow_args() -> Vec<String> {
+    vec!["--allowedTools".into(), "mcp__jonggrang".into()]
+}
+
 pub const SPEC: Spec = Spec {
     name: "claude",
     available: true,

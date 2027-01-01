@@ -13,6 +13,7 @@ documented on their feature's page are linked from here.
 | `notify` | | [Notifications](notifications.md) |
 | `bot` | | [Repository bot](bot.md) |
 | `context_budget` | each model's own window | [below](#context-budget) |
+| `ask.allow_jonggrang_tools` | `true` | [below](#ask-mode) |
 
 ## Context budget
 
@@ -41,6 +42,33 @@ An inferred budget (2–4) is never exceeded: once an agent's prompt grows past
 it, the real window must be bigger, so the budget steps up to the next known
 size (200k → 1M) and stays there for that agent and model. `context_used` is
 above 1.0 only with an explicit budget the agent has outgrown.
+
+## Ask mode
+
+`jonggrang up --ask` starts agents that ask you before they act, instead of
+in full automation. The `ask:` block says what they still ask about:
+
+```yaml
+ask:
+  allow_jonggrang_tools: true   # default; false: ask for jonggrang's own tools too
+```
+
+| Key | Values | What it does |
+|---|---|---|
+| `ask.allow_jonggrang_tools` | `true` (default), `false` | With `up --ask`, agents run jonggrang's own MCP tools (`task_next`, `task_done`, `link_send`, `mem_search` …) without a permission prompt. Everything else still asks. `false` brings back one prompt per jonggrang tool per agent |
+
+How each harness gets it, for that run only (nothing goes into your own
+harness settings):
+
+| Harness | How |
+|---|---|
+| Claude Code | `--allowedTools mcp__jonggrang` on the launch command line: every tool of the `jonggrang` MCP server, nothing else |
+| Pi, opencode | Nothing needed: they do not ask before MCP or extension tools |
+| Codex and the others | Nothing yet: they still ask for jonggrang's tools in `--ask` mode |
+
+Without `--ask` (the default, and `agent add`, `agent restart`, autoscale)
+agents ask for nothing, so the key changes nothing there. Why this is safe:
+[Security: `--ask` mode](security.md#--ask-mode).
 
 ## Peers
 

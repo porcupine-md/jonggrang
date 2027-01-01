@@ -59,6 +59,31 @@ With `jonggrang attach --remote`:
 - A remote pane cannot set your local clipboard without asking. You get a
   y/n prompt. Only `y` or a click approves.
 
+### `--ask` mode
+
+By default agents run in full automation (Claude Code with
+`--dangerously-skip-permissions`): the checks above are what stands
+between them and your machine. `jonggrang up --ask` adds the harness's own
+permission prompts on top (Claude Code in `acceptEdits` mode).
+
+With `--ask` you are still asked before:
+
+- every Bash command,
+- every tool of another MCP server,
+- every other tool the harness asks about (web fetches …).
+
+File edits inside the project run without asking (`acceptEdits`), as
+before. You are not asked before jonggrang's own MCP tools (`task_next`,
+`task_done`, `link_send`, `mem_search` …): jonggrang already controls
+every one of them. Leases decide which files a task may touch, the gate
+decides what is committed, the ledger decides which role may run which
+tool, and a reviewer approves the result when the team has one. A prompt
+there would only add answers (one per tool per agent, a dozen for a small
+team) and no safety. The allow rule is passed on the launch command line
+for that run (Claude Code: `--allowedTools mcp__jonggrang`) and never
+written to your harness settings. `ask.allow_jonggrang_tools: false` in
+`jonggrang.yaml` brings those prompts back ([Config](config.md#ask-mode)).
+
 ## How it is enforced
 
 | Layer | Role |

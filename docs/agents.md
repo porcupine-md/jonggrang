@@ -155,6 +155,16 @@ the ledger keeps the calls in flight and:
 
 Without call ids every tool hook answers a pending prompt, as before.
 
+### What `--ask` agents still ask about
+
+An agent started by `jonggrang up --ask` shows a permission prompt (a
+`needs_input` of kind `permission`) for Bash commands, other MCP servers'
+tools and anything else its harness asks about, but not for jonggrang's own
+MCP tools: those are pre-allowed for the run (`ask.allow_jonggrang_tools`,
+default `true`; [Config](config.md#ask-mode), why it is safe:
+[Security](security.md#--ask-mode)). Agents in full automation (the
+default) show no permission prompts at all.
+
 ## Activity line (`last_tool`)
 
 Each agent's latest tool call, for a one-line "what is it doing" without

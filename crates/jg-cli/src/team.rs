@@ -409,6 +409,35 @@ pub struct Team {
     /// global file; left out while it is the default.
     #[serde(default, skip_serializing_if = "ProjectsConfig::is_default")]
     pub projects: ProjectsConfig,
+    /// The `ask:` block: what `up --ask` still prompts for. Left out while
+    /// it is the default.
+    #[serde(default, skip_serializing_if = "AskConfig::is_default")]
+    pub ask: AskConfig,
+}
+
+/// The `ask:` block of a team file (docs/config.md#ask-mode).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskConfig {
+    /// With `up --ask`, agents run jonggrang's own MCP tools without a
+    /// permission prompt (`jg_hook::harness::ask_allow_args`). `false`:
+    /// they ask for those too. Default `true`.
+    #[serde(default = "yes")]
+    pub allow_jonggrang_tools: bool,
+}
+
+impl Default for AskConfig {
+    fn default() -> Self {
+        AskConfig {
+            allow_jonggrang_tools: true,
+        }
+    }
+}
+
+impl AskConfig {
+    pub fn is_default(&self) -> bool {
+        *self == AskConfig::default()
+    }
 }
 
 /// The `projects:` block of a team file.
@@ -1721,6 +1750,19 @@ mod tests {
 
     /// The commented `automations:` example in EXAMPLE, uncommented, is a
     /// valid block (one rule per trigger kind it shows).
+    #[test]
+    fn ask_block_harness_allow_jonggrang_tools() {
+        let t = Team::default_team();
+        assert!(t.ask.allow_jonggrang_tools);
+        assert!(!serde_yaml::to_string(&t).unwrap().contains("ask:"));
+        let off = Team::parse(&format!("{EXAMPLE}ask:\n  allow_jonggrang_tools: false\n")).unwrap();
+        assert!(!off.ask.allow_jonggrang_tools);
+        assert!(serde_yaml::to_string(&off)
+            .unwrap()
+            .contains("allow_jonggrang_tools: false"));
+        assert!(Team::parse(&format!("{EXAMPLE}ask:\n  nope: 1\n")).is_err());
+    }
+
     #[test]
     fn env_passthrough_parses_and_validates() {
         let t = Team::parse(&format!(

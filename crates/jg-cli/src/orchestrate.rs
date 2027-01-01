@@ -35,8 +35,9 @@ pub struct UpArgs {
     #[arg(short = 's', long)]
     pub session: Option<String>,
     /// Ask instead of automating: Claude runs with acceptEdits (prompts for
-    /// shell commands) and the "trust this folder" dialog is left to you.
-    /// Default is full automation: no permission prompts, trust accepted
+    /// shell commands; jonggrang's own MCP tools are pre-allowed unless
+    /// `ask.allow_jonggrang_tools: false`) and the "trust this folder"
+    /// dialog is left to you. Default is full automation: no permission prompts, trust accepted
     /// (the project folder is pre-trusted in Claude's ~/.claude.json);
     /// jonggrang's hooks (leases, secrets) stay the guardrail.
     #[arg(long)]
@@ -183,14 +184,17 @@ pub fn plan_team(lead: &str, workers: &[String]) -> anyhow::Result<Vec<Member>> 
 /// Without the hooks and tools: a spawn uses [`agent_launch`], which adds them.
 #[cfg(test)]
 pub fn agent_args(kind: &str, yolo: bool, root: &std::path::Path) -> Vec<String> {
-    agent_args_with(kind, yolo, root, &[])
+    agent_args_with(kind, yolo, true, root, &[])
 }
 
 /// [`agent_args`] with `launch` (the harness's hook/tool args) after the
-/// permission and trust args, before the system prompt.
+/// permission and trust args, before the system prompt. `allow_jonggrang`
+/// (`ask.allow_jonggrang_tools`): without `yolo`, jonggrang's own MCP tools
+/// run without a prompt ([`jg_hook::harness::ask_allow_args`]).
 fn agent_args_with(
     kind: &str,
     yolo: bool,
+    allow_jonggrang: bool,
     root: &std::path::Path,
     launch: &[String],
 ) -> Vec<String> {
@@ -201,6 +205,9 @@ fn agent_args_with(
         .iter()
         .map(|s| (*s).to_string())
         .collect();
+    if !yolo && allow_jonggrang {
+        args.extend(jg_hook::harness::ask_allow_args(kind));
+    }
     if let Some(trust) = spec.trust_args.filter(|_| yolo) {
         args.extend(trust(root));
     }
@@ -241,16 +248,25 @@ pub fn agent_launch(
     passthrough: &[String],
 ) -> anyhow::Result<AgentLaunch> {
     let session = crate::runtime::recorded_session(root).flatten();
-    agent_launch_in(kind, model, yolo, root, passthrough, session.as_deref())
+    agent_launch_in(
+        kind,
+        model,
+        yolo,
+        true,
+        root,
+        passthrough,
+        session.as_deref(),
+    )
 }
 
 /// [`agent_launch`] for an agent of candi session `session` (`None`: the
 /// default session): it also gets that session's `local-<name>` MCP servers
-/// ([`add_local_mcp`]).
+/// ([`add_local_mcp`]). `allow_jonggrang`: see [`agent_args_with`].
 pub fn agent_launch_in(
     kind: &str,
     model: &jg_core::AgentModel,
     yolo: bool,
+    allow_jonggrang: bool,
     root: &std::path::Path,
     passthrough: &[String],
     session: Option<&str>,
@@ -263,7 +279,7 @@ pub fn agent_launch_in(
     }
     let bin = jg_hook::hook_bin()?;
     let home = jg_hook::harness::config_dir(root);
-    let mut l = agent_launch_with(kind, model, yolo, root, &bin, &home)?;
+    let mut l = agent_launch_with(kind, model, yolo, allow_jonggrang, root, &bin, &home)?;
     let session = session.unwrap_or("default");
     let st = crate::localmcp::wire::runtime_dir()
         .and_then(|base| crate::localmcp::forward::load(&base, session));
@@ -400,6 +416,7 @@ pub fn agent_launch_with(
     kind: &str,
     model: &jg_core::AgentModel,
     yolo: bool,
+    allow_jonggrang: bool,
     root: &std::path::Path,
     bin: &std::path::Path,
     home: &std::path::Path,
@@ -413,7 +430,7 @@ pub fn agent_launch_with(
     l.args.extend(m.args);
     l.env.extend(m.env);
     Ok(AgentLaunch {
-        args: agent_args_with(kind, yolo, root, &l.args),
+        args: agent_args_with(kind, yolo, allow_jonggrang, root, &l.args),
         env: l.env,
         scrub: jg_runtime::EnvScrub::default(),
     })
@@ -1500,6 +1517,7 @@ pub fn up(p: &Project, a: UpArgs, json: bool) -> anyhow::Result<i32> {
                 &m.kind,
                 &m.model,
                 !a.ask,
+                spec.ask.allow_jonggrang_tools,
                 &p.root,
                 &spec.env_passthrough,
                 session.as_deref(),
@@ -2334,6 +2352,8 @@ mod tests {
             [
                 "--permission-mode",
                 "acceptEdits",
+                "--allowedTools",
+                "mcp__jonggrang",
                 "--append-system-prompt",
                 sp.as_str()
             ]
@@ -2462,7 +2482,7 @@ mod tests {
             profile: Some("deep".into()),
             focus: None,
         };
-        let c = agent_launch_with("claude", &m, true, root, bin, &home).unwrap();
+        let c = agent_launch_with("claude", &m, true, true, root, bin, &home).unwrap();
         let at = c.args.iter().position(|a| a == "--model").expect("model");
         assert_eq!(c.args[at..at + 4], ["--model", "opus", "--effort", "high"]);
         let sp = c
@@ -2477,13 +2497,13 @@ mod tests {
             profile: None,
             focus: None,
         };
-        let p = agent_launch_with("pi", &pi, true, root, bin, &home).unwrap();
+        let p = agent_launch_with("pi", &pi, true, true, root, bin, &home).unwrap();
         assert!(
             p.args.windows(2).any(|w| w == ["--thinking", "off"]),
             "{:?}",
             p.args
         );
-        let e = agent_launch_with("claude", &pi, true, root, bin, &home).unwrap_err();
+        let e = agent_launch_with("claude", &pi, true, true, root, bin, &home).unwrap_err();
         assert!(
             format!("{e:#}").contains("claude cannot set effort off"),
             "{e:#}"
@@ -2496,6 +2516,7 @@ mod tests {
                 profile: None,
                 focus: None,
             },
+            true,
             true,
             root,
             bin,
@@ -2639,6 +2660,60 @@ mod tests {
         assert!(cfg["mcpServers"]["local-docs"].is_object());
     }
 
+    /// `up --ask`: Claude pre-allows jonggrang's own MCP server for the run
+    /// (right after the permission mode, followed by a flag so the
+    /// variadic `--allowedTools` takes only it); `ask.allow_jonggrang_tools:
+    /// false` leaves it out; full automation never needs it; harnesses
+    /// without a switch get nothing.
+    #[test]
+    fn ask_mode_harness_preallows_jonggrang_tools() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let h = tempfile::tempdir().unwrap();
+        let home = h.path().to_path_buf();
+        let bin = std::path::Path::new("/opt/jg/jonggrang");
+        let m = jg_core::AgentModel::default();
+        let allow = ["--allowedTools".to_string(), "mcp__jonggrang".into()];
+        let has = |a: &[String]| a.windows(2).any(|w| w == allow);
+
+        let ask = agent_launch_with("claude", &m, false, true, root, bin, &home).unwrap();
+        assert_eq!(
+            ask.args[..5],
+            [
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "mcp__jonggrang",
+                "--settings"
+            ],
+            "{:?}",
+            ask.args
+        );
+        // Never a wildcard over other servers or built-in tools.
+        assert_eq!(ask.args.iter().filter(|a| a.contains("mcp__")).count(), 1);
+
+        let off = agent_launch_with("claude", &m, false, false, root, bin, &home).unwrap();
+        assert!(!has(&off.args), "{:?}", off.args);
+        assert!(!off.args.iter().any(|a| a == "--allowedTools"));
+
+        for allow_jg in [true, false] {
+            let yolo = agent_launch_with("claude", &m, true, allow_jg, root, bin, &home).unwrap();
+            assert!(
+                !yolo.args.iter().any(|a| a == "--allowedTools"),
+                "{:?}",
+                yolo.args
+            );
+        }
+        for k in ["pi", "codex", "opencode"] {
+            for allow_jg in [true, false] {
+                let with = agent_launch_with(k, &m, false, allow_jg, root, bin, &home).unwrap();
+                let without = agent_launch_with(k, &m, false, false, root, bin, &home).unwrap();
+                assert_eq!(with, without, "{k}");
+            }
+        }
+        assert!(jg_hook::harness::ask_allow_args("nosuch").is_empty());
+    }
+
     #[test]
     fn agent_launch_adds_hooks_and_tools() {
         let d = tempfile::tempdir().unwrap();
@@ -2650,7 +2725,8 @@ mod tests {
         let dir = |k: &str| jg_hook::harness::global_dir(&home, k, bin);
         let sp = skill_system_prompt(&jg_hook::skill_command());
 
-        let c = agent_launch_with("claude", &Default::default(), true, root, bin, &home).unwrap();
+        let c =
+            agent_launch_with("claude", &Default::default(), true, true, root, bin, &home).unwrap();
         assert_eq!(
             c.args,
             [
@@ -2665,7 +2741,8 @@ mod tests {
         );
         assert!(c.env.is_empty());
 
-        let p = agent_launch_with("pi", &Default::default(), false, root, bin, &home).unwrap();
+        let p =
+            agent_launch_with("pi", &Default::default(), false, true, root, bin, &home).unwrap();
         assert_eq!(
             p.args,
             [
@@ -2677,7 +2754,8 @@ mod tests {
             ]
         );
 
-        let x = agent_launch_with("codex", &Default::default(), true, root, bin, &home).unwrap();
+        let x =
+            agent_launch_with("codex", &Default::default(), true, true, root, bin, &home).unwrap();
         let at = |pfx: &str| x.args.iter().position(|a| a.starts_with(pfx)).unwrap();
         assert!(
             at("projects=") < at("mcp_servers.jonggrang="),
@@ -2690,7 +2768,16 @@ mod tests {
             x.args
         );
 
-        let o = agent_launch_with("opencode", &Default::default(), true, root, bin, &home).unwrap();
+        let o = agent_launch_with(
+            "opencode",
+            &Default::default(),
+            true,
+            true,
+            root,
+            bin,
+            &home,
+        )
+        .unwrap();
         assert!(o.args.is_empty(), "{:?}", o.args);
         assert_eq!(
             o.env,
@@ -2699,7 +2786,9 @@ mod tests {
                 dir("opencode").display().to_string()
             )]
         );
-        assert!(agent_launch_with("nosuch", &Default::default(), true, root, bin, &home).is_err());
+        assert!(
+            agent_launch_with("nosuch", &Default::default(), true, true, root, bin, &home).is_err()
+        );
     }
 
     /// What `up` prepares before any pane exists (init for a fresh project,
@@ -2726,7 +2815,7 @@ mod tests {
         let bin = std::path::Path::new("/opt/jg/jonggrang");
         for k in jg_hook::harness::KINDS {
             for yolo in [true, false] {
-                agent_launch_with(k, &Default::default(), yolo, root, bin, &home).unwrap();
+                agent_launch_with(k, &Default::default(), yolo, true, root, bin, &home).unwrap();
             }
         }
         let mut all = Vec::new();

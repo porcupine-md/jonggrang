@@ -363,6 +363,19 @@ pub fn env_allow(kind: &str) -> &'static [&'static str] {
     get(kind).map_or(&[], |s| s.env_allow)
 }
 
+/// Launch args that pre-allow jonggrang's own MCP tools for harness `kind`
+/// in ask mode (`up --ask`, `ask.allow_jonggrang_tools`), so the agent is
+/// not asked once per jonggrang tool: those calls are already policed by
+/// jonggrang (leases, gate, reviewer). Per run only, never written to the
+/// user's settings. Empty for a harness with no such switch (or that never
+/// asks about MCP tools).
+pub fn ask_allow_args(kind: &str) -> Vec<String> {
+    match kind {
+        "claude" => claude::ask_allow_args(),
+        _ => vec![],
+    }
+}
+
 /// Every harness, available or not, registry order.
 pub const ALL: &[Spec] = &[
     claude::SPEC,
