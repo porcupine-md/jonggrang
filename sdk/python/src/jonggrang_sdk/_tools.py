@@ -2919,10 +2919,18 @@ class AsyncTools:
         options_source pane (read from the agent's pane) or fallback (the harness's
         usual keys, until the board reads the pane), null without options; dialog trust,
         bypass or mcp for a startup dialog found on the pane, else null; answer_keys
-        deprecated: the keys of options, usage: `{input, output, cache_read,
-        cache_write, tokens, cost_usd}` summed over its tasks, or null before any was
-        recorded; cost_usd null when the harness gives no cost), leases (glob, task,
-        holder) and approvals: tasks awaiting approval as review_list shows them.
+        deprecated: the keys of options, last_tool: its activity line, the latest tool
+        call its hooks reported (PreToolUse and PostToolUse), or null before any:
+        `{name, input_summary, at, added, removed}`: name the harness's tool name (Edit,
+        Bash, apply_patch, edit …), input_summary the tool's main argument as
+        agent_transcript summarises it (a path, the command's first line, a pattern …;
+        redacted, capped at 200 bytes), at unix seconds, added and removed the lines an
+        edit-like tool (Edit, MultiEdit, Write, apply_patch …) adds and removes, counted
+        from the hook payload (a whole-file write counts its lines as added, 0 removed),
+        null for other tools, usage: `{input, output, cache_read, cache_write, tokens,
+        cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null
+        when the harness gives no cost), leases (glob, task, holder) and approvals:
+        tasks awaiting approval as review_list shows them.
 
         Modes: read-only, control, full.
         """
@@ -4880,10 +4888,18 @@ class SyncTools:
         options_source pane (read from the agent's pane) or fallback (the harness's
         usual keys, until the board reads the pane), null without options; dialog trust,
         bypass or mcp for a startup dialog found on the pane, else null; answer_keys
-        deprecated: the keys of options, usage: `{input, output, cache_read,
-        cache_write, tokens, cost_usd}` summed over its tasks, or null before any was
-        recorded; cost_usd null when the harness gives no cost), leases (glob, task,
-        holder) and approvals: tasks awaiting approval as review_list shows them.
+        deprecated: the keys of options, last_tool: its activity line, the latest tool
+        call its hooks reported (PreToolUse and PostToolUse), or null before any:
+        `{name, input_summary, at, added, removed}`: name the harness's tool name (Edit,
+        Bash, apply_patch, edit …), input_summary the tool's main argument as
+        agent_transcript summarises it (a path, the command's first line, a pattern …;
+        redacted, capped at 200 bytes), at unix seconds, added and removed the lines an
+        edit-like tool (Edit, MultiEdit, Write, apply_patch …) adds and removes, counted
+        from the hook payload (a whole-file write counts its lines as added, 0 removed),
+        null for other tools, usage: `{input, output, cache_read, cache_write, tokens,
+        cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null
+        when the harness gives no cost), leases (glob, task, holder) and approvals:
+        tasks awaiting approval as review_list shows them.
 
         Modes: read-only, control, full.
         """

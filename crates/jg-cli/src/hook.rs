@@ -108,6 +108,14 @@ fn run_full(kind: &str, ev: HookEvent, raw: &str) -> jg_hook::HookOutput {
                             }));
                         }
                     }
+                    // The activity line (last_tool): best effort, throttled pushes.
+                    if matches!(ev, HookEvent::PreTool | HookEvent::PostTool) {
+                        if let Some(act) = jg_hook::harness::state::tool_activity(&v) {
+                            let _ = catch_unwind(AssertUnwindSafe(|| {
+                                ledger.record_last_tool(agent, &act)
+                            }));
+                        }
+                    }
                 }
                 return out;
             }

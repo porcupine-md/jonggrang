@@ -121,3 +121,27 @@ How it is filled in:
   `question`) and `dialog`. Once the dialog is gone, the agent is `idle`
   again. A state the hooks reported in the last 20 seconds is never
   replaced by a dialog on screen.
+
+## Activity line (`last_tool`)
+
+Each agent's latest tool call, for a one-line "what is it doing" without
+reading its transcript. `team_status` shows it as `agents[].last_tool`, and
+every `agent.state` event carries it in `data.last_tool` (`null` before any
+tool call):
+
+| Key | Value |
+|---|---|
+| `name` | the harness's own tool name (`Edit`, `Bash`, `apply_patch`, `edit` …) |
+| `input_summary` | the tool's main argument, the same summary `agent_transcript` makes: a path, the command's first line, a pattern, the files of a patch … (redacted, at most 200 bytes) |
+| `at` | unix seconds of the hook that reported it |
+| `added`, `removed` | lines an edit-like tool adds and removes, counted from the hook payload alone: old/new text of `Edit`, `MultiEdit` and the Pi and opencode `edit` tools (the lines both sides share are not counted), the `+`/`-` lines of an `apply_patch` / `patch`, every line of a whole-file `Write` as added (0 removed: the old file is not read). `null` for other tools |
+
+How it is filled in:
+
+- The universal hook records it on every `PreToolUse` and `PostToolUse`, for
+  every harness whose hooks report tool calls (Claude Code and Codex send
+  `tool_name`/`tool_input`, the Pi and opencode plugins `tool`/`input`).
+  It is best effort: an error there never fails the hook.
+- A tool call alone also emits `agent.state` (with `from` equal to
+  `state`), at most one per agent per second. `team_status` always shows
+  the latest call, and the next event carries it.

@@ -159,6 +159,199 @@ pub fn pending_tool(raw: &Value) -> Option<(String, Option<String>)> {
     Some((tool, target))
 }
 
+/// What one tool call did, for an agent's activity line (`last_tool`):
+/// the tool, its main argument and, for edit-like tools, the lines it adds
+/// and removes. The ledger stamps it with the time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolActivity {
+    /// The harness's own tool name (`Edit`, `apply_patch`, `bash` …).
+    pub name: String,
+    /// The transcript reader's summary: the tool's main argument (a path,
+    /// the command's first line, a pattern …), redacted and capped at
+    /// [`crate::transcript::SUMMARY_CAP`] bytes.
+    pub input_summary: String,
+    /// Lines added / removed by an edit-like tool (Edit, MultiEdit, Write,
+    /// apply_patch …), from the payload alone; `None` for other tools.
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+/// The [`ToolActivity`] of a PreToolUse / PostToolUse payload of any
+/// harness: Claude Code and Codex (`tool_name`, `tool_input`), Pi and
+/// opencode (`tool`, `input`). `None` without a tool name. Pure and cheap:
+/// line counts come from the payload's strings, never from the disk.
+pub fn tool_activity(raw: &Value) -> Option<ToolActivity> {
+    let name = str_field(raw, &["tool_name", "toolName", "tool"])?;
+    let input = raw
+        .get("tool_input")
+        .or_else(|| raw.get("toolInput"))
+        .or_else(|| raw.get("input"))
+        .unwrap_or(&Value::Null);
+    let patch = patch_of(&name, input);
+    let summary = match &patch {
+        Some(p) => patch_files(p).unwrap_or_else(|| crate::transcript::input_summary(input)),
+        None => crate::transcript::input_summary(input),
+    };
+    let (added, removed) = match &patch {
+        Some(p) => {
+            let (a, r) = patch_counts(p);
+            (Some(a), Some(r))
+        }
+        None => match edit_counts(&name, input) {
+            Some((a, r)) => (Some(a), Some(r)),
+            None => (None, None),
+        },
+    };
+    Some(ToolActivity {
+        name: cap_bytes(
+            &crate::security::redact(&name),
+            crate::transcript::SUMMARY_CAP,
+        ),
+        input_summary: cap_bytes(
+            &crate::security::redact(&summary),
+            crate::transcript::SUMMARY_CAP,
+        ),
+        added,
+        removed,
+    })
+}
+
+/// `s` cut to at most `max` bytes at a char boundary, `…` appended when cut.
+fn cap_bytes(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max.saturating_sub('…'.len_utf8());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// The patch body of an `apply_patch` / `patch` call, or of a shell
+/// command that pipes a patch to `apply_patch` (Codex).
+fn patch_of(name: &str, input: &Value) -> Option<String> {
+    let string_of = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        // argv form: ["apply_patch", "<patch>"] or ["bash", "-lc", "<script>"]
+        Value::Array(a) => a.iter().rev().find_map(Value::as_str).map(str::to_string),
+        _ => None,
+    };
+    if matches!(name, "apply_patch" | "patch") {
+        return input.as_str().map(str::to_string).or_else(|| {
+            ["patchText", "patch", "input", "command"]
+                .iter()
+                .find_map(|k| input.get(*k).and_then(string_of))
+        });
+    }
+    // A shell command: a string, or argv (`["bash", "-lc", "<script>"]` →
+    // the script, `["apply_patch", "<patch>"]` → the words joined).
+    let shell = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(a) => {
+            let w: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            match w.as_slice() {
+                [] => None,
+                [sh, flag, script] if flag.starts_with('-') && sh.contains("sh") => {
+                    Some(script.to_string())
+                }
+                w => Some(w.join(" ")),
+            }
+        }
+        _ => None,
+    };
+    let cmd = ["command", "cmd"]
+        .iter()
+        .find_map(|k| input.get(*k).and_then(shell))?;
+    let first = cmd.split_whitespace().next()?;
+    (matches!(first, "apply_patch" | "applypatch") && cmd.contains("*** Begin Patch"))
+        .then_some(cmd)
+}
+
+/// The files a patch names, comma-separated.
+fn patch_files(patch: &str) -> Option<String> {
+    let files: Vec<&str> = patch
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            l.strip_prefix("*** Update File: ")
+                .or_else(|| l.strip_prefix("*** Add File: "))
+                .or_else(|| l.strip_prefix("*** Delete File: "))
+        })
+        .map(str::trim)
+        .collect();
+    (!files.is_empty()).then(|| files.join(", "))
+}
+
+/// `(added, removed)` lines of a patch: its `+` and `-` body lines
+/// (headers `***`, `+++`, `---` and `@@` are not counted).
+fn patch_counts(patch: &str) -> (u64, u64) {
+    let (mut a, mut r) = (0, 0);
+    for l in patch.lines() {
+        if l.starts_with("***") || l.starts_with("+++") || l.starts_with("---") {
+            continue;
+        }
+        if l.starts_with('+') {
+            a += 1;
+        } else if l.starts_with('-') {
+            r += 1;
+        }
+    }
+    (a, r)
+}
+
+/// `(added, removed)` lines of an edit-like call: old/new string pairs
+/// (Claude `Edit` and `MultiEdit`, opencode `edit`, Pi `edit`, one pair or an
+/// `edits` list) or a whole-file write (`content` of a tool named `*write*`:
+/// every line added, none known removed). `None` for other tools.
+fn edit_counts(name: &str, input: &Value) -> Option<(u64, u64)> {
+    const OLD: &[&str] = &["old_string", "oldString", "oldText", "old_str"];
+    const NEW: &[&str] = &["new_string", "newString", "newText", "new_str"];
+    let pair = |v: &Value| -> Option<(u64, u64)> {
+        let get = |keys: &[&str]| keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str));
+        let (old, new) = (get(OLD), get(NEW));
+        if old.is_none() && new.is_none() {
+            return None;
+        }
+        Some(line_delta(old.unwrap_or(""), new.unwrap_or("")))
+    };
+    if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+        let mut total: Option<(u64, u64)> = None;
+        for e in edits {
+            if let Some((a, r)) = pair(e) {
+                let t = total.get_or_insert((0, 0));
+                t.0 += a;
+                t.1 += r;
+            }
+        }
+        if total.is_some() {
+            return total;
+        }
+    }
+    if let Some(p) = pair(input) {
+        return Some(p);
+    }
+    let content = input.get("content").and_then(Value::as_str)?;
+    name.to_ascii_lowercase()
+        .contains("write")
+        .then(|| (content.lines().count() as u64, 0))
+}
+
+/// Lines `new` adds and `old` loses once their common leading and trailing
+/// lines (the edit's context) are set aside.
+fn line_delta(old: &str, new: &str) -> (u64, u64) {
+    let o: Vec<&str> = old.lines().collect();
+    let n: Vec<&str> = new.lines().collect();
+    let pre = o.iter().zip(&n).take_while(|(a, b)| a == b).count();
+    let suf = o[pre..]
+        .iter()
+        .rev()
+        .zip(n[pre..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    ((n.len() - pre - suf) as u64, (o.len() - pre - suf) as u64)
+}
+
 /// Redacted, capped target text.
 pub fn cap_target(text: &str) -> String {
     let r = crate::security::redact(text.trim());
@@ -709,5 +902,95 @@ me@host ~/code/app ❯ claude --mcp-config .mcp.json
         assert_eq!(pending_tool(&json!({})), None);
         let mcp = json!({"tool_name": "mcp__x__y", "tool_input": {"a": 1}});
         assert_eq!(pending_tool(&mcp), Some(("mcp__x__y".into(), None)));
+    }
+
+    fn act(raw: Value) -> (String, String, Option<u64>, Option<u64>) {
+        let a = tool_activity(&raw).unwrap();
+        (a.name, a.input_summary, a.added, a.removed)
+    }
+
+    #[test]
+    fn last_tool_claude_edit_multiedit_write_bash() {
+        // Edit: the shared context line is not counted.
+        let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": "/r/src/a.rs",
+            "old_string": "fn a() {\n    old();\n}", "new_string": "fn a() {\n    new();\n    more();\n}"}});
+        assert_eq!(
+            act(edit),
+            ("Edit".into(), "/r/src/a.rs".into(), Some(2), Some(1))
+        );
+        let multi = json!({"tool_name": "MultiEdit", "tool_input": {"file_path": "/r/b.rs",
+            "edits": [{"old_string": "a", "new_string": "b\nc"}, {"old_string": "x\ny", "new_string": ""}]}});
+        assert_eq!(
+            act(multi),
+            ("MultiEdit".into(), "/r/b.rs".into(), Some(2), Some(3))
+        );
+        let write = json!({"tool_name": "Write", "tool_input": {"file_path": "/r/c.md", "content": "a\nb\nc\n"}});
+        assert_eq!(
+            act(write),
+            ("Write".into(), "/r/c.md".into(), Some(3), Some(0))
+        );
+        let bash = json!({"tool_name": "Bash", "tool_input": {"command": "cargo test -p x\necho"}});
+        assert_eq!(
+            act(bash),
+            ("Bash".into(), "cargo test -p x".into(), None, None)
+        );
+        assert_eq!(tool_activity(&json!({"prompt": "hi"})), None);
+    }
+
+    #[test]
+    fn last_tool_codex_apply_patch_and_shell() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@ fn a\n-old\n+new\n+more\n*** Add File: b.txt\n+hi\n*** End Patch\n";
+        let ap = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
+        assert_eq!(
+            act(ap),
+            (
+                "apply_patch".into(),
+                "src/a.rs, b.txt".into(),
+                Some(3),
+                Some(1)
+            )
+        );
+        let raw = json!({"tool_name": "apply_patch", "tool_input": patch});
+        assert_eq!(act(raw).2, Some(3));
+        let piped =
+            json!({"tool_name": "shell", "tool_input": {"command": ["apply_patch", patch]}});
+        assert_eq!(act(piped).3, Some(1));
+        let sh = json!({"tool_name": "shell", "tool_input": {"command": ["bash", "-lc", "cargo build"]}});
+        assert_eq!(act(sh), ("shell".into(), "cargo build".into(), None, None));
+    }
+
+    #[test]
+    fn last_tool_pi_and_opencode() {
+        let pi = json!({"event": "tool_result", "tool": "edit",
+            "input": {"path": "src/x.ts", "oldText": "a\nb", "newText": "a\nc"}});
+        assert_eq!(
+            act(pi),
+            ("edit".into(), "src/x.ts".into(), Some(1), Some(1))
+        );
+        let pi_w = json!({"tool": "write", "input": {"path": "n.txt", "content": "1\n2"}});
+        assert_eq!(act(pi_w).2, Some(2));
+        let oc = json!({"tool": "edit", "input": {"filePath": "/r/y.go", "oldString": "x", "newString": "y\nz"}});
+        assert_eq!(act(oc), ("edit".into(), "/r/y.go".into(), Some(2), Some(1)));
+        let oc_patch = json!({"tool": "patch", "input": {"patchText": "*** Begin Patch\n*** Delete File: old.rs\n*** End Patch"}});
+        assert_eq!(
+            act(oc_patch),
+            ("patch".into(), "old.rs".into(), Some(0), Some(0))
+        );
+        let oc_read = json!({"tool": "read", "input": {"filePath": "/r/z.rs"}});
+        assert_eq!(act(oc_read), ("read".into(), "/r/z.rs".into(), None, None));
+    }
+
+    #[test]
+    fn last_tool_summary_redacted_and_capped() {
+        let secret = ["postgres:", "//u:", "hunter2pw", "@db/x"].concat();
+        let leak =
+            json!({"tool_name": "Bash", "tool_input": {"command": format!("psql {secret}")}});
+        assert!(!act(leak).1.contains("hunter2pw"));
+        let long = json!({"tool_name": "Bash", "tool_input": {"command": "é".repeat(500)}});
+        let s = act(long).1;
+        assert!(
+            s.len() <= crate::transcript::SUMMARY_CAP && s.ends_with('…'),
+            "{s}"
+        );
     }
 }

@@ -656,6 +656,7 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
         .into_iter()
         .map(|r| (r.agent.clone(), r))
         .collect();
+    let last_tools = l.last_tools().map_err(fmt_err)?;
     let agents: Vec<Value> = l
         .list_agents()
         .map_err(fmt_err)?
@@ -683,6 +684,7 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
                    "state": st.map(|r| r.state.as_str()),
                    "state_since": st.map(|r| r.since),
                    "needs_input": needs_input,
+                   "last_tool": last_tools.get(&a.id),
                    "usage": usage.get(&a.id).map(usage_json)})
         })
         .collect();

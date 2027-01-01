@@ -14,8 +14,16 @@
 //! The hook path must stay fast and never fail the hook: an unchanged state
 //! costs one read transaction and no write; a change writes the row and
 //! emits `agent.state` in one transaction.
+//!
+//! The same row keeps the agent's activity line, `last_tool` (its latest
+//! tool call: name, input summary, time, lines added/removed), written on
+//! every PreToolUse and PostToolUse ([`SqliteLedger::record_last_tool`]).
+//! Every `agent.state` event carries it; a tool call alone also emits one
+//! (with `from == state`), at most one per agent per [`TOOL_PUSH_MS`].
 use crate::{now, tx_emit, tx_find_agent, Ctx, SqliteLedger};
-use jg_hook::harness::state::{keys_of, PromptKind, PromptOption, Signal, OPTIONS_FALLBACK};
+use jg_hook::harness::state::{
+    keys_of, PromptKind, PromptOption, Signal, ToolActivity, OPTIONS_FALLBACK,
+};
 use jg_proto::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -41,7 +49,57 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              target TEXT,
              at INTEGER NOT NULL
          );",
-    )
+    )?;
+    let cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('agent_state')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !cols.iter().any(|c| c == "last_tool") {
+        conn.execute_batch(
+            "ALTER TABLE agent_state ADD COLUMN last_tool TEXT;
+             ALTER TABLE agent_state ADD COLUMN tool_pushed_ms INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Least time between two `agent.state` events a tool call alone emits for
+/// one agent (ms). The row always has the latest `last_tool`; the next
+/// event carries it.
+pub const TOOL_PUSH_MS: i64 = 1000;
+
+/// An agent's activity line: its latest tool call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastTool {
+    /// The harness's tool name (`Edit`, `Bash`, `apply_patch`, `edit` …).
+    pub name: String,
+    /// The tool's main argument (a path, the command's first line …),
+    /// redacted and capped as the transcript reader makes it.
+    pub input_summary: String,
+    /// Unix seconds of the hook that reported it.
+    pub at: i64,
+    /// Lines added / removed by an edit-like tool; null for other tools.
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn tx_last_tool(tx: &Transaction, agent: &str) -> Result<Option<LastTool>> {
+    let raw: Option<Option<String>> = tx
+        .query_row(
+            "SELECT last_tool FROM agent_state WHERE agent = ?1",
+            [agent],
+            |r| r.get(0),
+        )
+        .optional()
+        .ctx("agent last tool")?;
+    Ok(raw.flatten().and_then(|s| serde_json::from_str(&s).ok()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +356,7 @@ fn tx_put(
             "from": cur.map(|c| c.state.as_str()),
             "since": since,
             "detail": detail,
+            "last_tool": tx_last_tool(tx, agent)?,
         }),
     )?;
     Ok(Some(AgentStateRow {
@@ -377,6 +436,102 @@ impl SqliteLedger {
             )
             .ctx("record pending tool")?;
             Ok(())
+        })
+    }
+
+    /// Record `who`'s latest tool call (PreToolUse / PostToolUse) as its
+    /// `last_tool`, in one write. Emits `agent.state` (state unchanged,
+    /// `from == state`) unless one was emitted for it in the last
+    /// [`TOOL_PUSH_MS`]. No state row yet: starts one as `working`.
+    /// Unknown agent: nothing (`Ok(None)`).
+    pub fn record_last_tool(&self, who: &str, act: &ToolActivity) -> Result<Option<LastTool>> {
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let lt = LastTool {
+                name: act.name.clone(),
+                input_summary: act.input_summary.clone(),
+                at: now(),
+                added: act.added,
+                removed: act.removed,
+            };
+            let cur = tx_row(tx, &a.id)?;
+            let pushed: i64 = tx
+                .query_row(
+                    "SELECT tool_pushed_ms FROM agent_state WHERE agent = ?1",
+                    [&a.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ctx("agent tool push")?
+                .unwrap_or(0);
+            let ms = now_ms();
+            let push = ms - pushed >= TOOL_PUSH_MS || ms < pushed;
+            let (state, since, detail) = match &cur {
+                Some(c) => (c.state, c.since, c.detail.clone()),
+                None => (AgentState::Working, lt.at, StateDetail::default()),
+            };
+            tx.execute(
+                "INSERT INTO agent_state (agent, state, since, detail, last_tool, tool_pushed_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(agent) DO UPDATE SET last_tool = ?5, tool_pushed_ms = ?6",
+                params![
+                    a.id,
+                    state.as_str(),
+                    since,
+                    crate::to_json(&detail),
+                    crate::to_json(&lt),
+                    if push { ms } else { pushed }
+                ],
+            )
+            .ctx("record last tool")?;
+            if push {
+                tx_emit(
+                    tx,
+                    EVENT,
+                    None,
+                    Some(&a.id),
+                    &json!({
+                        "state": state.as_str(),
+                        "from": cur.as_ref().map(|c| c.state.as_str()),
+                        "since": since,
+                        "detail": detail,
+                        "last_tool": lt,
+                    }),
+                )?;
+            }
+            Ok(Some(lt))
+        })
+    }
+
+    /// `who`'s `last_tool`, if any hook reported one.
+    pub fn last_tool(&self, who: &str) -> Result<Option<LastTool>> {
+        self.read(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            tx_last_tool(tx, &a.id)
+        })
+    }
+
+    /// Every agent's `last_tool`, by agent id (agents without one left out).
+    pub fn last_tools(&self) -> Result<std::collections::HashMap<String, LastTool>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare("SELECT agent, last_tool FROM agent_state WHERE last_tool IS NOT NULL")
+                .ctx("last tools")?;
+            let rows = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .ctx("last tools")?;
+            let mut out = std::collections::HashMap::new();
+            for r in rows {
+                let (a, s) = r.ctx("last tools")?;
+                if let Ok(lt) = serde_json::from_str(&s) {
+                    out.insert(a, lt);
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -612,5 +767,104 @@ mod tests {
             StateDetail::text(&long).text.unwrap().chars().count(),
             DETAIL_MAX_CHARS + 1
         );
+    }
+
+    fn ledger(agent: &str) -> (tempfile::TempDir, SqliteLedger) {
+        let d = tempfile::tempdir().unwrap();
+        let l = SqliteLedger::open(d.path()).unwrap();
+        l.register_agent(AgentInfo {
+            id: agent.into(),
+            name: agent.into(),
+            aliases: vec![],
+            role: Role::Worker,
+            kind: "claude".into(),
+            pane_id: None,
+            status: "idle".into(),
+            context_used: None,
+            last_seen: 0,
+        })
+        .unwrap();
+        (d, l)
+    }
+
+    fn tool_events(l: &SqliteLedger) -> Vec<serde_json::Value> {
+        l.events_since(0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == EVENT)
+            .map(|e| e.data)
+            .collect()
+    }
+
+    fn edit_payload(path: &str) -> serde_json::Value {
+        json!({"tool_name": "Edit", "tool_input": {"file_path": path,
+               "old_string": "a", "new_string": "b\nc"}})
+    }
+
+    #[test]
+    fn agent_last_tool_recorded_pushed_and_throttled() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        let act = jg_hook::harness::state::tool_activity(&edit_payload("/r/a.rs")).unwrap();
+        let lt = l.record_last_tool("w1", &act).unwrap().unwrap();
+        assert_eq!(
+            (
+                lt.name.as_str(),
+                lt.input_summary.as_str(),
+                lt.added,
+                lt.removed
+            ),
+            ("Edit", "/r/a.rs", Some(2), Some(1))
+        );
+        // The state row is untouched; the event carries last_tool.
+        assert_eq!(
+            l.agent_state("w1").unwrap().unwrap().state,
+            AgentState::Working
+        );
+        let evs = tool_events(&l);
+        assert_eq!(evs.len(), 2, "{evs:?}");
+        assert_eq!(evs[1]["from"], "working");
+        assert_eq!(evs[1]["state"], "working");
+        assert_eq!(evs[1]["last_tool"]["input_summary"], "/r/a.rs");
+        assert_eq!(evs[1]["last_tool"]["added"], 2);
+        // A second call within TOOL_PUSH_MS: stored, not pushed.
+        let bash = jg_hook::harness::state::tool_activity(
+            &json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"}}),
+        )
+        .unwrap();
+        l.record_last_tool("w1", &bash).unwrap();
+        assert_eq!(tool_events(&l).len(), 2);
+        let now = l.last_tool("w1").unwrap().unwrap();
+        assert_eq!((now.name.as_str(), now.added), ("Bash", None));
+        assert_eq!(l.last_tools().unwrap()["w1"], now);
+        // A state change carries the latest last_tool.
+        l.record_agent_signal("w1", &Signal::Stopped { message: None })
+            .unwrap();
+        let evs = tool_events(&l);
+        assert_eq!(evs.len(), 3);
+        assert_eq!(evs[2]["state"], "idle");
+        assert_eq!(evs[2]["last_tool"]["name"], "Bash");
+        assert!(evs[2]["last_tool"]["added"].is_null());
+        // Past the throttle window: pushed again.
+        std::thread::sleep(std::time::Duration::from_millis(TOOL_PUSH_MS as u64 + 50));
+        l.record_last_tool("w1", &act).unwrap();
+        let evs = tool_events(&l);
+        assert_eq!(evs.len(), 4);
+        assert_eq!(evs[3]["from"], "idle");
+    }
+
+    #[test]
+    fn agent_last_tool_starts_a_row_and_ignores_unknown_agents() {
+        let (_d, l) = ledger("w1");
+        let act = jg_hook::harness::state::tool_activity(&edit_payload("x")).unwrap();
+        assert_eq!(l.record_last_tool("nobody", &act).unwrap(), None);
+        assert!(l.record_last_tool("w1", &act).unwrap().is_some());
+        let r = l.agent_state("w1").unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Working);
+        assert!(tool_events(&l)[0]["from"].is_null());
+        // A later state write keeps last_tool.
+        l.set_agent_state("w1", AgentState::Blocked, StateDetail::text("x"))
+            .unwrap();
+        assert_eq!(l.last_tool("w1").unwrap().unwrap().input_summary, "x");
     }
 }

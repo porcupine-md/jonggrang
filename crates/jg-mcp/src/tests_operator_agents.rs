@@ -275,6 +275,45 @@ fn team_status_carries_agent_state_and_the_question() {
 }
 
 #[test]
+fn team_status_carries_last_tool_and_agent_state_events_push_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = project(d.path());
+    let l = jg_core::SqliteLedger::open(&root).unwrap();
+    // A Claude Edit (PostToolUse payload) and a Pi bash call.
+    let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": "/p/src/a.rs",
+                      "old_string": "x", "new_string": "y\nz"}});
+    let act = jg_hook::harness::state::tool_activity(&edit).unwrap();
+    l.record_last_tool("a2", &act).unwrap();
+    let pi = json!({"tool": "bash", "input": {"command": "npm test"}});
+    l.record_last_tool("a3", &jg_hook::harness::state::tool_activity(&pi).unwrap())
+        .unwrap();
+    let cli = Cli {
+        calls: RefCell::new(vec![]),
+    };
+    let r = |a: &[String]| cli.run(a);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![root.clone()]), &r);
+    let v = json_of(op.call("team_status", &Map::new()));
+    let agents = v["agents"].as_array().unwrap();
+    let a2 = agents.iter().find(|a| a["id"] == "a2").unwrap();
+    assert_eq!(a2["last_tool"]["name"], "Edit");
+    assert_eq!(a2["last_tool"]["input_summary"], "/p/src/a.rs");
+    assert_eq!(a2["last_tool"]["added"], 2);
+    assert_eq!(a2["last_tool"]["removed"], 1);
+    assert!(a2["last_tool"]["at"].as_i64().unwrap() > 0);
+    assert_eq!(a2["state"], "working");
+    let a3 = agents.iter().find(|a| a["id"] == "a3").unwrap();
+    assert_eq!(a3["last_tool"]["name"], "bash");
+    assert_eq!(a3["last_tool"]["added"], Value::Null);
+    // The push: an agent.state event carrying last_tool.
+    let evs = l.events_since(0).unwrap();
+    let pushed = evs
+        .iter()
+        .find(|e| e.kind == "agent.state" && e.agent.as_deref() == Some("a2"))
+        .unwrap();
+    assert_eq!(pushed.data["last_tool"]["input_summary"], "/p/src/a.rs");
+}
+
+#[test]
 fn agent_prompt_queues_for_a_busy_agent_and_the_queue_tools_manage_it() {
     let d = tempfile::tempdir().unwrap();
     let root = project(d.path());
