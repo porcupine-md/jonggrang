@@ -124,21 +124,40 @@ One JSON-RPC 2.0 message per line (newline-delimited JSON), both directions, as 
 |---|---|---|---|
 | `initialize` | `{protocolVersion, capabilities, clientInfo: {name, version}}` | `{protocolVersion, capabilities: {tools: {}, experimental?: {"jonggrang/events": {push: true}}}, serverInfo: {name, version}, instructions}` | An unknown protocolVersion negotiates the newest one the server speaks. clientInfo.name is shown in confirm prompts and logged. A client that sends capabilities.experimental["jonggrang/events"] = {} opts in to server push: the reply advertises it and events/subscribe is accepted. |
 | `notifications/initialized` | `none` | `none (a notification: no reply)` | Send it after initialize, as MCP clients do; the server ignores notifications. |
-| `ping` | `none` | `{}` |  |
+| `ping` | `none` | `{}` | The MCP keep-alive. To measure latency call the ping tool: it returns the server's clock and version. |
 | `events/subscribe` | `{subscription?, cursor?, project?, projects?, kinds?, pane?}` | `{subscription, cursor, reset?}` | Push opt-in only (else a JSON-RPC error -32601). Subscribes to events_wait's events with its filters: the server then sends notifications/jonggrang/events whenever some pass. subscription is the client's id for it (the server assigns s<n> when absent); with a known cursor the events since it come first, an unknown one sets reset: true. At most 8 per connection (-32602 past that, for a duplicate id or a bad filter). |
 | `events/unsubscribe` | `{subscription}` | `{}` | Ends a subscription; -32602 for an unknown one. |
 | `notifications/jonggrang/events` | `{subscription, cursor, events, reset?}` | `none (a server notification)` | Sent by the server for a subscription, between replies: events and cursor exactly as events_wait returns them (the cursor works for events_wait too). Polled every 500 ms while subscriptions exist; not while a tools/call runs. |
 | `tools/list` | `none` | `{tools: [{name, description, inputSchema}]}` | Only the tools the server's mode allows. |
-| `tools/call` | `{name, arguments}` | `{content: [{type: "text", text}], isError}` | A refusal or failure is isError: true with the reason in text, never a JSON-RPC error. |
+| `tools/call` | `{name, arguments}` | `{content: [{type: "text", text}], isError, data?: {code}, jonggrang?: {code?, confirm?}}` | A refusal or failure is isError: true with the reason in text, never a JSON-RPC error; data.code is its machine code (operator.error_codes), jonggrang.code the older finer one. |
 
-| Code | Message | When |
-|---|---|---|
-| -32700 | `parse error: …` | a line that is not JSON (id null) |
-| -32600 | `invalid request: expected a JSON object` | a JSON line that is not an object |
-| -32601 | `method not found: <method>` | an unknown method |
-| -32602 | `tools/call: missing tool name` | tools/call without params.name |
+| Code | data.code | Message | When |
+|---|---|---|---|
+| -32700 | `invalid_args` | `parse error: …` | a line that is not JSON (id null) |
+| -32600 | `invalid_args` | `invalid request: expected a JSON object` | a JSON line that is not an object |
+| -32601 | `not_found` | `method not found: <method>` | an unknown method |
+| -32602 | `invalid_args` | `tools/call: missing tool name` | tools/call without params.name |
 
 A notification (no `id`) gets no reply. Everything else about a tool call, failures included, is a normal `tools/call` result.
+
+## Error codes
+
+Every error carries a stable machine code in `data.code`: an `isError: true` `tools/call` result as `result.data.code`, a JSON-RPC error as `error.data.code`. Branch on it, not on the text: the text is for people and may change. `jonggrang.code` on a tool result keeps the older, finer code for older clients.
+
+| data.code | When |
+|---|---|
+| `not_found` | The named tool, method, project, task, agent, pane, file, session or subscription does not exist (or is not in this mode's tool list), or the project has no board yet. |
+| `refused` | Refused for safety: a protected store (env files, credentials …), a target outside this operator's scope, or an action the host never does remotely. Nothing ran. |
+| `confirm_denied` | Control mode: the user denied the confirm. Nothing ran. |
+| `confirm_timeout` | Control mode: nobody answered the confirm within operator.confirm_timeout. Nothing ran. |
+| `confirm_nobody` | Control mode: no candi client is attached to ask for the confirm. Nothing ran. |
+| `not_running` | The candi session the call needs (the project's) is stopped: start it with session_create or `jonggrang up`. Nothing was sent. |
+| `unsupported` | The host's candi is older and lacks the candi API method the tool needs, or the method needs an opt-in the connection did not make (events/subscribe without the push capability). |
+| `mode` | The connection's mode is too low: a write tool in read-only mode, or candi_call while it is off. |
+| `invalid_args` | A missing, malformed or out-of-range argument, an ambiguous project, or a malformed JSON-RPC message. |
+| `conflict` | The target's state forbids it: the name already exists, the session is running, the lease is held or the task already touched the file. |
+| `busy` | Too many at once (subscriptions, pane streams, calls) or the server is closing: retry later. |
+| `internal` | Anything else: the underlying command ran and failed (its output is in the text). |
 
 ## Common errors
 
@@ -244,6 +263,8 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | Events and history | [operator-mcp.md](operator-mcp.md) | events_wait, events_history, events/subscribe |  |
 | Files and git | [files-and-git.md](files-and-git.md) | diff, files_read, files_list, grep, git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, git_branch_switch |  |
 | Host info | [operator-mcp.md](operator-mcp.md) | host_info |  |
+| Latency probe | [operator-mcp.md](operator-mcp.md) | ping (the tool: the server clock and version); the JSON-RPC ping method for keep-alives |  |
+| Machine error codes | [operator-mcp.md](operator-mcp.md) | data.code on every isError result and JSON-RPC error (spec operator.error_codes) |  |
 | Peers (server-to-server) | [peers.md](peers.md) | peer_list, peer_status, peer_log, link_list, link_send (to name@peer) | Pairing (peer invite, peer add), rename and remove (the revoke): pairing needs a human on each side, so a remote client must not pair or unpair servers. |
 | Peer trust: mode and scope (`peer mode`, `peer scope`, `peer scope --agents`) | [peers.md](peers.md) | none: never remote | They set what a paired server may do and see here (its authority, the projects and whether our agents are shared): a remote client must not raise its own or a peer's trust, so they are run on the host by its user. |
 | Tunnel and paired devices | [tunnel.md](tunnel.md) | tunnel_status, tunnel_devices | tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel. |
@@ -284,6 +305,7 @@ Every user-facing feature ships with its API in the same change: operator tools 
 | [`review_approve`](#review_approve) | reviews | `control`, `full` | never |
 | [`review_reject`](#review_reject) | reviews | `control`, `full` | never |
 | [`host_info`](#host_info) | sessions | `read-only`, `control`, `full` | never |
+| [`ping`](#ping) | host | `read-only`, `control`, `full` | never |
 | [`task_retry`](#task_retry) | planning | `control`, `full` | never |
 | [`task_revert`](#task_revert) | planning | `control`, `full` | conditional: unless dry_run is true (reverts a done task's commit) |
 | [`task_import`](#task_import) | planning | `control`, `full` | never |
@@ -3735,6 +3757,33 @@ Errors besides the [common ones](#common-errors):
 ## host
 
 Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API).
+
+### `ping`
+
+Answer at once with the server's clock (server_time_ms, Unix milliseconds) and jonggrang version: time the round trip to measure latency. Runs nothing and is not logged.
+
+- **Modes**: `read-only`, `control`, `full`
+- **Confirm in control mode**: never
+
+No parameters.
+
+**Result** (json): `{server_time_ms, version}`: the server's clock when it answered (Unix milliseconds) and its jonggrang version. Runs nothing and is not logged: time the round trip to measure latency. (The JSON-RPC `ping` method answers `{}` for MCP keep-alives.)
+
+```json
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"ping"}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"server_time_ms\": 1798786100123,\n  \"version\": \"0.9.0\"\n}","type":"text"}],"isError":false}}
+```
+
+The result text, parsed:
+
+```json
+{
+  "server_time_ms": 1798786100123,
+  "version": "0.9.0"
+}
+```
+
+Typed result: `Pong` (its JSON Schema is `result.schema` in jonggrang-api.json; the SDKs return it as a typed value).
 
 ### `peer_list`
 

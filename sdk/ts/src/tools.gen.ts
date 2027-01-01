@@ -29,6 +29,7 @@ export const TOOL_NAMES = [
   "review_approve",
   "review_reject",
   "host_info",
+  "ping",
   "task_retry",
   "task_revert",
   "task_import",
@@ -133,6 +134,7 @@ export const TOOL_INFO: Record<string, { json: boolean; modes: string[]; project
   review_approve: { json: false, modes: ["control","full"], project: true },
   review_reject: { json: false, modes: ["control","full"], project: true },
   host_info: { json: true, modes: ["read-only","control","full"], project: false },
+  ping: { json: true, modes: ["read-only","control","full"], project: false },
   task_retry: { json: true, modes: ["control","full"], project: true },
   task_revert: { json: true, modes: ["control","full"], project: true },
   task_import: { json: true, modes: ["control","full"], project: true },
@@ -571,6 +573,12 @@ export interface ReviewRejectArgs {
  * Arguments of `host_info`.
  */
 export interface HostInfoArgs {
+}
+
+/**
+ * Arguments of `ping`.
+ */
+export interface PingArgs {
 }
 
 /**
@@ -2166,6 +2174,21 @@ export interface HostInfo {
 }
 
 /**
+ * ping: the server's clock and version.
+ * Unknown keys a newer host adds may be present.
+ */
+export interface Pong {
+  /**
+   * The server's clock when it answered, in Unix milliseconds.
+   */
+  server_time_ms: number;
+  /**
+   * Its jonggrang version.
+   */
+  version: string;
+}
+
+/**
  * One entry of files_list.
  * Unknown keys a newer host adds may be present.
  */
@@ -2795,6 +2818,16 @@ export abstract class ToolMethods {
    */
   hostInfo(args?: HostInfoArgs, opts?: CallOptions): Promise<HostInfo> {
     return this.callTool("host_info", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<HostInfo>;
+  }
+
+  /**
+   * Answer at once with the server's clock (server_time_ms, Unix milliseconds) and jonggrang version: time the round trip to measure latency. Runs nothing and is not logged.
+   *
+   * Tool `ping`; modes: read-only, control, full.
+   * @returns `{server_time_ms, version}`: the server's clock when it answered (Unix milliseconds) and its jonggrang version. Runs nothing and is not logged: time the round trip to measure latency. (The JSON-RPC `ping` method answers `{}` for MCP keep-alives.)
+   */
+  ping(args?: PingArgs, opts?: CallOptions): Promise<Pong> {
+    return this.callTool("ping", (args ?? {}) as unknown as Record<string, unknown>, opts) as unknown as Promise<Pong>;
   }
 
   /**

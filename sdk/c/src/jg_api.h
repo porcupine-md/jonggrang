@@ -21,7 +21,7 @@ extern "C" {
 #define JG_FALSE (-1)
 
 /* Every tool name in the spec, in its order. */
-#define JG_OP_TOOL_COUNT 98
+#define JG_OP_TOOL_COUNT 99
 extern const char *const jg_op_tool_names[JG_OP_TOOL_COUNT];
 
 /* --- projects: Projects in scope: list, open, clone, create, start and stop their teams. --- */
@@ -777,6 +777,9 @@ typedef struct {
 int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, const char **text, size_t *len);
 
 /* --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). --- */
+
+/* ping: Answer at once with the server's clock (server_time_ms, Unix milliseconds) and jonggrang version: time the round trip to measure latency. Runs nothing and is not logged. Modes: read-only, control, full. */
+int jg_op_ping(jg_client *c, const char **text, size_t *len);
 
 /* peer_list: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), whether agents are shared each way, transport, online, queued, state (active, expired, revoked by peer, or removing (revoke pending)). With `project`: also that project's message counts per peer (queued, delivered, refused, expired) and the agents the peer shares with us. Pairing, mode, scope, rename and remove stay local. Modes: read-only, control, full. */
 typedef struct {

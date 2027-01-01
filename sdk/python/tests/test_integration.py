@@ -144,7 +144,7 @@ def test_control_device_over_tcp(host: Host, tmp_path: Path) -> None:
             assert op.mode == "control" and op.grant is not None
             info = await op.host_info()
             assert isinstance(info, dict), info
-            await op.ping()
+            await op.keepalive()
             names = {t["name"] for t in await op.tools_list()}
             assert {"task_add", "team_status", "events_wait"} <= names
             projects = await op.projects_list()
@@ -166,10 +166,11 @@ def test_control_device_over_tcp(host: Host, tmp_path: Path) -> None:
             # tool error with the host's reason, not a broken stream.
             with pytest.raises(jg.ToolError, match="candi"):
                 await op.events_wait(timeout=0)
-            await op.ping()
+            await op.keepalive()
             with pytest.raises(jg.ToolError) as e:
                 await op.call("no_such_tool")
-            assert e.value.code == "unknown_tool" == e.value.error_code
+            assert e.value.code == "not_found" == e.value.error_code
+            assert e.value.detail == "unknown_tool"
 
     asyncio.run(go())
 
@@ -180,7 +181,7 @@ def test_control_device_over_tcp(host: Host, tmp_path: Path) -> None:
 
     async def via_lite() -> None:
         async with await c.operator(im) as op:
-            await op.ping()
+            await op.keepalive()
 
     asyncio.run(via_lite())
 

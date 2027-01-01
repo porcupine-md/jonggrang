@@ -370,7 +370,15 @@ class Operator(AsyncTools):
             return
         if "error" in msg:
             e = msg["error"] or {}
-            f.set_exception(RpcError(int(e.get("code", 0)), str(e.get("message", ""))))
+            d = e.get("data")
+            hc = d.get("code") if isinstance(d, dict) else None
+            f.set_exception(
+                RpcError(
+                    int(e.get("code", 0)),
+                    str(e.get("message", "")),
+                    hc if isinstance(hc, str) else None,
+                )
+            )
         else:
             f.set_result(msg.get("result"))
 
@@ -433,8 +441,10 @@ class Operator(AsyncTools):
             msg["params"] = params
         await self._send(msg)
 
-    async def ping(self, timeout: Optional[float] = 30.0) -> None:
-        """A keepalive round trip."""
+    async def keepalive(self, timeout: Optional[float] = 30.0) -> None:
+        """A keepalive round trip (the JSON-RPC ``ping`` method; works with
+        every host). ``ping()`` is the ping tool: the server's clock and
+        version, to measure latency."""
         await self.request("ping", timeout=timeout)
 
     async def tools_list(self) -> List[Dict[str, Any]]:
@@ -446,8 +456,9 @@ class Operator(AsyncTools):
 
     async def call_raw(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """``tools/call`` without interpretation: the raw result (``content``,
-        ``isError``, and the host's ``jonggrang`` extras: ``code`` on a
-        refusal, ``confirm`` after a control-mode confirm)."""
+        ``isError``, on a refusal ``data.code`` (the stable machine code),
+        and the host's ``jonggrang`` extras: ``code`` on a refusal (the
+        older, finer code), ``confirm`` after a control-mode confirm)."""
         r = await self.request("tools/call", {"name": name, "arguments": arguments or {}})
         if not isinstance(r, dict):
             raise ProtocolError(f"{name}: tools/call result is not an object")
@@ -464,9 +475,12 @@ class Operator(AsyncTools):
             if isinstance(c, dict) and c.get("type") == "text"
         )
         if r.get("isError"):
-            j = r.get("jonggrang")
-            code = j.get("code") if isinstance(j, dict) else None
-            raise tool_error(name, text, code if isinstance(code, str) else None)
+            def code_in(k: str) -> Optional[str]:
+                v = r.get(k)
+                c = v.get("code") if isinstance(v, dict) else None
+                return c if isinstance(c, str) else None
+
+            raise tool_error(name, text, code_in("jonggrang"), code_in("data"))
         return text
 
     async def call_json(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Any:

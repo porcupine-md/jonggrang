@@ -16,10 +16,12 @@ export interface ToolInfo {
 export interface ToolResult {
   content: { type: string; text?: string }[];
   isError?: boolean;
+  /** On an error: its stable machine code (`HOST_CODES`). Absent from older hosts. */
+  data?: { code?: string; [key: string]: JsonValue | undefined };
   /**
-   * The host's machine-readable extras: `code` on a refusal
-   * (`confirm_denied`, `project_not_found`, ...), `confirm` after a
-   * control-mode confirm. Absent from older hosts.
+   * The host's machine-readable extras: `code` on a refusal, the older
+   * finer code (`confirm_denied`, `project_not_found`, ...), `confirm`
+   * after a control-mode confirm. Absent from older hosts.
    */
   jonggrang?: { code?: string; confirm?: { id: string; outcome?: string }; [key: string]: JsonValue | undefined };
 }
@@ -124,7 +126,7 @@ class Rpc {
         const line = await r.line(MAX_LINE_BYTES);
         if (line === null) break;
         if (line.length === 0) continue;
-        let m: { id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: { code?: number; message?: string } };
+        let m: { id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: { code?: number; message?: string; data?: { code?: unknown } } };
         try {
           m = JSON.parse(utf8d.decode(line));
         } catch {
@@ -165,6 +167,7 @@ class Rpc {
           w.reject(
             new JonggrangError("Rpc", `JSON-RPC error ${m.error.code}: ${m.error.message ?? ""}`, {
               rpcCode: m.error.code,
+              hostCode: typeof m.error.data?.code === "string" ? m.error.data.code : undefined,
             }),
           );
         } else w.resolve(m.result);
@@ -345,8 +348,12 @@ export class Operator extends ToolMethods {
     return this.rpc.request(method, params, opts);
   }
 
-  /** Keepalive. */
-  async ping(opts?: CallOptions): Promise<void> {
+  /**
+   * A keepalive round trip: the JSON-RPC `ping` method, which every host
+   * answers. `ping()` is the ping tool: the server's clock and version, to
+   * measure latency.
+   */
+  async keepalive(opts?: CallOptions): Promise<void> {
     await this.rpc.request("ping", undefined, opts);
   }
 
@@ -381,7 +388,10 @@ export class Operator extends ToolMethods {
       .filter((c) => c.type === "text")
       .map((c) => c.text ?? "")
       .join("");
-    if (r.isError) throw toolError(name, text, typeof r.jonggrang?.code === "string" ? r.jonggrang.code : undefined);
+    if (r.isError) {
+      const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+      throw toolError(name, text, str(r.jonggrang?.code), str(r.data?.code));
+    }
     if (info && !info.json) return text;
     try {
       return JSON.parse(text) as JsonValue;

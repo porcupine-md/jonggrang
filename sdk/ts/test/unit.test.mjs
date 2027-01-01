@@ -314,6 +314,29 @@ test("operator: grant from initialize, jonggrang.code on refusals, confirm_pendi
   op.close();
 });
 
+test("data.code: the stable host code wins, older hosts map jonggrang.code, JSON-RPC errors carry it", async () => {
+  assert.deepEqual([...sdk.HOST_CODES], spec.operator.error_codes.enum);
+  const t = sdk.toolError("task_get", "no project b in this operator's scope", "project_not_found", "not_found");
+  assert.equal(t.errorCode, "not_found");
+  assert.equal(t.hostCode, "not_found");
+  assert.equal(t.toolCode, "project_not_found");
+  for (const [d, want] of [["out_of_scope", "refused"], ["bad_argument", "invalid_args"], ["failed", "internal"], ["rate_limited", "busy"], ["confirm_nobody", "confirm_nobody"]]) {
+    const e = sdk.toolError("t", "x", d);
+    assert.equal(e.errorCode, want, d);
+    assert.ok(sdk.HOST_CODES.includes(e.errorCode));
+  }
+  assert.equal(sdk.toolError("t", "x", undefined, "mode").kind, "ModeTooLow");
+  const ch = fakeChannel((m, push) => {
+    if (m.method === "initialize") push({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, serverInfo: { name: "jonggrang" } } });
+    else if (m.method === "tools/call") push({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "session dev already exists" }], isError: true, data: { code: "conflict" }, jonggrang: { code: "failed" } } });
+    else push({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `method not found: ${m.method}`, data: { code: "not_found" } } });
+  });
+  const op = await sdk.Operator.open(ch, { name: "t", version: "0" });
+  await assert.rejects(op.call("session_create", { name: "dev" }), (e) => e.kind === "Tool" && e.errorCode === "conflict" && e.toolCode === "failed" && e.message === "session dev already exists");
+  await assert.rejects(op.request("nope/nope", {}), (e) => e.kind === "Rpc" && e.rpcCode === -32601 && e.errorCode === "not_found");
+  op.close();
+});
+
 test("operator from an older host: no grant, codes fall back to failed", async () => {
   const ch = fakeChannel((m, push) => {
     if (m.method === "initialize") push({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, serverInfo: { name: "old" } } });
@@ -441,7 +464,9 @@ test("typed results: recorded responses decode for every tool with a result sche
     fits(r, t.result.schema, t.name);
     fits(t.result.example, t.result.schema, `${t.name} example`);
   }
-  assert.equal(n, 12);
+  assert.equal(n, 13);
+  const pong = await op.ping();
+  assert.equal(typeof pong.server_time_ms, "number");
   const files = await op.filesList();
   assert.equal(files.entries[0].type, "file");
   assert.equal(files.next_offset, 2);

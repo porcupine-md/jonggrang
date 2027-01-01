@@ -261,7 +261,8 @@ messages, one per line, as in MCP's stdio transport. Lines are at most
    `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"team_status","arguments":{"project":"app"}}}`.
    The result is `{"content":[{"type":"text","text":"…"}],"isError":false}`.
    Parse `text` as JSON when the tool's `result.content` is `json`.
-5. **ping** answers `{}`. Use it as a keepalive on idle connections.
+5. **ping** answers `{}`. Use it as a keepalive on idle connections. To
+   measure latency call the `ping` tool: `{server_time_ms, version}`.
 
 Implementation rules:
 
@@ -272,7 +273,9 @@ Implementation rules:
   `operator.rpc.errors`) means the request itself was malformed. A tool
   that refuses or fails answers a normal result with `isError: true` and
   the reason in `text`. Surface the second as a tool error that carries
-  the text.
+  the text. Both carry a machine code in `data.code` (enum
+  `operator.error_codes`): branch on it, never on the text; treat a
+  missing or unknown code as `internal`.
 - **`project`** is optional when only one project is in scope.
   Otherwise pass a name from `projects_list`, or a root path. A
   convenience such as Rust's `with_project(p)` that fills it in on every

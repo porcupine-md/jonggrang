@@ -28,6 +28,7 @@ const char *const jg_op_tool_names[JG_OP_TOOL_COUNT] = {
     "review_approve",
     "review_reject",
     "host_info",
+    "ping",
     "task_retry",
     "task_revert",
     "task_import",
@@ -1551,6 +1552,15 @@ int jg_op_git_branch_switch(jg_client *c, const jg_git_branch_switch_args *a, co
 }
 
 /* --- host --- */
+
+int jg_op_ping(jg_client *c, const char **text, size_t *len)
+{
+    jg_jw w;
+    jg_call_begin(c, &w, "ping");
+    jg_jw_open(&w, '{');
+    jg_jw_close(&w, '}');
+    return jg_call_end(c, &w, 0u, text, len);
+}
 
 int jg_op_peer_list(jg_client *c, const jg_peer_list_args *a, const char **text, size_t *len)
 {

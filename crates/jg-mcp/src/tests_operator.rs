@@ -79,6 +79,7 @@ fn read_only_lists_only_read_tools() {
             "task_get",
             "review_list",
             "host_info",
+            "ping",
             "memory_search",
             "memory_get",
             "team_get",
@@ -1214,6 +1215,173 @@ fn refusal_texts_map_to_codes() {
     for (code, _) in ERROR_CODES {
         assert!(!code.is_empty());
     }
+}
+
+#[test]
+fn host_codes_cover_every_code_class() {
+    for (text, code) in [
+        ("unknown tool: nope", "not_found"),
+        ("no task x", "not_found"),
+        (
+            "no project beta in this operator's scope (see projects_list)",
+            "not_found",
+        ),
+        (
+            "/p has no jonggrang board yet: team_up / project_open sets it up",
+            "not_found",
+        ),
+        (
+            "refused: env files are never read or passed by the operator",
+            "refused",
+        ),
+        (
+            "no pane w1-9 in this operator's scope (see pane_list)",
+            "refused",
+        ),
+        ("task_add denied by the user in candi", "confirm_denied"),
+        (
+            "task_add denied: timed out after 60s waiting for the user's confirm in candi",
+            "confirm_timeout",
+        ),
+        (
+            "task_add denied: nobody attached to confirm (no candi client)",
+            "confirm_nobody",
+        ),
+        (
+            "not running: project beta's candi session s1 is stopped (start it with session_create or jonggrang up)",
+            "not_running",
+        ),
+        (
+            "unsupported: this host's candi (0.48.0) lacks pane.mark_seen; upgrade jonggrang on the host",
+            "unsupported",
+        ),
+        (
+            "task_add refused: this operator server runs in read-only mode",
+            "mode",
+        ),
+        (
+            "candi_call refused: it needs `candi_call: true` in the operator config and --mode full",
+            "mode",
+        ),
+        ("missing required argument `title`", "invalid_args"),
+        ("wait must be a whole number of seconds", "invalid_args"),
+        (
+            "pass project: more than one project (or none) is in scope",
+            "invalid_args",
+        ),
+        ("session dev already exists", "conflict"),
+        ("session dev is running; stop it before renaming", "conflict"),
+        (
+            "not released: the task t1 already touched `a.rs` under `*.rs`",
+            "conflict",
+        ),
+        ("too many pane streams: at most 8 per connection", "busy"),
+        ("cannot run git: boom", "internal"),
+    ] {
+        assert_eq!(host_code(text), code, "{text}");
+    }
+    // Every fine code maps into the stable enum.
+    let stable: Vec<&str> = HOST_ERROR_CODES.iter().map(|(c, _)| *c).collect();
+    for (fine, _) in ERROR_CODES {
+        let text = match *fine {
+            "failed" => "boom".to_string(),
+            f => f.to_string(),
+        };
+        assert!(stable.contains(&host_code(&text)), "{fine}");
+    }
+    // JSON-RPC errors.
+    use crate::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR};
+    for (code, msg, want) in [
+        (PARSE_ERROR, "parse error: eof", "invalid_args"),
+        (
+            INVALID_REQUEST,
+            "invalid request: expected a JSON object",
+            "invalid_args",
+        ),
+        (INVALID_REQUEST, "server closing", "busy"),
+        (METHOD_NOT_FOUND, "method not found: x/y", "not_found"),
+        (
+            METHOD_NOT_FOUND,
+            "events/subscribe needs capabilities.experimental[\"jonggrang/events\"] at initialize",
+            "unsupported",
+        ),
+        (
+            INVALID_PARAMS,
+            "tools/call: missing tool name",
+            "invalid_args",
+        ),
+        (INVALID_PARAMS, "subscription s1 already exists", "conflict"),
+        (INVALID_PARAMS, "no subscription s9", "not_found"),
+        (
+            INVALID_PARAMS,
+            "too many subscriptions: at most 8 per connection",
+            "busy",
+        ),
+    ] {
+        assert_eq!(rpc_host_code(code, msg), want, "{msg}");
+    }
+}
+
+#[test]
+fn errors_carry_data_code_on_the_wire_and_ping_answers() {
+    let run = |_: &[String]| -> ToolOut { Ok("(ok)".into()) };
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![], None), &run);
+    let lines = serve_lines(
+        &op,
+        concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_add","arguments":{"title":"x"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"nope/nope"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{}}"#,
+            "\n",
+            "not json\n",
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ping","arguments":{}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#,
+            "\n"
+        ),
+    );
+    // A tool refusal: data.code beside the older jonggrang.code, text unchanged.
+    assert_eq!(lines[0]["result"]["data"]["code"], "mode");
+    assert_eq!(lines[0]["result"]["jonggrang"]["code"], "mode");
+    assert_eq!(
+        lines[0]["result"]["content"][0]["text"],
+        "task_add refused: this operator server runs in read-only mode"
+    );
+    assert_eq!(lines[1]["result"]["data"]["code"], "not_found");
+    assert_eq!(lines[1]["result"]["jonggrang"]["code"], "unknown_tool");
+    // JSON-RPC errors.
+    assert_eq!(lines[2]["error"]["code"], -32601);
+    assert_eq!(lines[2]["error"]["message"], "method not found: nope/nope");
+    assert_eq!(lines[2]["error"]["data"]["code"], "not_found");
+    assert_eq!(lines[3]["error"]["data"]["code"], "invalid_args");
+    assert_eq!(lines[4]["error"]["code"], -32700);
+    assert_eq!(lines[4]["error"]["data"]["code"], "invalid_args");
+    // ping: every mode, a success has no data.
+    let r = &lines[5]["result"];
+    assert_eq!(r["isError"], false);
+    assert!(
+        r.get("data").is_none() && r.get("jonggrang").is_none(),
+        "{r}"
+    );
+    let pong: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(pong["version"], env!("CARGO_PKG_VERSION"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let t = pong["server_time_ms"].as_u64().unwrap();
+    assert!(t <= now && now - t < 60_000, "{t} vs {now}");
+    let schema = crate::operator_spec::schema::output_schema("ping").unwrap();
+    assert_eq!(
+        crate::operator_spec::schema::violation(&pong, &schema, "$"),
+        None
+    );
+    // The MCP keep-alive stays {}.
+    assert_eq!(lines[6]["result"], json!({}));
 }
 
 fn team_agent(l: &jg_core::SqliteLedger, id: &str, role: jg_proto::Role) {

@@ -320,6 +320,21 @@ fn git_diff() -> Value {
     )
 }
 
+fn ping() -> Value {
+    obj(
+        "Pong",
+        "ping: the server's clock and version.",
+        &[
+            (
+                "server_time_ms",
+                int("The server's clock when it answered, in Unix milliseconds."),
+                true,
+            ),
+            ("version", s("Its jonggrang version."), true),
+        ],
+    )
+}
+
 fn host_info() -> Value {
     obj(
         "HostInfo",
@@ -455,6 +470,7 @@ pub fn output_schema(tool: &str) -> Option<Value> {
         "git_branches" => git_branches(),
         "git_diff" => git_diff(),
         "host_info" => host_info(),
+        "ping" => ping(),
         "session_list" => session_list(),
         "session_move" => session_move(),
         "session_create" => session_created(),

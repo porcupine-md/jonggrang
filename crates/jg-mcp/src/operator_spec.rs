@@ -118,6 +118,10 @@ pub fn docs() -> Vec<ToolDoc> {
           "`{host, version, path, os, arch, uptime_secs, harnesses, mode, device?, paired_devices?}`: the host's name, its jonggrang version, `path`: the running jonggrang binary (canonical absolute path; `null` where the OS does not tell), OS and architecture, system uptime in seconds (Linux: /proc/uptime, macOS: sysctl kern.boottime; `null` on other OSes), `harnesses`: harness_status's summary `[{harness, installed, logged_in}]` (no version: no command is run), the operator's mode; in control and full mode also this tunnel device (`device`, when the call comes over the tunnel) and the names of the other paired devices.",
           r#"{"host": "workbox", "version": "0.9.0", "path": "/home/me/.local/bin/jonggrang", "os": "linux", "arch": "x86_64", "uptime_secs": 86400, "harnesses": [{"harness": "claude", "installed": true, "logged_in": true}, {"harness": "pi", "installed": false, "logged_in": "unknown"}], "mode": "control", "device": "phone (k3x9…)", "paired_devices": ["laptop"]}"#,
           Never, &[]),
+        d("ping", "host", "json",
+          "`{server_time_ms, version}`: the server's clock when it answered (Unix milliseconds) and its jonggrang version. Runs nothing and is not logged: time the round trip to measure latency. (The JSON-RPC `ping` method answers `{}` for MCP keep-alives.)",
+          r#"{"server_time_ms": 1798786100123, "version": "0.9.0"}"#,
+          Never, &[]),
         d("session_list", "sessions", "json",
           "`{scope, sessions: [{name, running, default}]}`: candi sessions on the host and the one in the operator's scope.",
           r#"{"scope": "default", "sessions": [{"name": "default", "running": true, "default": true}, {"name": "work", "running": false, "default": false}]}"#,
@@ -545,6 +549,8 @@ pub const FEATURES: &[(&str, &str, &str, &str)] = &[
     ("Events and history", "operator-mcp.md", "events_wait, events_history, events/subscribe", ""),
     ("Files and git", "files-and-git.md", "diff, files_read, files_list, grep, git_status, git_log, git_branches, git_diff, git_stage, git_unstage, git_commit, git_branch_switch", ""),
     ("Host info", "operator-mcp.md", "host_info", ""),
+    ("Latency probe", "operator-mcp.md", "ping (the tool: the server clock and version); the JSON-RPC ping method for keep-alives", ""),
+    ("Machine error codes", "operator-mcp.md", "data.code on every isError result and JSON-RPC error (spec operator.error_codes)", ""),
     ("Peers (server-to-server)", "peers.md", "peer_list, peer_status, peer_log, link_list, link_send (to name@peer)", "Pairing (peer invite, peer add), rename and remove (the revoke): pairing needs a human on each side, so a remote client must not pair or unpair servers."),
     ("Peer trust: mode and scope (`peer mode`, `peer scope`, `peer scope --agents`)", "peers.md", "none: never remote", "They set what a paired server may do and see here (its authority, the projects and whether our agents are shared): a remote client must not raise its own or a peer's trust, so they are run on the host by its user."),
     ("Tunnel and paired devices", "tunnel.md", "tunnel_status, tunnel_devices", "tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel."),
@@ -653,7 +659,7 @@ pub fn rpc_spec() -> Value {
              "notes": "An unknown protocolVersion negotiates the newest one the server speaks. clientInfo.name is shown in confirm prompts and logged. A client that sends capabilities.experimental[\"jonggrang/events\"] = {} opts in to server push: the reply advertises it and events/subscribe is accepted."},
             {"method": "notifications/initialized", "params": "none", "result": "none (a notification: no reply)",
              "notes": "Send it after initialize, as MCP clients do; the server ignores notifications."},
-            {"method": "ping", "params": "none", "result": "{}", "notes": ""},
+            {"method": "ping", "params": "none", "result": "{}", "notes": "The MCP keep-alive. To measure latency call the ping tool: it returns the server's clock and version."},
             {"method": "events/subscribe", "params": "{subscription?, cursor?, project?, projects?, kinds?, pane?}",
              "result": "{subscription, cursor, reset?}",
              "notes": "Push opt-in only (else a JSON-RPC error -32601). Subscribes to events_wait's events with its filters: the server then sends notifications/jonggrang/events whenever some pass. subscription is the client's id for it (the server assigns s<n> when absent); with a known cursor the events since it come first, an unknown one sets reset: true. At most 8 per connection (-32602 past that, for a duplicate id or a bad filter)."},
@@ -664,14 +670,14 @@ pub fn rpc_spec() -> Value {
             {"method": "tools/list", "params": "none", "result": "{tools: [{name, description, inputSchema}]}",
              "notes": "Only the tools the server's mode allows."},
             {"method": "tools/call", "params": "{name, arguments}",
-             "result": "{content: [{type: \"text\", text}], isError}",
-             "notes": "A refusal or failure is isError: true with the reason in text, never a JSON-RPC error."}
+             "result": "{content: [{type: \"text\", text}], isError, data?: {code}, jonggrang?: {code?, confirm?}}",
+             "notes": "A refusal or failure is isError: true with the reason in text, never a JSON-RPC error; data.code is its machine code (operator.error_codes), jonggrang.code the older finer one."}
         ],
         "errors": [
-            {"code": PARSE_ERROR_CODE, "message": "parse error: …", "when": "a line that is not JSON (id null)"},
-            {"code": INVALID_REQUEST_CODE, "message": "invalid request: expected a JSON object", "when": "a JSON line that is not an object"},
-            {"code": METHOD_NOT_FOUND_CODE, "message": "method not found: <method>", "when": "an unknown method"},
-            {"code": INVALID_PARAMS_CODE, "message": "tools/call: missing tool name", "when": "tools/call without params.name"}
+            {"code": PARSE_ERROR_CODE, "message": "parse error: …", "when": "a line that is not JSON (id null)", "data_code": "invalid_args"},
+            {"code": INVALID_REQUEST_CODE, "message": "invalid request: expected a JSON object", "when": "a JSON line that is not an object", "data_code": "invalid_args"},
+            {"code": METHOD_NOT_FOUND_CODE, "message": "method not found: <method>", "when": "an unknown method", "data_code": "not_found"},
+            {"code": INVALID_PARAMS_CODE, "message": "tools/call: missing tool name", "when": "tools/call without params.name", "data_code": "invalid_args"}
         ]
     })
 }
@@ -680,6 +686,19 @@ const PARSE_ERROR_CODE: i64 = crate::PARSE_ERROR;
 const INVALID_REQUEST_CODE: i64 = crate::INVALID_REQUEST;
 const METHOD_NOT_FOUND_CODE: i64 = crate::METHOD_NOT_FOUND;
 const INVALID_PARAMS_CODE: i64 = crate::INVALID_PARAMS;
+
+/// [`crate::operator::HOST_ERROR_CODES`] as spec JSON: the `data.code`
+/// enum.
+pub fn error_codes_spec() -> Value {
+    json!({
+        "enum": crate::operator::HOST_ERROR_CODES.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+        "codes": crate::operator::HOST_ERROR_CODES
+            .iter()
+            .map(|(c, w)| json!({"code": c, "when": w}))
+            .collect::<Vec<_>>(),
+        "where": "data.code of an isError: true tools/call result and of a JSON-RPC error's error object; jonggrang.code keeps the older, finer code",
+    })
+}
 
 pub fn common_errors_spec() -> Value {
     Value::Array(
@@ -740,7 +759,7 @@ mod tests {
             assert_eq!(schema::violation(ex, s, "$"), None, "{}", t["name"]);
             assert!(s["title"].is_string(), "{}", t["name"]);
         }
-        assert_eq!(n, 12);
+        assert_eq!(n, 13);
         // The checker catches a missing key and a wrong type.
         let s = schema::output_schema("grep").unwrap();
         assert!(schema::violation(&json!({"pattern": "x"}), &s, "$").is_some());

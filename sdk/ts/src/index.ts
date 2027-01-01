@@ -6,7 +6,7 @@
  */
 export { Client, Session, pairOn, SDK_VERSION, type ClientOptions, type PairOptions, type PairProgress } from "./client.js";
 export { Operator, CONFIRM_PENDING, PaneStream, decodePaneOutput, EVENTS_CAPABILITY, PANE_CAPABILITY, EVENTS_NOTIFICATION, PANE_OUTPUT, type OpenOptions, type PaneStreamOptions, type PaneEvent, type PaneSnapshot, type PaneCursor, type Grant, type ConfirmPending, type EventsOptions, type OperatorEvent, type ToolInfo, type ToolResult, type InitializeResult } from "./operator.js";
-export { JonggrangError, closeError, toolError, type ErrorKind } from "./errors.js";
+export { JonggrangError, closeError, toolError, hostCodeOfDetail, HOST_CODES, type ErrorKind, type HostCode } from "./errors.js";
 export { DeviceKey, Store, MemoryStore, LocalStorageStore, IndexedDbStore, type Machine } from "./store.js";
 export { LiteTransport, type ClientTransport, type LiteOptions } from "./lite.js";
 export { type ByteChannel, Inbox } from "./channel.js";

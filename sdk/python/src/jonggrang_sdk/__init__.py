@@ -39,6 +39,8 @@ from .errors import (
     Unreachable,
     VersionMismatch,
     classify_close,
+    HOST_CODES,
+    host_code_of_detail,
 )
 from .operator import CONFIRM_PENDING, Operator, PaneEvent, PaneStream, decode_pane_output, __version__
 from .pairuri import PAIR_URI_PREFIX, PAIR_URI_VERSION, PairUri, parse_pair_uri, ticket_host_id
@@ -92,6 +94,8 @@ __all__ = [
     "VersionMismatch",
     "WebSocketLink",
     "classify_close",
+    "HOST_CODES",
+    "host_code_of_detail",
     "parse_host_id",
     "parse_pair_uri",
     "with_backoff",

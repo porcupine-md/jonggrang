@@ -409,7 +409,8 @@ Show the reason text to the user.
   `mode changed by the host; reconnect; mode=read-only`. Read the
   `mode=<mode>` word; older hosts leave it out.
 - Operator stream: the `initialize` result's `jonggrang` block (granted
-  mode and scope), `jonggrang.code` on tool refusals and the
+  mode and scope), the machine code `data.code` on tool refusals and
+  JSON-RPC errors (and the older `jonggrang.code`), and the
   `notifications/jonggrang/confirm_pending` notification are described in
   [Operator MCP](operator-mcp.md#granted-mode-error-codes-and-pending-confirms).
   A client must ignore notifications it does not know.

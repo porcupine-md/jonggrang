@@ -210,7 +210,7 @@ test("stdio: close kills a child that does not exit on EOF", async () => {
     op.close();
     assert.ok(await until(() => f.read().some((m) => m.eof)));
     assert.ok(await until(() => !alive(pid)), "killed");
-    await assert.rejects(op.ping(), (e) => e.kind === "Closed");
+    await assert.rejects(op.keepalive(), (e) => e.kind === "Closed");
   } finally {
     f.done();
   }

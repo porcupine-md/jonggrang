@@ -88,6 +88,11 @@ typedef struct {
     /* why the host refused or closed (JG_EREFUSED / JG_ECLOSED) */
     uint32_t close_code;
     char close_reason[128];
+    /* after jg_call's JG_ETOOL or JG_ERPC: the host's machine code, its
+     * data.code (not_found, refused, confirm_denied, invalid_args,
+     * conflict, busy, internal ...: docs/operator-mcp.md "Error codes");
+     * "" when the host sent none (an older host). */
+    char error_code[24];
 } jg_client;
 
 /* Sets up c (no I/O). rx_cap: at least 1026 (records of 1 KiB; the device
@@ -161,7 +166,8 @@ int jg_operator_open(jg_client *c, const char *host, uint16_t port, const char *
 int jg_rpc(jg_client *c, const char *method, const char *params_json, jg_span *result);
 /* tools/call: *text (NUL-terminated, in c->line, valid until the next
  * call) is the result's text, usually JSON. JG_ETOOL: the tool refused,
- * *text is the reason. JG_ERPC: *text is the error message. */
+ * *text is the reason. JG_ERPC: *text is the error message. Either way
+ * c->error_code is the host's machine code (data.code), "" if none. */
 int jg_call(jg_client *c, const char *tool, const char *args_json, const char **text,
             size_t *len);
 

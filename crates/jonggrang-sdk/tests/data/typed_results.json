@@ -11,5 +11,6 @@
   "session_move": {"moved": "started", "from": "default", "to": "work", "log": "/home/me/.local/state/jonggrang/move.log"},
   "session_create": {"created": true, "session": {"name": "work", "running": false, "default": false}},
   "session_rename": {"renamed": true, "from": "work", "session": {"name": "client", "running": false, "default": false}},
-  "session_kill": {"killed": false, "deleted": true, "session": {"name": "client", "running": false, "default": false}}
+  "session_kill": {"killed": false, "deleted": true, "session": {"name": "client", "running": false, "default": false}},
+  "ping": {"server_time_ms": 1798786100123, "version": "0.53.0"}
 }

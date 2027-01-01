@@ -378,9 +378,18 @@ Every call returns `jonggrang_sdk::Error`. Show its text to the user.
 `Unreachable`.
 
 `Error` is `Clone`. `Error::code()` gives a stable machine-readable code
-for every variant (`not_paired`, `revoked`, `mode`, `mode_changed`, ...;
-for `Error::Tool` the host's code such as `confirm_denied` or
-`project_not_found`, carried in its `code` field). After a
+for every variant (`not_paired`, `revoked`, `mode`, `mode_changed`, ...).
+For `Error::Tool` and `Error::Rpc` it is the host's code, its `data.code`
+(one of `jonggrang_sdk::HOST_CODES`: `not_found`, `refused`,
+`confirm_denied`, `confirm_timeout`, `confirm_nobody`, `not_running`,
+`unsupported`, `mode`, `invalid_args`, `conflict`, `busy`, `internal`;
+[Operator MCP](operator-mcp.md#granted-mode-error-codes-and-pending-confirms)
+says when each occurs), carried in `Tool`'s `code` and `Rpc`'s `host_code`
+field. `Tool`'s `detail` is the older, finer `jonggrang.code`
+(`project_not_found`, `out_of_scope` …); from an older host that sends
+only that, `code` is it mapped onto the same set
+(`host_code_of_detail`). Without any host code `code()` is `failed`
+(`Tool`) or `rpc` (`Rpc`). After a
 `ModeChanged` close, `Error::new_mode()` has the new mode when the host
 named it.
 
@@ -403,7 +412,9 @@ The TypeScript and Python SDKs have the same pieces:
 
 | | TypeScript | Python |
 |---|---|---|
-| stable code | `err.errorCode` (for `Tool` also `err.toolCode`) | `e.error_code` (a `ToolError`'s host code also in `e.code`) |
+| stable code | `err.errorCode`; the host's `data.code` in `err.hostCode` for `Tool` and `Rpc` (`err.code` stays the numeric close code, `err.toolCode` the older `jonggrang.code`) | `e.error_code`; a `ToolError`'s host code also in `e.code` (the older code in `e.detail`), an `RpcError`'s in `e.host_code` |
+| host codes | `HOST_CODES`, `hostCodeOfDetail` | `HOST_CODES`, `host_code_of_detail` |
+| latency / keep-alive | `await op.ping()` (the ping tool: `{server_time_ms, version}`), `await op.keepalive()` (the JSON-RPC `ping`) | `await op.ping()`, `await op.keepalive()` |
 | new mode after `ModeChanged` | `err.newMode` | `e.new_mode` |
 | pairing cancelled | kind `Cancelled` (code `cancelled`) | `Cancelled` |
 | granted mode and scope | `op.mode`, `op.grant` | `op.mode`, `op.grant` |
@@ -517,7 +528,8 @@ r = jg_op_pane_keys(&c, &k, &text, &len);
   arguments are strings (the allowed values are in the header comment);
   `candi_call`'s `params_json` is raw JSON.
 - A required field left NULL gives `JG_EARG`; a refusal gives `JG_ETOOL`
-  with the reason in `text`.
+  with the reason in `text` and the host's `data.code` in
+  `c.error_code` ("" from an older host).
 - The request is built in the line buffer, so `line_cap` bounds both the
   request and the answer. Still no malloc.
 - Long calls raise the receive timeout for that call: `events_wait` and

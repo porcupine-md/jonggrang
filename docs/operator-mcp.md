@@ -1077,14 +1077,47 @@ exist.
 - The `initialize` result carries a `jonggrang` block: `{mode, session,
   projects, sessions, candi_call, confirm_timeout, device?}`: the mode and
   scope this connection was granted.
-- An `isError: true` tool result carries `jonggrang.code`, a
-  machine-readable code: `unknown_tool`, `mode`, `confirm_denied`,
-  `confirm_timeout`, `confirm_nobody`, `project_not_found`,
-  `project_ambiguous`, `no_board`, `out_of_scope`, `refused`,
-  `bad_argument`, `not_found`, `rate_limited`, `not_running`,
-  `unsupported`, `failed`
-  (the table is `ERROR_CODES` in crates/jg-mcp/src/operator.rs). The text
-  stays the same; show it to the user.
+- Every error carries a stable machine code in `data.code`: an
+  `isError: true` tool result as `result.data.code`, a JSON-RPC error as
+  `error.data.code`. Branch on it, never on the text; the text stays as
+  it was and is for people: show it to the user. The codes (the spec's
+  `operator.error_codes` enum; `HOST_ERROR_CODES` in
+  crates/jg-mcp/src/operator.rs):
+
+  | `data.code` | When |
+  |---|---|
+  | `not_found` | The named tool, method, project, task, agent, pane, file, session or subscription does not exist (or is not in this mode's tool list), or the project has no board yet. |
+  | `refused` | Refused for safety: a protected store (env files, credentials …), a target outside this operator's scope, or an action the host never does remotely. Nothing ran. |
+  | `confirm_denied` | Control mode: the user denied the confirm. Nothing ran. |
+  | `confirm_timeout` | Control mode: nobody answered the confirm within `operator.confirm_timeout`. Nothing ran. |
+  | `confirm_nobody` | Control mode: no candi client is attached to ask for the confirm. Nothing ran. |
+  | `not_running` | The candi session the call needs is stopped. Nothing was sent. |
+  | `unsupported` | The host's candi lacks the candi API method the tool needs, or the method needs an opt-in the connection did not make (`events/subscribe` without the push capability). |
+  | `mode` | The connection's mode is too low: a write tool in read-only mode, or `candi_call` while it is off. |
+  | `invalid_args` | A missing, malformed or out-of-range argument, an ambiguous `project`, or a malformed JSON-RPC message. |
+  | `conflict` | The target's state forbids it: the name already exists, the session is running, the lease is held or the task already touched the file. |
+  | `busy` | Too many at once (subscriptions, pane streams, calls) or the server is closing: retry later. |
+  | `internal` | Anything else: the underlying command ran and failed (its output is in the text). |
+
+  A client must treat an unknown code as `internal`; hosts up to
+  0.52 send no `data`.
+- An `isError: true` tool result also carries `jonggrang.code`, the
+  older, finer code, kept for older clients: `unknown_tool`, `mode`,
+  `confirm_denied`, `confirm_timeout`, `confirm_nobody`,
+  `project_not_found`, `project_ambiguous`, `no_board`, `out_of_scope`,
+  `refused`, `bad_argument`, `not_found`, `rate_limited`, `not_running`,
+  `unsupported`, `failed` (`ERROR_CODES` in
+  crates/jg-mcp/src/operator.rs). Each maps to one `data.code`
+  (`unknown_tool`, `project_not_found`, `no_board` → `not_found`;
+  `out_of_scope` → `refused`; `project_ambiguous`, `bad_argument` →
+  `invalid_args`; `rate_limited` → `busy`; `failed` → `internal`, or
+  `conflict` for a state conflict); the SDKs apply that mapping for an
+  older host.
+- `ping` (tool, every mode) answers at once with `{server_time_ms,
+  version}`: the server's clock in Unix milliseconds and its jonggrang
+  version. It runs nothing and is not logged: time the round trip to
+  measure latency. The JSON-RPC `ping` method still answers `{}` as the
+  MCP keep-alive (every host has it; the SDKs call it `keepalive()`).
 - `not_running`: an agent-scoped call whose project's candi session is
   stopped; nothing was sent. Start it (`session_create`, `jonggrang up`).
 - `unsupported`: a tool that forwards a candi API method (e.g.

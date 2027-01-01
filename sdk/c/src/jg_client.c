@@ -496,6 +496,12 @@ static int call_answer(jg_client *c, long long id, const char **text, size_t *le
     if (r != JG_OK) {
         return r;
     }
+    c->error_code[0] = '\0';
+    if ((jg_json_get(msg.p, msg.n, "result.data.code", &v) ||
+         jg_json_get(msg.p, msg.n, "error.data.code", &v)) &&
+        jg_json_str(v, c->error_code, sizeof c->error_code) < 0) {
+        c->error_code[0] = '\0';
+    }
     if (jg_json_get(msg.p, msg.n, "error", &res)) {
         if (jg_json_get(res.p, res.n, "message", &v) &&
             (n = jg_json_str(v, c->line, c->line_cap)) >= 0) {

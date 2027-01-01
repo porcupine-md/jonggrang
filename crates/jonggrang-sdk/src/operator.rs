@@ -516,11 +516,11 @@ impl Operator {
     /// is not JSON); a refusal is an error.
     pub async fn call(&self, tool: &str, arguments: Value) -> Result<Value> {
         let r = self.call_raw(tool, arguments).await?;
-        let code = result_code(&r);
+        let (code, detail) = result_codes(&r);
         let r: ToolResult = serde_json::from_value(r)
             .map_err(|e| Error::Protocol(format!("{tool} result: {e}")))?;
         if r.is_error {
-            return Err(tool_error(tool, r.text(), code));
+            return Err(tool_error(tool, r.text(), code, detail));
         }
         Ok(r.json())
     }
@@ -529,11 +529,11 @@ impl Operator {
     /// JSON parsing); a refusal is an error.
     pub async fn call_text(&self, tool: &str, arguments: Value) -> Result<String> {
         let r = self.call_raw(tool, arguments).await?;
-        let code = result_code(&r);
+        let (code, detail) = result_codes(&r);
         let r: ToolResult = serde_json::from_value(r)
             .map_err(|e| Error::Protocol(format!("{tool} result: {e}")))?;
         if r.is_error {
-            return Err(tool_error(tool, r.text(), code));
+            return Err(tool_error(tool, r.text(), code, detail));
         }
         Ok(r.text())
     }
@@ -1097,12 +1097,16 @@ async fn request_hooked(
     }
 }
 
-/// The machine-readable code of a `tools/call` result (`jonggrang.code`).
-fn result_code(r: &Value) -> Option<String> {
-    r.get("jonggrang")
-        .and_then(|j| j.get("code"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+/// The machine codes of a `tools/call` result: `data.code` (stable) and
+/// `jonggrang.code` (finer, older hosts send only this one).
+fn result_codes(r: &Value) -> (Option<String>, Option<String>) {
+    let at = |k: &str| {
+        r.get(k)
+            .and_then(|j| j.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    (at("data"), at("jonggrang"))
 }
 
 /// Where the read loop delivers server notifications.
@@ -1161,6 +1165,12 @@ async fn read_loop(conn: Conn, recv: StreamRead, pending: Pending, routes: Route
         let result = msg.into_result().map_err(|e| Error::Rpc {
             code: e.code,
             message: e.message,
+            host_code: e
+                .data
+                .as_ref()
+                .and_then(|d| d.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
         });
         let w = pending.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
         if let Some(Waiter { tx, on_ok }) = w {

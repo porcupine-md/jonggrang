@@ -142,6 +142,21 @@ pub struct HostInfo {
     pub extra: Map<String, Value>,
 }
 
+/// ping: the server's clock and version.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Pong {
+    /// The server's clock when it answered, in Unix milliseconds.
+    #[serde(default)]
+    pub server_time_ms: i64,
+    /// Its jonggrang version.
+    #[serde(default)]
+    pub version: String,
+    /// Fields this SDK does not know yet.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// One entry of files_list.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -1802,6 +1817,26 @@ impl HostInfoArgs {
 impl Tool for HostInfoArgs {
     const NAME: &'static str = "host_info";
     type Output = HostInfo;
+    fn decode(text: String) -> Result<Self::Output> {
+        decode_json(Self::NAME, text)
+    }
+}
+
+/// The arguments of `ping` (host): Answer at once with the server's clock (server_time_ms, Unix milliseconds) and jonggrang version: time the round trip to measure latency. Runs nothing and is not logged.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PingArgs {}
+
+impl PingArgs {
+    /// The required arguments; set optional ones with the setters.
+    pub fn new() -> Self {
+        PingArgs {}
+    }
+}
+
+impl Tool for PingArgs {
+    const NAME: &'static str = "ping";
+    type Output = Pong;
     fn decode(text: String) -> Result<Self::Output> {
         decode_json(Self::NAME, text)
     }
@@ -7008,6 +7043,13 @@ impl<'a> Tools<'a> {
 
     // --- host: Read-only views of the host's own features: peers, the tunnel, autostart, disk use and settings. Changing them stays local (see Feature → API). ---
 
+    /// `ping`: Answer at once with the server's clock (server_time_ms, Unix milliseconds) and jonggrang version: time the round trip to measure latency. Runs nothing and is not logged.
+    ///
+    /// Modes: read-only, control, full.
+    pub fn ping(&self) -> Call<'a, PingArgs> {
+        Call::new(self.op, PingArgs::new())
+    }
+
     /// `peer_list`: The servers paired with this one as peers (`jonggrang peer list --json`): name, id, the mode granted and received, the project names shared each way (only those in this operator's scope; a peer sharing none of them is left out), whether agents are shared each way, transport, online, queued, state (active, expired, revoked by peer, or removing (revoke pending)). With `project`: also that project's message counts per peer (queued, delivered, refused, expired) and the agents the peer shares with us. Pairing, mode, scope, rename and remove stay local.
     ///
     /// Modes: read-only, control, full. Optional: `project`.
@@ -7319,6 +7361,15 @@ pub static TOOLS: &[ToolInfo] = &[
         args: &[],
         required: &[],
         output: "HostInfo",
+    },
+    ToolInfo {
+        name: "ping",
+        group: "host",
+        modes: &["read-only", "control", "full"],
+        confirm: "never",
+        args: &[],
+        required: &[],
+        output: "Pong",
     },
     ToolInfo {
         name: "task_retry",
@@ -8051,6 +8102,7 @@ pub fn __decode(tool: &str, text: String) -> Option<Result<()>> {
         "review_approve" => ReviewApproveArgs::decode(text).map(|_| ()),
         "review_reject" => ReviewRejectArgs::decode(text).map(|_| ()),
         "host_info" => HostInfoArgs::decode(text).map(|_| ()),
+        "ping" => PingArgs::decode(text).map(|_| ()),
         "task_retry" => TaskRetryArgs::decode(text).map(|_| ()),
         "task_revert" => TaskRevertArgs::decode(text).map(|_| ()),
         "task_import" => TaskImportArgs::decode(text).map(|_| ()),

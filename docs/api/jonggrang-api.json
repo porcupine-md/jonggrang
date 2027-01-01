@@ -60,6 +60,73 @@
         "text": "unexpected output from jonggrang: …"
       }
     ],
+    "error_codes": {
+      "codes": [
+        {
+          "code": "not_found",
+          "when": "The named tool, method, project, task, agent, pane, file, session or subscription does not exist (or is not in this mode's tool list), or the project has no board yet."
+        },
+        {
+          "code": "refused",
+          "when": "Refused for safety: a protected store (env files, credentials …), a target outside this operator's scope, or an action the host never does remotely. Nothing ran."
+        },
+        {
+          "code": "confirm_denied",
+          "when": "Control mode: the user denied the confirm. Nothing ran."
+        },
+        {
+          "code": "confirm_timeout",
+          "when": "Control mode: nobody answered the confirm within operator.confirm_timeout. Nothing ran."
+        },
+        {
+          "code": "confirm_nobody",
+          "when": "Control mode: no candi client is attached to ask for the confirm. Nothing ran."
+        },
+        {
+          "code": "not_running",
+          "when": "The candi session the call needs (the project's) is stopped: start it with session_create or `jonggrang up`. Nothing was sent."
+        },
+        {
+          "code": "unsupported",
+          "when": "The host's candi is older and lacks the candi API method the tool needs, or the method needs an opt-in the connection did not make (events/subscribe without the push capability)."
+        },
+        {
+          "code": "mode",
+          "when": "The connection's mode is too low: a write tool in read-only mode, or candi_call while it is off."
+        },
+        {
+          "code": "invalid_args",
+          "when": "A missing, malformed or out-of-range argument, an ambiguous project, or a malformed JSON-RPC message."
+        },
+        {
+          "code": "conflict",
+          "when": "The target's state forbids it: the name already exists, the session is running, the lease is held or the task already touched the file."
+        },
+        {
+          "code": "busy",
+          "when": "Too many at once (subscriptions, pane streams, calls) or the server is closing: retry later."
+        },
+        {
+          "code": "internal",
+          "when": "Anything else: the underlying command ran and failed (its output is in the text)."
+        }
+      ],
+      "enum": [
+        "not_found",
+        "refused",
+        "confirm_denied",
+        "confirm_timeout",
+        "confirm_nobody",
+        "not_running",
+        "unsupported",
+        "mode",
+        "invalid_args",
+        "conflict",
+        "busy",
+        "internal"
+      ],
+      "where": "data.code of an isError: true tools/call result and of a JSON-RPC error's error object; jonggrang.code keeps the older, finer code"
+    },
     "events": [
       {
         "fields": "workspace, project?, label",
@@ -406,6 +473,18 @@
         "local_only": ""
       },
       {
+        "api": "ping (the tool: the server clock and version); the JSON-RPC ping method for keep-alives",
+        "docs": "operator-mcp.md",
+        "feature": "Latency probe",
+        "local_only": ""
+      },
+      {
+        "api": "data.code on every isError result and JSON-RPC error (spec operator.error_codes)",
+        "docs": "operator-mcp.md",
+        "feature": "Machine error codes",
+        "local_only": ""
+      },
+      {
         "api": "peer_list, peer_status, peer_log, link_list, link_send (to name@peer)",
         "docs": "peers.md",
         "feature": "Peers (server-to-server)",
@@ -514,21 +593,25 @@
       "errors": [
         {
           "code": -32700,
+          "data_code": "invalid_args",
           "message": "parse error: …",
           "when": "a line that is not JSON (id null)"
         },
         {
           "code": -32600,
+          "data_code": "invalid_args",
           "message": "invalid request: expected a JSON object",
           "when": "a JSON line that is not an object"
         },
         {
           "code": -32601,
+          "data_code": "not_found",
           "message": "method not found: <method>",
           "when": "an unknown method"
         },
         {
           "code": -32602,
+          "data_code": "invalid_args",
           "message": "tools/call: missing tool name",
           "when": "tools/call without params.name"
         }
@@ -549,7 +632,7 @@
         },
         {
           "method": "ping",
-          "notes": "",
+          "notes": "The MCP keep-alive. To measure latency call the ping tool: it returns the server's clock and version.",
           "params": "none",
           "result": "{}"
         },
@@ -579,9 +662,9 @@
         },
         {
           "method": "tools/call",
-          "notes": "A refusal or failure is isError: true with the reason in text, never a JSON-RPC error.",
+          "notes": "A refusal or failure is isError: true with the reason in text, never a JSON-RPC error; data.code is its machine code (operator.error_codes), jonggrang.code the older finer one.",
           "params": "{name, arguments}",
-          "result": "{content: [{type: \"text\", text}], isError}"
+          "result": "{content: [{type: \"text\", text}], isError, data?: {code}, jonggrang?: {code?, confirm?}}"
         }
       ],
       "protocolVersions": [
@@ -2094,6 +2177,53 @@
               "mode"
             ],
             "title": "HostInfo",
+            "type": "object"
+          }
+        }
+      },
+      {
+        "confirm": {
+          "control": "never"
+        },
+        "description": "Answer at once with the server's clock (server_time_ms, Unix milliseconds) and jonggrang version: time the round trip to measure latency. Runs nothing and is not logged.",
+        "errors": [],
+        "group": "host",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "required": [],
+          "type": "object"
+        },
+        "modes": [
+          "read-only",
+          "control",
+          "full"
+        ],
+        "name": "ping",
+        "result": {
+          "content": "json",
+          "description": "`{server_time_ms, version}`: the server's clock when it answered (Unix milliseconds) and its jonggrang version. Runs nothing and is not logged: time the round trip to measure latency. (The JSON-RPC `ping` method answers `{}` for MCP keep-alives.)",
+          "example": {
+            "server_time_ms": 1798786100123,
+            "version": "0.9.0"
+          },
+          "schema": {
+            "description": "ping: the server's clock and version.",
+            "properties": {
+              "server_time_ms": {
+                "description": "The server's clock when it answered, in Unix milliseconds.",
+                "type": "integer"
+              },
+              "version": {
+                "description": "Its jonggrang version.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server_time_ms",
+              "version"
+            ],
+            "title": "Pong",
             "type": "object"
           }
         }

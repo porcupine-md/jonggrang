@@ -74,6 +74,7 @@ TOOLS: Dict[str, Any] = {
     'peer_list': (True, True, {'project': 'project'}),
     'peer_log': (True, False, {'limit': 'limit', 'offset': 'offset'}),
     'peer_status': (True, True, {'project': 'project'}),
+    'ping': (True, False, {}),
     'project_clone': (True, False, {'url': 'url'}),
     'project_new': (True, False, {'name': 'name'}),
     'project_open': (True, True, {'project': 'project'}),
@@ -124,6 +125,7 @@ RESULT_TYPES: Dict[str, str] = {
     'git_status': 'GitStatus',
     'grep': 'GrepResult',
     'host_info': 'HostInfo',
+    'ping': 'Pong',
     'session_create': 'SessionCreated',
     'session_kill': 'SessionKilled',
     'session_list': 'SessionList',
@@ -315,6 +317,15 @@ class HostInfo(_HostInfoRequired, total=False):
     paired_devices: List[str]
 
 
+class _PongRequired(TypedDict):
+    server_time_ms: int
+    version: str
+
+
+class Pong(_PongRequired, total=False):
+    """ping: the server's clock and version."""
+
+
 class _SessionInfoRequired(TypedDict):
     default: bool
     name: str
@@ -370,7 +381,7 @@ class SessionRenamed(_SessionRenamedRequired, _SessionRenamedOptional):
 
 
 # What `from jonggrang_sdk import *` and the package re-export.
-__all__ = ['TOOLS', 'RESULT_TYPES', 'FileEntry', 'FilesList', 'GitBranch', 'GitBranches', 'GitDiffHunk', 'GitDiffFile', 'GitDiff', 'GitCommit', 'GitLog', 'GitFileChange', 'GitStatus', 'GrepMatch', 'GrepResult', 'HarnessInfo', 'HostInfo', 'SessionInfo', 'SessionCreated', 'SessionKilled', 'SessionList', 'SessionMove', 'SessionRenamed']
+__all__ = ['TOOLS', 'RESULT_TYPES', 'FileEntry', 'FilesList', 'GitBranch', 'GitBranches', 'GitDiffHunk', 'GitDiffFile', 'GitDiff', 'GitCommit', 'GitLog', 'GitFileChange', 'GitStatus', 'GrepMatch', 'GrepResult', 'HarnessInfo', 'HostInfo', 'Pong', 'SessionInfo', 'SessionCreated', 'SessionKilled', 'SessionList', 'SessionMove', 'SessionRenamed']
 
 
 class _AgentAddParamsRequired(TypedDict):
@@ -1015,6 +1026,14 @@ class _PeerStatusParamsRequired(TypedDict):
 class PeerStatusParams(_PeerStatusParamsRequired, total=False):
     """Parameters of ``peer_status``."""
     project: str
+
+
+class _PingParamsRequired(TypedDict):
+    pass
+
+
+class PingParams(_PingParamsRequired, total=False):
+    """Parameters of ``ping``."""
 
 
 class _ProjectCloneParamsRequired(TypedDict):
@@ -2829,6 +2848,20 @@ class AsyncTools:
         Modes: read-only, control, full.
         """
         return await self._tool('peer_status', {'project': project}, True, True)
+
+    async def ping(self) -> Pong:
+        """Answer at once with the server's clock (server_time_ms, Unix milliseconds) and
+        jonggrang version: time the round trip to measure latency. Runs nothing and is
+        not logged.
+
+        Returns: `{server_time_ms, version}`: the server's clock when it answered (Unix
+        milliseconds) and its jonggrang version. Runs nothing and is not logged: time
+        the round trip to measure latency. (The JSON-RPC `ping` method answers `{}` for
+        MCP keep-alives.)
+
+        Modes: read-only, control, full.
+        """
+        return await self._tool('ping', {}, True, False)
 
     async def project_clone(self, url: str) -> Any:
         """Clone a git repository into the projects folder (like `jonggrang projects
@@ -5084,6 +5117,20 @@ class SyncTools:
         Modes: read-only, control, full.
         """
         return self._run(self._op.peer_status(project=project))
+
+    def ping(self) -> Pong:
+        """Answer at once with the server's clock (server_time_ms, Unix milliseconds) and
+        jonggrang version: time the round trip to measure latency. Runs nothing and is
+        not logged.
+
+        Returns: `{server_time_ms, version}`: the server's clock when it answered (Unix
+        milliseconds) and its jonggrang version. Runs nothing and is not logged: time
+        the round trip to measure latency. (The JSON-RPC `ping` method answers `{}` for
+        MCP keep-alives.)
+
+        Modes: read-only, control, full.
+        """
+        return self._run(self._op.ping())
 
     def project_clone(self, url: str) -> Any:
         """Clone a git repository into the projects folder (like `jonggrang projects

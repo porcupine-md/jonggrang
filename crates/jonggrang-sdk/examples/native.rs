@@ -42,13 +42,14 @@ async fn main() {
                     tool,
                     message,
                     code,
+                    ..
                 } => {
                     println!(
                         "error tool {tool}: code={} {message}",
                         code.as_deref().unwrap_or("-")
                     )
                 }
-                Error::Rpc { code, message } => println!("error rpc: code={code} {message}"),
+                Error::Rpc { code, message, .. } => println!("error rpc: code={code} {message}"),
                 other => println!("error {}: {other}", kind(other)),
             }
             std::process::exit(1);

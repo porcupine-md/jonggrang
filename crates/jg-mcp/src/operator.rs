@@ -29,6 +29,7 @@ pub use crate::operator_events::{EventsState, Subs};
 pub fn tool_defs_all() -> Vec<ToolSpec> {
     let mut v = crate::operator_tools::defs();
     v.push(host_info_def());
+    v.push(ping_def());
     v.extend(crate::operator_plan::defs());
     v.extend(crate::operator_candi::defs());
     v.extend(crate::operator_files::defs());
@@ -63,6 +64,31 @@ pub fn host_info_def() -> ToolSpec {
             &[],
         ),
     }
+}
+
+/// The `ping` tool: the server's clock and version, to measure latency
+/// (read-only, every mode, not logged).
+pub fn ping_def() -> ToolSpec {
+    ToolSpec {
+        name: "ping",
+        read_only: true,
+        def: crate::tool(
+            "ping",
+            "Answer at once with the server's clock (server_time_ms, Unix milliseconds) and jonggrang version: \
+             time the round trip to measure latency. Runs nothing and is not logged.",
+            json!({}),
+            &[],
+        ),
+    }
+}
+
+/// The `ping` result: `{server_time_ms, version}`.
+pub fn ping_result() -> Value {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    json!({"server_time_ms": ms, "version": env!("CARGO_PKG_VERSION")})
 }
 
 /// Machine-readable codes of tool refusals: the `jonggrang.code` of an
@@ -179,6 +205,109 @@ pub fn error_code(text: &str) -> &'static str {
     } else {
         "failed"
     }
+}
+
+/// The stable machine codes of every operator error: `data.code` of an
+/// `isError: true` tool result and of a JSON-RPC error, with when each
+/// occurs. Clients branch on these, never on the text (which stays as
+/// before and is for people). [`ERROR_CODES`] is the finer
+/// `jonggrang.code` kept for older clients; [`host_code`] maps it here.
+pub const HOST_ERROR_CODES: &[(&str, &str)] = &[
+    (
+        "not_found",
+        "The named tool, method, project, task, agent, pane, file, session or subscription does not exist (or is not in this mode's tool list), or the project has no board yet.",
+    ),
+    (
+        "refused",
+        "Refused for safety: a protected store (env files, credentials …), a target outside this operator's scope, or an action the host never does remotely. Nothing ran.",
+    ),
+    ("confirm_denied", "Control mode: the user denied the confirm. Nothing ran."),
+    (
+        "confirm_timeout",
+        "Control mode: nobody answered the confirm within operator.confirm_timeout. Nothing ran.",
+    ),
+    (
+        "confirm_nobody",
+        "Control mode: no candi client is attached to ask for the confirm. Nothing ran.",
+    ),
+    (
+        "not_running",
+        "The candi session the call needs (the project's) is stopped: start it with session_create or `jonggrang up`. Nothing was sent.",
+    ),
+    (
+        "unsupported",
+        "The host's candi is older and lacks the candi API method the tool needs, or the method needs an opt-in the connection did not make (events/subscribe without the push capability).",
+    ),
+    (
+        "mode",
+        "The connection's mode is too low: a write tool in read-only mode, or candi_call while it is off.",
+    ),
+    (
+        "invalid_args",
+        "A missing, malformed or out-of-range argument, an ambiguous project, or a malformed JSON-RPC message.",
+    ),
+    (
+        "conflict",
+        "The target's state forbids it: the name already exists, the session is running, the lease is held or the task already touched the file.",
+    ),
+    (
+        "busy",
+        "Too many at once (subscriptions, pane streams, calls) or the server is closing: retry later.",
+    ),
+    (
+        "internal",
+        "Anything else: the underlying command ran and failed (its output is in the text).",
+    ),
+];
+
+/// The [`HOST_ERROR_CODES`] code of a refusal text: `data.code`.
+pub fn host_code(text: &str) -> &'static str {
+    let t = text.to_ascii_lowercase();
+    let has = |p: &str| t.contains(p);
+    let fine = error_code(text);
+    if matches!(fine, "failed" | "refused" | "not_found" | "bad_argument")
+        && (has("already exists")
+            || has("is running; stop it")
+            || has("is leased by")
+            || t.starts_with("not released:"))
+    {
+        return "conflict";
+    }
+    match fine {
+        "unknown_tool" | "project_not_found" | "no_board" | "not_found" => "not_found",
+        "out_of_scope" | "refused" => "refused",
+        "project_ambiguous" | "bad_argument" => "invalid_args",
+        "rate_limited" => "busy",
+        "failed" => "internal",
+        // mode, confirm_*, not_running, unsupported: the same name.
+        other => other,
+    }
+}
+
+/// The [`HOST_ERROR_CODES`] code of a JSON-RPC error: from its number,
+/// refined by the message.
+pub fn rpc_host_code(code: i64, message: &str) -> &'static str {
+    let m = message.to_ascii_lowercase();
+    if m.contains("too many") || m.contains("server closing") {
+        "busy"
+    } else if m.contains("already exists") {
+        "conflict"
+    } else if m.starts_with("no ") || m.contains("not found") {
+        "not_found"
+    } else if code == METHOD_NOT_FOUND && m.contains("needs capabilities") {
+        "unsupported"
+    } else if code == METHOD_NOT_FOUND {
+        "not_found"
+    } else {
+        "invalid_args"
+    }
+}
+
+/// A JSON-RPC error reply with `data.code` ([`rpc_host_code`]).
+pub(crate) fn op_error_reply(id: Value, code: i64, message: &str) -> Value {
+    let mut r = error_reply(id, code, message);
+    r["error"]["data"] = json!({"code": rpc_host_code(code, message)});
+    r
 }
 
 /// System uptime in seconds, where the OS tells: Linux `/proc/uptime`,
@@ -1255,6 +1384,10 @@ impl<'a> Operator<'a> {
 
     /// Gate, run, redact and log one tool call.
     pub fn call(&self, name: &str, args: &Map<String, Value>) -> ToolOut {
+        if name == "ping" {
+            // Latency probe: no lock, no log, nothing to redact.
+            return gate_cfg(&self.cfg, name, args).map(|()| pretty(&ping_result()));
+        }
         self.touched.replace(None);
         self.verdict.replace(None);
         self.last_confirm.replace(None);
@@ -1348,7 +1481,7 @@ impl<'a> Operator<'a> {
 
     fn handle(&self, msg: Value) -> Option<Value> {
         let Value::Object(obj) = msg else {
-            return Some(error_reply(
+            return Some(op_error_reply(
                 Value::Null,
                 crate::INVALID_REQUEST,
                 "invalid request: expected a JSON object",
@@ -1405,13 +1538,15 @@ impl<'a> Operator<'a> {
                 };
                 match r {
                     Ok(v) => ok_reply(rpc_id, v),
-                    Err((code, msg)) => error_reply(rpc_id, code, &jg_hook::security::redact(&msg)),
+                    Err((code, msg)) => {
+                        op_error_reply(rpc_id, code, &jg_hook::security::redact(&msg))
+                    }
                 }
             }
             "tools/list" => ok_reply(rpc_id, json!({ "tools": list_tools_for(&self.cfg) })),
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
-                    return Some(error_reply(
+                    return Some(op_error_reply(
                         rpc_id,
                         INVALID_PARAMS,
                         "tools/call: missing tool name",
@@ -1426,6 +1561,7 @@ impl<'a> Operator<'a> {
                 let out = self.call(name, args);
                 self.rpc_id.replace(Value::Null);
                 let mut meta = Map::new();
+                let data = out.as_ref().err().map(|t| json!({"code": host_code(t)}));
                 if let Err(t) = &out {
                     meta.insert("code".into(), json!(error_code(t)));
                 }
@@ -1438,12 +1574,15 @@ impl<'a> Operator<'a> {
                 };
                 let mut r =
                     json!({"content": [{"type": "text", "text": text}], "isError": is_error});
+                if let Some(d) = data {
+                    r["data"] = d;
+                }
                 if !meta.is_empty() {
                     r["jonggrang"] = Value::Object(meta);
                 }
                 ok_reply(rpc_id, r)
             }
-            _ => error_reply(
+            _ => op_error_reply(
                 rpc_id,
                 METHOD_NOT_FOUND,
                 &format!("method not found: {method}"),
@@ -1503,7 +1642,7 @@ impl<'a> Operator<'a> {
         }
         let reply = match serde_json::from_str::<Value>(text) {
             Ok(msg) => self.handle(msg),
-            Err(e) => Some(error_reply(
+            Err(e) => Some(op_error_reply(
                 Value::Null,
                 PARSE_ERROR,
                 &format!("parse error: {e}"),
@@ -1699,7 +1838,7 @@ impl Operator<'_> {
         let msg = match serde_json::from_str::<Value>(text) {
             Ok(m) => m,
             Err(e) => {
-                let r = error_reply(Value::Null, PARSE_ERROR, &format!("parse error: {e}"));
+                let r = op_error_reply(Value::Null, PARSE_ERROR, &format!("parse error: {e}"));
                 return write_line(out, &r);
             }
         };
@@ -1722,20 +1861,20 @@ impl Operator<'_> {
                 if jobs.send((key, msg)).is_err() {
                     write_line(
                         out,
-                        &error_reply(id, crate::INVALID_REQUEST, "server closing"),
+                        &op_error_reply(id, crate::INVALID_REQUEST, "server closing"),
                     );
                 }
             }
             "pane/subscribe" => {
                 if let Err((code, m)) = ps::subscribe(self, id.clone(), &params, out) {
                     let m = jg_hook::security::redact(&m).into_owned();
-                    write_line(out, &error_reply(id, code, &m));
+                    write_line(out, &op_error_reply(id, code, &m));
                 }
             }
             "pane/unsubscribe" => {
                 let r = match ps::unsubscribe(self, &params) {
                     Ok(v) => ok_reply(id, v),
-                    Err((code, m)) => error_reply(id, code, &m),
+                    Err((code, m)) => op_error_reply(id, code, &m),
                 };
                 write_line(out, &r);
             }

@@ -76,8 +76,8 @@ class SyncOperator(SyncTools):
     def tools_list(self) -> List[Dict[str, Any]]:
         return self._run(self._op.tools_list())
 
-    def ping(self) -> None:
-        self._run(self._op.ping())
+    def keepalive(self) -> None:
+        self._run(self._op.keepalive())
 
     def events(
         self,

@@ -367,6 +367,30 @@ def test_error_codes_and_new_mode():
     assert jg.Unreachable("u").error_code == "unreachable"
 
 
+def test_host_codes_from_data_code_and_older_hosts():
+    from jonggrang_sdk.errors import tool_error
+
+    spec = json.loads((REPO / "docs/api/jonggrang-api.json").read_text())
+    assert list(jg.HOST_CODES) == spec["operator"]["error_codes"]["enum"]
+    t = tool_error("task_get", "no project b", "project_not_found", "not_found")
+    assert t.code == "not_found" == t.error_code and t.detail == "project_not_found"
+    for d, want in [
+        ("out_of_scope", "refused"),
+        ("bad_argument", "invalid_args"),
+        ("failed", "internal"),
+        ("rate_limited", "busy"),
+        ("confirm_nobody", "confirm_nobody"),
+    ]:
+        e = tool_error("t", "x", d)
+        assert e.error_code == want and e.code in jg.HOST_CODES, d
+    assert isinstance(tool_error("t", "x", None, "mode"), jg.ModeTooLow)
+    c = tool_error("session_create", "session dev already exists", "failed", "conflict")
+    assert c.code == "conflict" and str(c) == "session_create: session dev already exists"
+    r = jg.RpcError(-32601, "method not found: x", "not_found")
+    assert r.code == -32601 and r.error_code == "not_found"
+    assert jg.RpcError(-32601, "method not found: x").error_code == "rpc"
+
+
 def test_operator_grant_codes_and_confirm_pending():
     def serve(m, push):
         if m.get("method") == "initialize":
@@ -611,7 +635,7 @@ def test_stdio_close_kills_stubborn_child_and_reports_failures(tmp_path: Path) -
         with pytest.raises(OSError):
             os.kill(pid, 0)
         with pytest.raises(jg.Closed):
-            await op.ping()
+            await op.keepalive()
 
         bad = Fake(tmp_path, "--fail")
         with pytest.raises(jg.Closed, match=r"exit status 3.*no such project"):
@@ -695,7 +719,7 @@ def test_typed_results_decode_recorded_responses() -> None:
     typed = {t["name"]: t["result"]["schema"]["title"] for t in SPEC["operator"]["tools"]
              if t["result"].get("schema")}
     assert typed == _tools.RESULT_TYPES
-    assert len(typed) == 12
+    assert len(typed) == 13
 
     async def run() -> None:
         op = await jg.Operator.start(RecordedStream())

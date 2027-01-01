@@ -171,6 +171,7 @@ pub fn spec() -> Value {
             "rpc": ops::rpc_spec(),
             "groups": ops::groups_spec(),
             "common_errors": ops::common_errors_spec(),
+            "error_codes": ops::error_codes_spec(),
             "tools": ops::tools_spec(),
             "events": ops::events_spec(),
             "features": ops::features_spec(),
@@ -593,19 +594,29 @@ pub fn api_md() -> String {
             cell(str_of(m, "notes"))
         );
     }
-    o.push_str("\n| Code | Message | When |\n|---|---|---|\n");
+    o.push_str("\n| Code | data.code | Message | When |\n|---|---|---|---|\n");
     for e in rpc["errors"].as_array().into_iter().flatten() {
         let _ = writeln!(
             o,
-            "| {} | `{}` | {} |",
+            "| {} | `{}` | `{}` | {} |",
             e["code"],
+            str_of(e, "data_code"),
             str_of(e, "message"),
             str_of(e, "when")
         );
     }
     o.push_str("\nA notification (no `id`) gets no reply. Everything else about a tool call, failures included, is a normal `tools/call` result.\n\n");
 
-    o.push_str("## Common errors\n\nAny tool can answer with these, as a result with `isError: true` and the text below (`<x>` stands for a value). A refusal or denial (the `refused`, `denied`, `unknown tool`, project and argument errors) means nothing ran; any other error text is a command that ran and failed, its output in the text. Secrets in every result text are redacted.\n\n| Text | Meaning |\n|---|---|\n");
+    o.push_str("## Error codes\n\nEvery error carries a stable machine code in `data.code`: an `isError: true` `tools/call` result as `result.data.code`, a JSON-RPC error as `error.data.code`. Branch on it, not on the text: the text is for people and may change. `jonggrang.code` on a tool result keeps the older, finer code for older clients.\n\n| data.code | When |\n|---|---|\n");
+    for e in op["error_codes"]["codes"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            o,
+            "| `{}` | {} |",
+            str_of(e, "code"),
+            cell(str_of(e, "when"))
+        );
+    }
+    o.push_str("\n## Common errors\n\nAny tool can answer with these, as a result with `isError: true` and the text below (`<x>` stands for a value). A refusal or denial (the `refused`, `denied`, `unknown tool`, project and argument errors) means nothing ran; any other error text is a command that ran and failed, its output in the text. Secrets in every result text are redacted.\n\n| Text | Meaning |\n|---|---|\n");
     for e in op["common_errors"].as_array().into_iter().flatten() {
         let _ = writeln!(
             o,

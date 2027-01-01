@@ -33,16 +33,24 @@ export class JonggrangError extends Error {
   /** The tool's name, for `Tool`. */
   readonly tool?: string;
   /**
-   * For `Tool` (and `ModeTooLow` from a tool): the host's machine-readable
-   * code (`confirm_denied`, `project_not_found`, `bad_argument`, ...:
-   * docs/operator-mcp.md); undefined from a host that sends none.
+   * For `Tool` (and `ModeTooLow` from a tool): the host's older, finer
+   * code, its `jonggrang.code` (`confirm_denied`, `project_not_found`,
+   * `bad_argument`, ...: docs/operator-mcp.md); undefined from a host that
+   * sends none.
    */
   readonly toolCode?: string;
+  /**
+   * For `Tool`, `ModeTooLow` from a tool and `Rpc`: the host's stable
+   * machine code (one of `HOST_CODES`), its `data.code`; for a tool error
+   * from an older host its `toolCode` mapped onto the same set. Undefined
+   * when the host sent neither. `errorCode` returns it.
+   */
+  readonly hostCode?: string;
 
   constructor(
     kind: ErrorKind,
     message: string,
-    extra: { code?: number; rpcCode?: number; tool?: string; toolCode?: string; cause?: unknown } = {},
+    extra: { code?: number; rpcCode?: number; tool?: string; toolCode?: string; hostCode?: string; cause?: unknown } = {},
   ) {
     super(message, extra.cause === undefined ? undefined : { cause: extra.cause });
     this.name = "JonggrangError";
@@ -51,6 +59,7 @@ export class JonggrangError extends Error {
     this.rpcCode = extra.rpcCode;
     this.tool = extra.tool;
     this.toolCode = extra.toolCode;
+    this.hostCode = extra.hostCode ?? (extra.toolCode === undefined ? undefined : hostCodeOfDetail(extra.toolCode));
   }
 
   /**
@@ -58,11 +67,13 @@ export class JonggrangError extends Error {
    * `not_paired`, `revoked`, `mode` (mode too low), `mode_changed`,
    * `host_stopped`, `refused`, `pair_refused`, `version_mismatch`,
    * `unreachable`, `closed`, `protocol`, `invalid`, `io`, `rpc`,
-   * `cancelled`; for `Tool` the host's code (`failed` when it sent none).
-   * (`code` is the numeric close code.)
+   * `cancelled`; for `Tool` and `Rpc` the host's code (`hostCode`, one of
+   * `HOST_CODES`; `failed` / `rpc` when it sent none). (`code` is the
+   * numeric close code, `rpcCode` the JSON-RPC number.)
    */
   get errorCode(): string {
-    if (this.kind === "Tool") return this.toolCode ?? "failed";
+    if (this.kind === "Tool") return this.hostCode ?? "failed";
+    if (this.kind === "Rpc") return this.hostCode ?? "rpc";
     return ERROR_CODES[this.kind];
   }
 
@@ -85,6 +96,46 @@ export class JonggrangError extends Error {
   /** True for `ModeChanged`, `Closed` and `Unreachable`: reconnect and retry. */
   get retryable(): boolean {
     return this.kind === "ModeChanged" || this.kind === "Closed" || this.kind === "Unreachable";
+  }
+}
+
+/** Every machine code an operator host sends as `data.code` (the spec's `operator.error_codes`). */
+export const HOST_CODES = [
+  "not_found",
+  "refused",
+  "confirm_denied",
+  "confirm_timeout",
+  "confirm_nobody",
+  "not_running",
+  "unsupported",
+  "mode",
+  "invalid_args",
+  "conflict",
+  "busy",
+  "internal",
+] as const;
+
+/** One of `HOST_CODES`. */
+export type HostCode = (typeof HOST_CODES)[number];
+
+/** An older host's finer `jonggrang.code` mapped onto `HOST_CODES`. */
+export function hostCodeOfDetail(detail: string): string {
+  switch (detail) {
+    case "unknown_tool":
+    case "project_not_found":
+    case "no_board":
+      return "not_found";
+    case "out_of_scope":
+      return "refused";
+    case "project_ambiguous":
+    case "bad_argument":
+      return "invalid_args";
+    case "rate_limited":
+      return "busy";
+    case "failed":
+      return "internal";
+    default:
+      return detail;
   }
 }
 
@@ -141,10 +192,15 @@ function classifyRefusal(reason: string, code: number): JonggrangError {
   return new JonggrangError(kind, `refused: ${reason}`, { code });
 }
 
-/** The error for a tool that answered `isError: true`, with the host's code if it sent one. */
-export function toolError(tool: string, message: string, toolCode?: string): JonggrangError {
-  if (toolCode === "mode" || message.includes("runs in read-only mode")) {
-    return new JonggrangError("ModeTooLow", message, { tool, toolCode });
+/**
+ * The error for a tool that answered `isError: true`, with the host's codes
+ * if it sent them: `toolCode` its `jonggrang.code`, `hostCode` its `data.code`.
+ */
+export function toolError(tool: string, message: string, toolCode?: string, hostCode?: string): JonggrangError {
+  const extra = { tool, toolCode, hostCode };
+  const mode = (hostCode ?? (toolCode === undefined ? undefined : hostCodeOfDetail(toolCode))) === "mode";
+  if (mode || message.includes("runs in read-only mode")) {
+    return new JonggrangError("ModeTooLow", message, extra);
   }
-  return new JonggrangError("Tool", message, { tool, toolCode });
+  return new JonggrangError("Tool", message, extra);
 }

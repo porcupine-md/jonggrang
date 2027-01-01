@@ -99,17 +99,58 @@ class Unreachable(JonggrangError):
     error_code = "unreachable"
 
 
+#: Every machine code an operator host sends as ``data.code`` (the spec's
+#: ``operator.error_codes`` enum).
+HOST_CODES = (
+    "not_found",
+    "refused",
+    "confirm_denied",
+    "confirm_timeout",
+    "confirm_nobody",
+    "not_running",
+    "unsupported",
+    "mode",
+    "invalid_args",
+    "conflict",
+    "busy",
+    "internal",
+)
+
+_DETAIL_TO_HOST = {
+    "unknown_tool": "not_found",
+    "project_not_found": "not_found",
+    "no_board": "not_found",
+    "out_of_scope": "refused",
+    "project_ambiguous": "invalid_args",
+    "bad_argument": "invalid_args",
+    "rate_limited": "busy",
+    "failed": "internal",
+}
+
+
+def host_code_of_detail(detail: str) -> str:
+    """An older host's finer ``jonggrang.code`` mapped onto :data:`HOST_CODES`."""
+    return _DETAIL_TO_HOST.get(detail, detail)
+
+
 class ToolError(JonggrangError):
     """An operator tool answered ``isError: true``; ``message`` says why.
-    ``code`` is the host's machine-readable code (``confirm_denied``,
-    ``project_not_found``, ``bad_argument``, ...: docs/operator-mcp.md);
-    ``None`` from a host that sends none."""
+    ``code`` is the host's stable machine code, its ``data.code`` (one of
+    :data:`HOST_CODES`: ``not_found``, ``refused``, ``invalid_args``,
+    ``conflict`` ...: docs/operator-mcp.md); from an older host that sends
+    only ``jonggrang.code``, that code mapped onto the same set; ``None``
+    from a host that sends neither. ``detail`` is the finer
+    ``jonggrang.code`` (``project_not_found``, ``out_of_scope`` ...) when
+    sent."""
 
-    def __init__(self, tool: str, message: str, code: Optional[str] = None) -> None:
+    def __init__(
+        self, tool: str, message: str, code: Optional[str] = None, detail: Optional[str] = None
+    ) -> None:
         super().__init__(f"{tool}: {message}")
         self.tool = tool
         self.message = message
         self.code = code
+        self.detail = detail
 
     @property
     def error_code(self) -> str:  # type: ignore[override]
@@ -118,14 +159,19 @@ class ToolError(JonggrangError):
 
 class RpcError(JonggrangError):
     """A JSON-RPC ``error`` from the operator server (a malformed request).
-    ``code`` is the JSON-RPC error number."""
+    ``code`` is the JSON-RPC error number; ``host_code`` its ``data.code``
+    (one of :data:`HOST_CODES`) when the host sent one, which
+    ``error_code`` returns (else ``rpc``)."""
 
-    error_code = "rpc"
-
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, host_code: Optional[str] = None) -> None:
         super().__init__(f"JSON-RPC error {code}: {message}")
         self.code = code
         self.message = message
+        self.host_code = host_code
+
+    @property
+    def error_code(self) -> str:  # type: ignore[override]
+        return self.host_code or "rpc"
 
 
 class Closed(JonggrangError):
@@ -175,9 +221,13 @@ def classify_close(code: int, reason: str) -> JonggrangError:
     return Refused(reason)
 
 
-def tool_error(tool: str, message: str, code: Optional[str] = None) -> JonggrangError:
+def tool_error(
+    tool: str, message: str, detail: Optional[str] = None, host_code: Optional[str] = None
+) -> JonggrangError:
     """The error for a tool result with ``isError: true``, with the host's
-    code (``jonggrang.code``) if it sent one."""
+    codes if it sent them: ``detail`` its ``jonggrang.code``, ``host_code``
+    its ``data.code``."""
+    code = host_code or (host_code_of_detail(detail) if detail else None)
     if code == "mode" or "runs in read-only mode" in message:
         return ModeTooLow(message, tool, code)
-    return ToolError(tool, message, code)
+    return ToolError(tool, message, code, detail)

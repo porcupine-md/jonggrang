@@ -47,18 +47,28 @@ pub enum Error {
     #[error("host unreachable: {0}")]
     Unreachable(String),
     /// An operator tool answered with `isError: true`. `code` is the host's
-    /// machine-readable code (`confirm_denied`, `project_not_found`,
-    /// `bad_argument`, ...: docs/operator-mcp.md, "Error codes"); `None`
-    /// from a host that sends none.
+    /// stable machine code, its `data.code` (`not_found`, `refused`,
+    /// `confirm_denied`, `invalid_args`, `conflict`, ...: [`HOST_CODES`],
+    /// docs/operator-mcp.md "Error codes"); from an older host that sends
+    /// only `jonggrang.code`, that code mapped onto the same set; `None`
+    /// from a host that sends neither. `detail` is the finer
+    /// `jonggrang.code` (`project_not_found`, `out_of_scope`, ...) when sent.
     #[error("{tool}: {message}")]
     Tool {
         tool: String,
         message: String,
         code: Option<String>,
+        detail: Option<String>,
     },
-    /// A JSON-RPC error from the operator server.
+    /// A JSON-RPC error from the operator server. `code` is the JSON-RPC
+    /// number; `host_code` the error's `data.code` ([`HOST_CODES`]) when
+    /// the host sent one.
     #[error("JSON-RPC error {code}: {message}")]
-    Rpc { code: i64, message: String },
+    Rpc {
+        code: i64,
+        message: String,
+        host_code: Option<String>,
+    },
     /// The connection or stream ended (closed here, lost, or timed out).
     #[error("connection closed: {0}")]
     Closed(String),
@@ -99,8 +109,9 @@ impl Error {
     /// A stable machine-readable code: `not_paired`, `revoked`, `mode`
     /// (mode too low), `mode_changed`, `host_stopped`, `refused`,
     /// `pair_refused`, `version_mismatch`, `unreachable`, `closed`,
-    /// `protocol`, `invalid`, `io`, `rpc`, `cancelled`; for [`Error::Tool`] the host's
-    /// code (`failed` when it sent none).
+    /// `protocol`, `invalid`, `io`, `rpc`, `cancelled`; for [`Error::Tool`]
+    /// and [`Error::Rpc`] the host's code ([`HOST_CODES`]) when it sent one
+    /// (else `failed` and `rpc`).
     pub fn code(&self) -> &str {
         match self {
             Error::NotPaired(_) => "not_paired",
@@ -113,7 +124,7 @@ impl Error {
             Error::VersionMismatch(_) => "version_mismatch",
             Error::Unreachable(_) => "unreachable",
             Error::Tool { code, .. } => code.as_deref().unwrap_or("failed"),
-            Error::Rpc { .. } => "rpc",
+            Error::Rpc { host_code, .. } => host_code.as_deref().unwrap_or("rpc"),
             Error::Closed(_) => "closed",
             Error::Protocol(_) => "protocol",
             Error::Invalid(_) => "invalid",
@@ -191,9 +202,48 @@ pub(crate) fn dial_error(msg: String) -> Error {
     }
 }
 
+/// Every machine code an operator host sends as `data.code` (the spec's
+/// `operator.error_codes` enum).
+pub const HOST_CODES: &[&str] = &[
+    "not_found",
+    "refused",
+    "confirm_denied",
+    "confirm_timeout",
+    "confirm_nobody",
+    "not_running",
+    "unsupported",
+    "mode",
+    "invalid_args",
+    "conflict",
+    "busy",
+    "internal",
+];
+
+/// An older host's finer `jonggrang.code` mapped onto [`HOST_CODES`].
+pub fn host_code_of_detail(detail: &str) -> &str {
+    match detail {
+        "unknown_tool" | "project_not_found" | "no_board" => "not_found",
+        "out_of_scope" => "refused",
+        "project_ambiguous" | "bad_argument" => "invalid_args",
+        "rate_limited" => "busy",
+        "failed" => "internal",
+        other => other,
+    }
+}
+
 /// The error for an operator tool that answered `isError: true`, with the
-/// host's code if it sent one.
-pub(crate) fn tool_error(tool: &str, message: String, code: Option<String>) -> Error {
+/// host's `data.code` and `jonggrang.code` if it sent them.
+pub(crate) fn tool_error(
+    tool: &str,
+    message: String,
+    code: Option<String>,
+    detail: Option<String>,
+) -> Error {
+    let code = code.or_else(|| {
+        detail
+            .as_deref()
+            .map(|d| host_code_of_detail(d).to_string())
+    });
     if code.as_deref() == Some("mode") || message.contains("runs in read-only mode") {
         Error::ModeTooLow(message)
     } else {
@@ -201,6 +251,7 @@ pub(crate) fn tool_error(tool: &str, message: String, code: Option<String>) -> E
             tool: tool.to_string(),
             message,
             code,
+            detail,
         }
     }
 }
@@ -252,19 +303,62 @@ mod tests {
             tool_error(
                 "task_add",
                 "task_add refused: this operator server runs in read-only mode".into(),
+                None,
                 None
             ),
             Error::ModeTooLow(_)
         ));
-        let e = tool_error("task_get", "no task x".into(), Some("not_found".into()));
+        let e = tool_error(
+            "task_get",
+            "no task x".into(),
+            Some("not_found".into()),
+            Some("not_found".into()),
+        );
         assert!(matches!(e, Error::Tool { .. }));
         assert_eq!(e.code(), "not_found");
         assert_eq!(e.clone().code(), "not_found");
-        assert_eq!(tool_error("x", "y".into(), None).code(), "failed");
+        assert_eq!(tool_error("x", "y".into(), None, None).code(), "failed");
         assert_eq!(
-            tool_error("x", "y".into(), Some("mode".into())).code(),
+            tool_error("x", "y".into(), Some("mode".into()), None).code(),
             "mode"
         );
+        // data.code wins; the finer jonggrang.code stays as detail.
+        let e = tool_error(
+            "task_get",
+            "no project b in this operator's scope".into(),
+            Some("not_found".into()),
+            Some("project_not_found".into()),
+        );
+        assert_eq!(e.code(), "not_found");
+        assert!(matches!(&e, Error::Tool { detail: Some(d), .. } if d == "project_not_found"));
+        // An older host: jonggrang.code only, mapped onto the stable set.
+        for (d, want) in [
+            ("out_of_scope", "refused"),
+            ("bad_argument", "invalid_args"),
+            ("failed", "internal"),
+            ("confirm_denied", "confirm_denied"),
+            ("rate_limited", "busy"),
+        ] {
+            let e = tool_error("t", "x".into(), None, Some(d.into()));
+            assert_eq!(e.code(), want, "{d}");
+            assert!(HOST_CODES.contains(&e.code()));
+        }
+        assert!(matches!(
+            tool_error("t", "x".into(), None, Some("mode".into())),
+            Error::ModeTooLow(_)
+        ));
+        let rpc = Error::Rpc {
+            code: -32601,
+            message: "method not found: x".into(),
+            host_code: Some("not_found".into()),
+        };
+        assert_eq!(rpc.code(), "not_found");
+        let rpc = Error::Rpc {
+            code: -32601,
+            message: "method not found: x".into(),
+            host_code: None,
+        };
+        assert_eq!(rpc.code(), "rpc");
         assert!(matches!(
             dial_error("peer has no matching application protocol".into()),
             Error::VersionMismatch(_)
