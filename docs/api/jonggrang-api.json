@@ -249,10 +249,22 @@
         "source": "candi"
       },
       {
-        "fields": "title, body?, client, at_ms",
+        "fields": "title, body?, client, source, at_ms, toast?, workspace?, pane?",
         "kind": "host.notify",
-        "notes": "A notify tool call by an operator connection of the session whose project scope overlaps yours (a whole-session operator sees every one).",
+        "notes": "A toast. source `notify`: a notify tool call by an operator connection of the session whose project scope overlaps yours (a whole-session operator sees every one); client is that connection's client. source `candi`: a toast candi itself showed (client `candi`): its in-UI toast (toast delivery `candi`) or one it handed the attached client to show (delivery `terminal` or `system`), such as an agent that finished or needs attention, a config reload or an update; toast is needs_attention, finished or info, workspace and pane the candi ids it is about when it has them. A candi toast about a workspace is shown to the operators whose scope holds that workspace's root; one without a workspace only to whole-session operators. candi does not repeat the notify tool's own toast. Only the operator's own session's toasts are read.",
         "source": "host"
+      },
+      {
+        "fields": "project, session, workspace",
+        "kind": "project.opened",
+        "notes": "A project in scope whose team came up: its board's workspace now runs in candi session `session` (as projects_list shows it running). Looked at every 2 s.",
+        "source": "projects"
+      },
+      {
+        "fields": "project, session, workspace",
+        "kind": "project.closed",
+        "notes": "A project in scope whose team went down (jonggrang down, its workspace closed, or its session stopped). A move to another session is a project.closed then a project.opened.",
+        "source": "projects"
       },
       {
         "fields": "panes, notifications, client, at_ms",
@@ -4341,7 +4353,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process's memory: the last 32 (each answer and push notification makes one; no time limit); an unknown one (older, from another process or another session) starts over from now with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
+        "description": "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify — the notify tool's and candi's own toasts, with source notify or candi, host.seen, host.confirm_pending, host.confirm_resolved), project.opened / project.closed (a project's team came up or went down: project, session, workspace) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process's memory: the last 32 (each answer and push notification makes one; no time limit); an unknown one (older, from another process or another session) starts over from now with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
         "errors": [
           "output needs pane: the pane whose output to match",
           "session <name> is outside this operator's scope (no project in scope runs there)",
@@ -4405,7 +4417,7 @@
         "name": "events_wait",
         "result": {
           "content": "json",
-          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the one session `session`, a qualified `pane` or a single `project` names, else from the operator's own session while it runs; when it is stopped, from the one running session of a project in scope (with several running, pass `session` or `project`; none: `not running: …`). Events of a session other than the own of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).",
+          "description": "`{cursor, events: [...], reset?}`: pass `cursor` to the next call. Each event has `kind`; the data of every kind is in the spec's event list (Events). candi events (workspace.*, tab.*, layout.*, pane.*) carry `workspace`, `project` and the ids involved; host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) carry `at_ms` (host.notify also `source`: `notify` or `candi`); project.opened / project.closed carry `project`, `session` and `workspace`; ledger events (task.*, review.*, agent.*, lease.*, operator.*) carry `project`, `seq`, `at`, and `task`, `agent`, `data` when set. `reset: true` when the cursor was unknown and the wait started over (also when it came from a wait on another candi session). candi events come from the one session `session`, a qualified `pane` or a single `project` names, else from the operator's own session while it runs; when it is stopped, from the one running session of a project in scope (with several running, pass `session` or `project`; none: `not running: …`). Events of a session other than the own of another session also carry `session`, and their `pane` is qualified (`<session>/<pane>`).",
           "example": {
             "cursor": "c2",
             "events": [

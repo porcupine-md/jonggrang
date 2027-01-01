@@ -72,10 +72,21 @@ pub const GATE_LOG_BYTES: u64 = 65536;
 pub const GATE_LOG_MAX: u64 = 524288;
 /// At most one `pane.output` per pane this often (4 per second).
 pub const OUTPUT_EVERY: Duration = Duration::from_millis(250);
+/// How often the running projects are looked at again (one
+/// `jonggrang projects --json`, which pings each recorded project's candi
+/// session) for `project.opened` / `project.closed`; polls in between
+/// reuse the last look.
+#[cfg(not(test))]
+pub const PROJECTS_EVERY: Duration = Duration::from_secs(2);
+#[cfg(test)]
+pub const PROJECTS_EVERY: Duration = Duration::ZERO;
 /// The host event log's file name, in the session's operator dir.
 pub const HOST_LOG: &str = "events.jsonl";
 /// The host log is rotated (renamed to `.old`) past this size.
 pub const HOST_LOG_MAX: u64 = 1 << 20;
+
+/// project root → (session, workspace) of each running project in scope.
+type Running = BTreeMap<String, (String, String)>;
 
 /// One pane as the snapshot sees it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,6 +126,11 @@ pub(crate) struct Snap {
     /// (project root, agent id) → (end of the transcript's complete lines,
     /// harness), for `agent.transcript`.
     transcripts: BTreeMap<(PathBuf, String), (u64, String)>,
+    /// project root → (session, workspace) of each project in scope whose
+    /// team is live (`jonggrang projects --json` running), for
+    /// `project.opened` / `project.closed`; None: not known (the look
+    /// failed), so no project events.
+    running: Option<Running>,
 }
 
 impl Snap {
@@ -151,6 +167,9 @@ pub struct EventsState {
     located: HashMap<(PathBuf, String, String), jg_hook::transcript::TranscriptFile>,
     /// Transcript path → (size, end of its complete lines) at the last look.
     ends: HashMap<PathBuf, (u64, u64)>,
+    /// The last look at the running projects and when it was taken
+    /// ([`PROJECTS_EVERY`]).
+    running: Option<(Instant, Running)>,
 }
 
 impl EventsState {
@@ -175,7 +194,7 @@ impl EventsState {
 pub(crate) fn def() -> Value {
     tool(
         "events_wait",
-        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process's memory: the last 32 (each answer and push notification makes one; no time limit); an unknown one (older, from another process or another session) starts over from now with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
+        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify — the notify tool's and candi's own toasts, with source notify or candi, host.seen, host.confirm_pending, host.confirm_resolved), project.opened / project.closed (a project's team came up or went down: project, session, workspace) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process's memory: the last 32 (each answer and push notification makes one; no time limit); an unknown one (older, from another process or another session) starts over from now with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
         json!({
             "cursor": {"type": "string", "description": "The cursor the previous call returned."},
             "timeout": {"type": "integer", "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once."},
@@ -576,7 +595,56 @@ pub(crate) fn snapshot_in(
         transcript_ends(op, &root, &mut snap.transcripts);
         snap.seqs.insert(root, seq);
     }
+    snap.running = running_projects(op);
     Ok(snap)
+}
+
+/// Each project in scope whose team is live → (session, workspace), as
+/// `jonggrang projects --json` says; looked at again at most every
+/// [`PROJECTS_EVERY`]. None when the look fails.
+fn running_projects(op: &Operator) -> Option<Running> {
+    if let Some((at, last)) = &op.events.borrow().running {
+        if at.elapsed() < PROJECTS_EVERY {
+            return Some(last.clone());
+        }
+    }
+    let now: Running = crate::operator_tools::projects_in_scope(op)
+        .ok()?
+        .iter()
+        .filter(|p| p.get("running").and_then(Value::as_bool) == Some(true))
+        .filter_map(|p| {
+            let path = p.get("path").and_then(Value::as_str)?;
+            let root = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+            Some((
+                root.display().to_string(),
+                (s(p, "session").to_string(), s(p, "workspace").to_string()),
+            ))
+        })
+        .collect();
+    op.events.borrow_mut().running = Some((Instant::now(), now.clone()));
+    Some(now)
+}
+
+/// `project.opened` / `project.closed` from `a` to `b`: a project whose
+/// team came up or went down (a move to another session is a closed then
+/// an opened).
+pub(crate) fn project_events(a: &Snap, b: &Snap) -> Vec<Value> {
+    let (Some(ra), Some(rb)) = (&a.running, &b.running) else {
+        return vec![];
+    };
+    let ev = |kind: &str, project: &str, (session, ws): &(String, String)| json!({"kind": kind, "project": project, "session": session, "workspace": ws});
+    let mut out = vec![];
+    for (p, was) in ra {
+        if rb.get(p) != Some(was) {
+            out.push(ev("project.closed", p, was));
+        }
+    }
+    for (p, now) in rb {
+        if ra.get(p) != Some(now) {
+            out.push(ev("project.opened", p, now));
+        }
+    }
+    out
 }
 
 /// Each live agent of `root` whose transcript jonggrang can read: the end
@@ -1105,6 +1173,7 @@ pub(crate) fn collect(
     let mut events: Vec<Value> = diff(base, &now);
     events.extend(board_events(base, &now));
     events.extend(transcript_events(base, &now));
+    events.extend(project_events(base, &now));
     if let (Some(path), Some(from), Some(upto)) = (host_log(op), base.host_off, now.host_off) {
         if upto != from {
             let mine = op_projects(op);

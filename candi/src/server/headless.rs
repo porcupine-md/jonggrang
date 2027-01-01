@@ -196,6 +196,11 @@ pub struct HeadlessServer {
     // Kept on every platform so dropping HeadlessServer owns API server shutdown.
     #[cfg_attr(windows, allow(dead_code))]
     api_server: Option<api::ServerHandle>,
+    /// The session's host log for jonggrang's operator (None in unit
+    /// tests): every toast candi shows goes there as `host.notify`.
+    host_log: Option<PathBuf>,
+    /// The in-UI toast last written to the host log.
+    noted_toast: Option<crate::app::state::ToastNotification>,
     #[cfg(unix)]
     client_listener: LocalListener,
     client_socket_path: PathBuf,
@@ -368,6 +373,8 @@ impl HeadlessServer {
             #[cfg(unix)]
             api_tx,
             api_server,
+            host_log: (!cfg!(test)).then(crate::server::host_events::host_log_path),
+            noted_toast: None,
             #[cfg(unix)]
             client_listener: listener,
             client_socket_path: client_path,
@@ -537,6 +544,8 @@ impl HeadlessServer {
                 needs_graphics_render = false;
                 crate::render_prof::event("full_render_cause.scheduled_tasks");
             }
+
+            self.note_host_toast();
 
             #[cfg(unix)]
             self.check_handoff_reader_watch(now);

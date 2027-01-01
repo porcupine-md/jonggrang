@@ -932,6 +932,7 @@ fn host_events_notify_and_confirms_reach_events_wait() {
     );
     assert_eq!(evs[0]["title"], "build done");
     assert_eq!(evs[0]["body"], "ok");
+    assert_eq!(evs[0]["source"], "notify");
     assert_eq!(evs[1]["id"], "9-1");
     assert!(evs[1]["at_ms"].as_u64().unwrap() > 0);
 
@@ -947,6 +948,132 @@ fn host_events_notify_and_confirms_reach_events_wait() {
     assert_eq!(
         std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
         0o600
+    );
+    crate::operator_events::set_host_log(None);
+}
+
+/// A project whose team comes up or goes down (as `jonggrang projects
+/// --json` says) is a project.opened / project.closed with its session and
+/// workspace; a move is a closed then an opened; a project outside the
+/// operator's scope says nothing.
+#[test]
+fn project_opened_and_closed_follow_the_running_projects() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha");
+    let beta = project(d.path(), "beta");
+    // path → (session, workspace) of the running ones
+    let running: RefCell<Vec<(PathBuf, String, String)>> = RefCell::new(vec![]);
+    let all = [alpha.clone(), beta.clone()];
+    let r = |argv: &[String]| -> ToolOut {
+        if argv == ["projects", "--json"] {
+            let ps: Vec<Value> = all
+                .iter()
+                .map(|p| {
+                    let live = running.borrow().iter().find(|(q, _, _)| q == p).cloned();
+                    json!({"name": p.file_name().unwrap().to_str().unwrap(),
+                           "path": p.display().to_string(), "running": live.is_some(),
+                           "session": live.as_ref().map(|l| l.1.clone()),
+                           "workspace": live.as_ref().map(|l| l.2.clone())})
+                })
+                .collect();
+            return Ok(json!({ "projects": ps }).to_string());
+        }
+        Ok("(ok)".into())
+    };
+    let live = Live::new();
+    let c = |m: &str, p: Value| live.call(m, p);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![alpha.clone()], None), &r).with_candi(&c);
+    let a = alpha.display().to_string();
+    let (cur, evs) = wait_events(&op, "", json!({}));
+    assert!(evs.is_empty(), "{evs:?}");
+
+    running
+        .borrow_mut()
+        .push((alpha.clone(), "jg-app".into(), "w3".into()));
+    running
+        .borrow_mut()
+        .push((beta.clone(), "jg-app".into(), "w4".into()));
+    let (cur, evs) = wait_events(&op, &cur, json!({}));
+    assert_eq!(kinds(&evs), ["project.opened"], "{evs:?}");
+    assert_eq!(evs[0]["project"], a.as_str());
+    assert_eq!(evs[0]["session"], "jg-app");
+    assert_eq!(evs[0]["workspace"], "w3");
+
+    // Nothing changed: nothing said.
+    let (cur, evs) = wait_events(&op, &cur, json!({}));
+    assert!(evs.is_empty(), "{evs:?}");
+
+    // Moved to another session: closed, then opened.
+    running.borrow_mut()[0] = (alpha.clone(), "other".into(), "w1".into());
+    let (cur, evs) = wait_events(&op, &cur, json!({"kinds": ["project"]}));
+    assert_eq!(kinds(&evs), ["project.closed", "project.opened"], "{evs:?}");
+    assert_eq!(evs[0]["session"], "jg-app");
+    assert_eq!(evs[1]["session"], "other");
+
+    running.borrow_mut().clear();
+    let (cur, evs) = wait_events(&op, &cur, json!({}));
+    assert_eq!(kinds(&evs), ["project.closed"], "{evs:?}");
+    assert_eq!(evs[0]["project"], a.as_str());
+    assert_eq!(evs[0]["workspace"], "w1");
+
+    // The kinds filter leaves them out.
+    running
+        .borrow_mut()
+        .push((alpha.clone(), "jg-app".into(), "w3".into()));
+    let (_, evs) = wait_events(&op, &cur, json!({"kinds": ["task"]}));
+    assert!(evs.is_empty(), "{evs:?}");
+}
+
+/// candi's own toasts (host.notify, source candi) reach events_wait: one
+/// about a workspace of a project in scope is seen, one about another
+/// project or none (unscoped) only by a whole-session operator.
+#[test]
+fn candi_toasts_are_host_notify_with_source_candi() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha");
+    let beta = project(d.path(), "beta");
+    let log = d
+        .path()
+        .join("operator-confirm")
+        .join(crate::operator_events::HOST_LOG);
+    crate::operator_events::set_host_log(Some(log.clone()));
+    let live = Live::new();
+    let cli = FakeCli {
+        projects: vec![alpha.clone(), beta.clone()],
+        calls: RefCell::new(vec![]),
+    };
+    let (c, r) = (
+        |m: &str, p: Value| live.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let mine = Operator::new(cfg(Mode::ReadOnly, vec![alpha.clone()], None), &r).with_candi(&c);
+    let all = Operator::new(cfg(Mode::ReadOnly, vec![], None), &r).with_candi(&c);
+    let (cur_mine, _) = wait_events(&mine, "", json!({}));
+    let (cur_all, _) = wait_events(&all, "", json!({}));
+    // The lines candi writes (candi/src/server/host_events.rs).
+    let toast = |title: &str, root: Option<&PathBuf>| {
+        let projects: Vec<String> = root.map(|r| r.display().to_string()).into_iter().collect();
+        json!({"source": "candi", "client": "candi", "title": title, "toast": "finished",
+               "workspace": "w1", "pane": "w1:p2", "scope": {"projects": projects}})
+    };
+    crate::operator_events::host_emit(&log, "notify", toast("claude finished", Some(&alpha)));
+    crate::operator_events::host_emit(&log, "notify", toast("other", Some(&beta)));
+    crate::operator_events::host_emit(&log, "notify", toast("reloaded config", None));
+
+    let (_, evs) = wait_events(&mine, &cur_mine, json!({"kinds": ["host.notify"]}));
+    assert_eq!(kinds(&evs), ["host.notify"], "{evs:?}");
+    assert_eq!(evs[0]["source"], "candi");
+    assert_eq!(evs[0]["title"], "claude finished");
+    assert_eq!(evs[0]["toast"], "finished");
+    assert_eq!(evs[0]["pane"], "w1:p2");
+    assert!(evs[0].get("scope").is_none());
+
+    let (_, evs) = wait_events(&all, &cur_all, json!({}));
+    let titles: Vec<&str> = evs.iter().filter_map(|e| e["title"].as_str()).collect();
+    assert_eq!(
+        titles,
+        ["claude finished", "other", "reloaded config"],
+        "{evs:?}"
     );
     crate::operator_events::set_host_log(None);
 }

@@ -45,6 +45,8 @@
 # lead of `other`: agent calls go to the agent's project's session (S-x);
 # so do its workspace_list, tab_list (by project) and an unfiltered
 # events_wait (the stopped own session falls back to the one running).
+# project.opened / project.closed are pushed when project other goes down
+# and comes up again.
 name: native-client-api
 description: 'The desktop client API over a sandboxed tunnel (Rust SDK, iroh full + lite read-only): grant, host_info, pane stream, pane_read, layout tree, push events + reset, webhook, mark_seen, files/git, error codes, sessions, host tools'
 timeout: 420
@@ -406,6 +408,36 @@ steps:
       for k in sorted(out): print(out[k])'
     expect: '(?s)2 ok .*"session": "${X}".*3 ok .*"tabs": \[\s*\{.*4 ok .*"cursor"'
     not_expect: '(?m)^\d+ error'
+    timeout: 60
+
+  # ---- project.opened / project.closed ----------------------------------------------------------
+  # Both projects named: the SDK otherwise filters on the handle's project
+  # (repo), and two projects keep the watch on the sandbox session S, which
+  # stays up while other's session restarts.
+  - name: a push subscription for project events; project other goes down, then up again
+    spawn: >-
+      exec env $C "$EX/native" "$M" "$E2E_ROOT" push project
+      '"kind":"project.closed"' '"kind":"project.opened"' --secs 150
+      --project "$E2E_ROOT" --project "$O"
+      > "$E2E_SANDBOX/push-project.log" 2>&1
+  - wait: cat "$E2E_SANDBOX/push-project.log"
+    expect: 'subscribed push=true'
+    timeout: 30
+  - run: |
+      set -e
+      sleep 3
+      cd "$O" && unset JG_ROOT && jonggrang down --yes >/dev/null && echo down
+    expect: down
+    timeout: 60
+  - wait: cat "$E2E_SANDBOX/push-project.log"
+    expect: '"kind":"project.closed"'
+    timeout: 30
+  - run: cd "$O" && unset JG_ROOT && jonggrang up -s "$X" --no-files --no-git --settle-secs 1 >/dev/null && echo up
+    expect: up
+    timeout: 120
+  - name: pushed - project.closed then project.opened of other, with its session
+    wait: cat "$E2E_SANDBOX/push-project.log"
+    expect: '(?s)"kind":"project.closed".*"project":"[^"]*/other".*"kind":"project.opened".*"session":"${X}".*all seen'
     timeout: 60
 
   # ---- sessions -------------------------------------------------------------------------------

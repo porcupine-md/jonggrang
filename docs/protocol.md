@@ -185,6 +185,12 @@ agent's state changed), `agent.prompt` (a queued prompt moved) and
 `agent.transcript` (`{project, agent, data: {harness, cursor, from?,
 reset?}}`: the agent's transcript grew; fetch the delta with the
 `agent_transcript` tool). See [operator-mcp.md](operator-mcp.md).
+Host events too: `host.notify` is a toast, with `source` `notify` (an
+operator's `notify` call) or `candi` (a toast the candi server showed:
+an agent finished or needs attention, a config reload …), and
+`project.opened` / `project.closed` (`{project, session, workspace}`) say
+that a project's team came up or went down
+([Operator MCP: Watching](operator-mcp.md#watching)).
 
 ## term stream
 

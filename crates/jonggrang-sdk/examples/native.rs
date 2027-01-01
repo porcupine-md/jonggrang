@@ -10,9 +10,10 @@
 //! native <machine> <project> stream PANE MATCH [TEXT]
 //!     watch PANE: the snapshot, then raw output until it contains MATCH
 //!     (TEXT, when given, is sent to the pane with pane_send first)
-//! native <machine> <project> push KINDS WANT… [--cursor C] [--secs N]
+//! native <machine> <project> push KINDS WANT… [--cursor C] [--secs N] [--project P]…
 //!     subscribe to events (KINDS comma-separated); print each one and stop
-//!     once every WANT substring was seen in some event
+//!     once every WANT substring was seen in some event; --project (repeatable)
+//!     names the projects to watch instead of <project>
 //! ```
 //!
 //! Results print as `key=value` lines or JSON; failures print
@@ -253,10 +254,12 @@ async fn push(op: &jonggrang_sdk::Operator, rest: &[String]) -> jonggrang_sdk::R
     };
     let mut want: Vec<String> = Vec::new();
     let (mut cursor, mut secs) = (None, 60u64);
+    let mut projects: Vec<String> = Vec::new();
     let mut it = rest[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--cursor" => cursor = it.next().cloned(),
+            "--project" => projects.extend(it.next().cloned()),
             "--secs" => secs = it.next().and_then(|s| s.parse().ok()).unwrap_or(secs),
             _ => want.push(a.clone()),
         }
@@ -267,6 +270,7 @@ async fn push(op: &jonggrang_sdk::Operator, rest: &[String]) -> jonggrang_sdk::R
             .filter(|k| !k.is_empty())
             .map(String::from)
             .collect(),
+        projects,
         ..EventFilter::default()
     };
     let mut events = match cursor {

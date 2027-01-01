@@ -925,6 +925,7 @@ pub(crate) fn call(op: &Operator, name: &str, args: &Map<String, Value>) -> Opti
             let out = done(op.candi_in(&session, "notification.show", p.clone())?);
             if let Some(log) = crate::operator_events::host_log(op) {
                 p["client"] = json!(op.client.borrow().clone());
+                p["source"] = json!("notify");
                 p["scope"] = json!({"projects": crate::operator_events::op_projects(op)});
                 crate::operator_events::host_emit(&log, "notify", p);
             }

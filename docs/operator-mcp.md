@@ -884,7 +884,9 @@ starts now.
   program is the shell's child, the shell reaps it, and candi never sees
   its exit status) and `pane.output` (new output, no content, at most 4 per
   second per pane; screens are read only when `kinds` lets it through).
-- Host events of the session: `host.notify` (a `notify` call),
+- Host events of the session: `host.notify` (a toast; `source` says
+  whose: `notify` for a `notify` call, with the calling `client`, and
+  `candi` for a toast candi itself showed, with `client: "candi"`),
   `host.confirm_pending` (with an `id`: an action waits for the user's
   confirm in candi; `tool`, `why`, `client`, `secs` and the target `pane`
   id, never the call's arguments) and `host.confirm_resolved` (same `id`,
@@ -896,6 +898,32 @@ starts now.
   only the lines whose scope overlaps it (so two tunnel devices scoped to
   different projects never see each other's notifies or confirms); a
   whole-session operator sees them all.
+- candi's own toasts: every toast the candi server shows, its in-UI toast
+  (`[ui.toast] delivery = "candi"`) or one it hands the attached client
+  to show (`terminal` or `system`), such as an agent that finished or
+  needs attention, a config reload or an agent detection update, is
+  written to the same log as `host.notify` with `source: "candi"`,
+  `title`, `body` (the toast's context line), `toast` (`needs_attention`,
+  `finished` or `info`; absent for a toast handed to the client) and,
+  when it is about a pane, `workspace` and `pane`. Its scope is that
+  workspace's root directory, so an operator limited to the project
+  rooted there sees it; a toast about no workspace is for whole-session
+  operators only. The `notify` tool's own toast is not written again by
+  candi (candi hands it to the client as a custom notification, which is
+  not logged), and the semantic agent notifications candi sends the
+  client for its own notification policy are not logged either (the
+  toast it shows is). Only the operator's own session's log is read, also
+  when `session` watches another one. These toasts also show in
+  `notifications` and `events_history`.
+- Project events: `project.opened` and `project.closed`
+  (`{project, session, workspace}`): a project in scope whose team came
+  up (its board's workspace now runs in candi session `session`, as
+  `projects_list` shows it running) or went down (`jonggrang down`, its
+  workspace closed, or its session stopped). A move to another session is
+  a `project.closed` then a `project.opened`. The server looks at the
+  running projects at most every 2 seconds (`PROJECTS_EVERY`), so a team
+  that goes down and comes back up between two looks says nothing. They
+  are not in `events_history` (they are not logged).
 - Board events of the projects in scope, behind the same cursor: the
   ledger's `task.*`, `review.*`, `agent.*`, `lease.*`, `operator.*`,
   `ci.*` and `notify.*` events (state changes, approvals, agents joining

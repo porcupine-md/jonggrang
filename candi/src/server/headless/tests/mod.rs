@@ -116,6 +116,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         #[cfg(unix)]
         api_tx: None,
         api_server: None,
+        host_log: None,
+        noted_toast: None,
         #[cfg(unix)]
         client_listener: listener,
         client_socket_path: socket_path,
@@ -246,6 +248,69 @@ async fn handoff_reader_watchdog_never_waits_on_a_wedged_pane() {
     // The watch ends after its window.
     server.check_handoff_reader_watch(start + Duration::from_secs(31));
     assert!(server.handoff_reader_watch.is_none());
+}
+
+/// A new in-UI toast is written once to the host log as host.notify
+/// (source candi), scoped to its workspace's root; the same toast again
+/// or its expiry writes nothing.
+#[test]
+fn a_new_toast_goes_to_the_host_log_once() {
+    let mut server = test_headless_server();
+    let dir = unique_test_dir("toast");
+    let log = dir.join("operator-confirm").join("events.jsonl");
+    server.host_log = Some(log.clone());
+    let ws = server
+        .app
+        .state
+        .workspaces
+        .first()
+        .map(|w| (w.id.clone(), w.identity_cwd.clone()));
+    let pane = server
+        .app
+        .state
+        .workspaces
+        .first()
+        .and_then(|w| w.tabs.first())
+        .and_then(|t| t.panes.keys().next().copied());
+    let target =
+        ws.clone().zip(pane).map(
+            |((workspace_id, _), pane_id)| crate::app::state::ToastTarget {
+                workspace_id,
+                pane_id,
+            },
+        );
+    server.app.state.toast = Some(crate::app::state::ToastNotification {
+        kind: crate::app::state::ToastKind::Finished,
+        title: "claude finished".into(),
+        context: "api".into(),
+        position: None,
+        target: target.clone(),
+    });
+    server.note_host_toast();
+    server.note_host_toast();
+    server.app.state.toast = None;
+    server.note_host_toast();
+    let text = fs::read_to_string(&log).expect("host log written");
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert_eq!(lines[0]["kind"], "host.notify");
+    assert_eq!(lines[0]["source"], "candi");
+    assert_eq!(lines[0]["title"], "claude finished");
+    assert_eq!(lines[0]["body"], "api");
+    assert_eq!(lines[0]["toast"], "finished");
+    if let (Some((id, root)), Some(_)) = (ws, target) {
+        assert_eq!(lines[0]["workspace"], id.as_str());
+        let root = fs::canonicalize(&root).unwrap_or(root);
+        assert_eq!(
+            lines[0]["scope"]["projects"][0],
+            root.display().to_string().as_str()
+        );
+    }
+    shutdown_test_runtimes(&mut server);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

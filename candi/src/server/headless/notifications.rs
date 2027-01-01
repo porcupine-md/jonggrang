@@ -213,11 +213,62 @@ impl HeadlessServer {
         message: impl Into<String>,
         body: Option<String>,
     ) -> bool {
-        self.send_to_foreground_client(ServerMessage::Notify {
+        let message = message.into();
+        let toast = (kind != protocol::NotifyKind::Sound).then(|| (message.clone(), body.clone()));
+        let sent = self.send_to_foreground_client(ServerMessage::Notify {
             kind,
-            message: message.into(),
+            message,
             body,
-        })
+        });
+        if let (true, Some((title, body)), Some(log)) = (sent, toast, &self.host_log) {
+            crate::server::host_events::append(
+                log,
+                &crate::server::host_events::toast_line(
+                    &title,
+                    body.as_deref(),
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            );
+        }
+        sent
+    }
+
+    /// Write the in-UI toast to the host log (`host.notify`, source candi)
+    /// when it is a new one.
+    pub(super) fn note_host_toast(&mut self) {
+        if self.app.state.toast == self.noted_toast {
+            return;
+        }
+        self.noted_toast = self.app.state.toast.clone();
+        let (Some(toast), Some(log)) = (&self.noted_toast, &self.host_log) else {
+            return;
+        };
+        let target = toast.target.as_ref().and_then(|t| {
+            let ws_idx = self
+                .app
+                .state
+                .workspaces
+                .iter()
+                .position(|w| w.id == t.workspace_id)?;
+            let ws = &self.app.state.workspaces[ws_idx];
+            Some((
+                ws.id.clone(),
+                self.app.public_pane_id(ws_idx, t.pane_id),
+                ws.identity_cwd.clone(),
+            ))
+        });
+        let line = crate::server::host_events::toast_line(
+            &toast.title,
+            Some(toast.context.as_str()),
+            Some(crate::server::host_events::toast_kind(toast.kind)),
+            target.as_ref().map(|(w, _, _)| w.as_str()),
+            target.as_ref().and_then(|(_, p, _)| p.as_deref()),
+            target.as_ref().map(|(_, _, r)| r.as_path()),
+        );
+        crate::server::host_events::append(log, &line);
     }
 
     pub(super) fn send_flat_toast_to_foreground_client(
