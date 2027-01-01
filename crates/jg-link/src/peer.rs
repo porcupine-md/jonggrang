@@ -4,8 +4,9 @@
 //! - [`LedgerPeerIo`] as `jg_tunnel::peer::Outbox` reads every project's
 //!   `peer_outbox` (`link_send` to `name@peer` writes there, daemon or
 //!   not), numbers rows per peer, settles acks (a refusal comes back to the
-//!   sender as a link message from `jonggrang`) and drops a removed peer's
-//!   queue.
+//!   sender as a link message from `jonggrang`), drops a removed peer's
+//!   queue and expires rows left undelivered past `peers.outbox_expiry`
+//!   ([`LedgerPeerIo::expire`], on each outbox pass and poll).
 //! - As `jg_tunnel::peer::Inbox` it writes a received envelope into the
 //!   target project's `messages` with sender `name@peer`, once per
 //!   envelope id ([`SqliteInbox::deliver_peer`]).
@@ -36,6 +37,13 @@ pub const PROJECT_GONE: &str = "project_gone";
 /// projects list in the CLI, temp dirs in tests.
 pub type Roots = Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
+/// The time in Unix seconds (injected in tests).
+pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
+
+/// The poller sweeps expired rows at most this often (seconds); an outbox
+/// pass for a link always does.
+const EXPIRE_EVERY: i64 = 60;
+
 /// The ledger-backed peer outbox and inbox (see the module docs).
 pub struct LedgerPeerIo {
     roots: Roots,
@@ -43,6 +51,9 @@ pub struct LedgerPeerIo {
     /// The last seq given out per peer (this run; at least the ledgers' max).
     seqs: Mutex<HashMap<String, u64>>,
     wake: Arc<Notify>,
+    clock: Clock,
+    /// When the poller last swept for expired rows.
+    swept: Mutex<i64>,
 }
 
 /// The project a root serves to peers: its directory name.
@@ -68,12 +79,49 @@ fn clean_sender(s: &str) -> String {
 
 impl LedgerPeerIo {
     pub fn new(roots: Roots) -> Arc<LedgerPeerIo> {
+        Self::with_clock(
+            roots,
+            Box::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0)
+            }),
+        )
+    }
+
+    /// [`LedgerPeerIo::new`] with its own clock (tests).
+    pub fn with_clock(roots: Roots, clock: Clock) -> Arc<LedgerPeerIo> {
         Arc::new(LedgerPeerIo {
             roots,
             ledgers: Mutex::new(HashMap::new()),
             seqs: Mutex::new(HashMap::new()),
             wake: Arc::new(Notify::new()),
+            clock,
+            swept: Mutex::new(i64::MIN),
         })
+    }
+
+    /// Expires every served project's rows still undelivered after its
+    /// `peers.outbox_expiry` (default 7d; `0`: never): each becomes
+    /// `expired`, its sender gets a message from `jonggrang`, and a task
+    /// offer's proxy is blocked. The rows expired.
+    pub fn expire(&self) -> Vec<PeerOut> {
+        let now = (self.clock)();
+        *self.swept.lock().unwrap_or_else(|p| p.into_inner()) = now;
+        self.ledgers()
+            .into_iter()
+            .flat_map(|(_, l)| l.peer_expire(now, &Self::tell_expired).unwrap_or_default())
+            .collect()
+    }
+
+    /// [`LedgerPeerIo::expire`] unless the last sweep was under
+    /// [`EXPIRE_EVERY`] ago.
+    fn expire_due(&self) {
+        let last = *self.swept.lock().unwrap_or_else(|p| p.into_inner());
+        if (self.clock)().saturating_sub(last) >= EXPIRE_EVERY {
+            self.expire();
+        }
     }
 
     pub fn outbox(self: &Arc<Self>) -> Arc<dyn Outbox> {
@@ -98,6 +146,7 @@ impl LedgerPeerIo {
             loop {
                 std::thread::sleep(every);
                 let Some(io) = me.upgrade() else { return };
+                io.expire_due();
                 io.sync();
                 let mut now: Vec<String> = io
                     .ledgers()
@@ -311,6 +360,51 @@ impl LedgerPeerIo {
         }
     }
 
+    /// Tells the sender of an expired row, as a link message from
+    /// `jonggrang`, inside the transaction that expires it.
+    fn tell_expired(conn: &Connection, r: &PeerOut) {
+        if let Some(body) = Self::expiry(r) {
+            let _ = crate::send_in(conn, "jonggrang", &r.sender, &body);
+        }
+    }
+
+    /// The notice for an expired row: a message or a task offer (`None`:
+    /// the replies `jonggrang` itself queued about a peer's task).
+    fn expiry(r: &PeerOut) -> Option<String> {
+        let age = r
+            .reason
+            .strip_prefix("undelivered after ")
+            .unwrap_or("too long");
+        let why = format!(
+            "{} was unreachable for {age} (peers.outbox_expiry in jonggrang.yaml), so it was dropped",
+            r.peer_name
+        );
+        match r.kind.as_str() {
+            "msg" => {
+                let to = if r.project.is_empty() {
+                    format!("{}@{}", r.recipient, r.peer_name)
+                } else {
+                    format!("{}@{}/{}", r.recipient, r.peer_name, r.project)
+                };
+                Some(format!(
+                    "message {} to {to} expired: {why}; send it again when {} is back",
+                    r.id, r.peer_name
+                ))
+            }
+            "task_offer" => {
+                let id = serde_json::from_str::<serde_json::Value>(&r.body)
+                    .ok()
+                    .and_then(|v| v["id"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                Some(format!(
+                    "task offer {id} to peer {} expired: {why}; its proxy {id}@{} is blocked",
+                    r.peer_name, r.peer_name
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// The notice for a refused row (`None`: kinds nobody is told about).
     fn refusal(r: &PeerOut) -> Option<String> {
         if r.kind != "msg" {
@@ -417,6 +511,7 @@ impl Outbox for LedgerPeerIo {
     }
 
     fn unacked(&self, peer: &str) -> Vec<Envelope> {
+        self.expire();
         let mut rows = self.pending(peer);
         if rows.iter().any(|(_, r)| r.seq == 0) {
             let mut seqs = self.seqs.lock().unwrap_or_else(|p| p.into_inner());

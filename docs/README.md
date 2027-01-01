@@ -21,6 +21,7 @@ Configure a team, move around candi, and work with the board, files and memory.
 | Page | What it covers |
 |---|---|
 | [Teams](teams.md) | `jonggrang.yaml`, tabs and placement, compact mode, agents and profiles, autoscale, watchdog, automations, harnesses, the global team config |
+| [Project config keys](config.md) | the `jonggrang.yaml` keys outside the team layout: `peer_tasks`, `peers.outbox_expiry`, and links to the keys on other pages |
 | [Sessions](sessions.md) | the shared `default` session, one space per project. Switching: Sessions… (`ctrl+b S`), the attach picker, `-s/--session`. `jonggrang down`. Stopped and remote sessions. Recent projects (`jonggrang projects`) |
 | [Branches](branches.md) | `jonggrang branch`: a second team on its own branch worktree |
 | [Useful commands](commands.md) | the command overview, `--root`, `jonggrang report` |

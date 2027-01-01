@@ -4,8 +4,10 @@
 //!
 //! A row goes `queued` (written by `link_send`) → `sent` (numbered for the
 //! peer link by the daemon) → `delivered` (the peer acked it into its
-//! ledger) or `refused` (a final refusal code, or the peer was removed).
-//! Rows survive restarts; the daemon reads every project's queue.
+//! ledger), `refused` (a final refusal code, or the peer was removed) or
+//! `expired` (still undelivered after `peers.outbox_expiry`, default 7d:
+//! [`SqliteLedger::peer_expire_with`]). Rows survive restarts; the daemon
+//! reads every project's queue.
 use crate::{tx_emit, Ctx, SqliteLedger};
 use jg_proto::*;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -17,6 +19,74 @@ use std::path::{Path, PathBuf};
 /// Largest message body to a peer, after redaction (64 KiB, as the peer
 /// stream allows).
 pub const PEER_MAX_BODY: usize = 64 * 1024;
+
+/// How long an envelope may wait undelivered before it expires, unless
+/// `peers.outbox_expiry` in jonggrang.yaml says otherwise (7 days).
+pub const OUTBOX_EXPIRY_DEFAULT: i64 = 7 * 86_400;
+
+/// A `peers.outbox_expiry` value as seconds: `7d`, `12h`, `90m`, `45s`,
+/// `2w` or a sum such as `1h30m`; a bare number is seconds. `0` or `never`:
+/// `Ok(None)`, envelopes never expire.
+pub fn parse_expiry(text: &str) -> std::result::Result<Option<i64>, String> {
+    let t = text.trim();
+    if t == "never" || (!t.is_empty() && t.chars().all(|c| c == '0')) {
+        return Ok(None);
+    }
+    let bad = || format!("bad duration {t:?} (e.g. 7d, 12h, 90m, 0 for never)");
+    if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
+        return t.parse::<i64>().map(Some).map_err(|_| bad());
+    }
+    let (mut total, mut num) = (0i64, String::new());
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let unit = match c {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86_400,
+            'w' => 7 * 86_400,
+            _ => return Err(bad()),
+        };
+        let n: i64 = num.parse().map_err(|_| bad())?;
+        total = n
+            .checked_mul(unit)
+            .and_then(|v| total.checked_add(v))
+            .ok_or_else(bad)?;
+        num.clear();
+    }
+    if !num.is_empty() || t.is_empty() {
+        return Err(bad());
+    }
+    Ok((total > 0).then_some(total))
+}
+
+/// `peers.outbox_expiry` in `<root>/jonggrang.yaml` as seconds (`None`:
+/// never). Missing, or a value that does not parse: 7 days.
+pub fn outbox_expiry(root: &Path) -> Option<i64> {
+    let v = std::fs::read_to_string(root.join("jonggrang.yaml"))
+        .ok()
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+        .and_then(|v| v.get("peers")?.get("outbox_expiry").cloned());
+    let text = match v {
+        Some(serde_yaml::Value::String(s)) => s,
+        Some(serde_yaml::Value::Number(n)) => n.to_string(),
+        _ => return Some(OUTBOX_EXPIRY_DEFAULT),
+    };
+    parse_expiry(&text).unwrap_or(Some(OUTBOX_EXPIRY_DEFAULT))
+}
+
+/// Seconds in the largest whole unit: `7d`, `36h`, `90m`, `45s`.
+pub fn fmt_age(secs: i64) -> String {
+    for (u, n) in [("d", 86_400), ("h", 3600), ("m", 60)] {
+        if secs >= n && secs % n == 0 {
+            return format!("{}{u}", secs / n);
+        }
+    }
+    format!("{secs}s")
+}
 
 /// Bring this feature's schema up to date (idempotent).
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -213,7 +283,7 @@ pub struct PeerOut {
     pub at: i64,
     /// Per peer, given when the daemon numbers it (0: not yet).
     pub seq: u64,
-    /// `queued`, `sent`, `delivered` or `refused`.
+    /// `queued`, `sent`, `delivered`, `refused` or `expired`.
     pub status: String,
     /// A refusal code or why it was dropped.
     pub reason: String,
@@ -231,6 +301,10 @@ pub struct PeerCount {
     pub queued: u64,
     pub delivered: u64,
     pub refused: u64,
+    /// Dropped undelivered after `peers.outbox_expiry`, or past it and
+    /// waiting for the next sweep.
+    #[serde(default)]
+    pub expired: u64,
 }
 
 const COLS: &str =
@@ -527,32 +601,116 @@ impl SqliteLedger {
         })
     }
 
-    /// Queued (waiting), delivered and refused counts per peer.
+    /// Queued (waiting), delivered, refused and expired counts per peer.
+    /// A waiting row already past `peers.outbox_expiry` counts as expired
+    /// though no sweep has marked it yet.
     pub fn peer_counts(&self) -> Result<Vec<PeerCount>> {
+        use jg_proto::Ledger as _;
+        self.peer_counts_at(now(), outbox_expiry(self.root()))
+    }
+
+    /// [`Self::peer_counts`] at time `now` with expiry `max_age` (seconds;
+    /// `None`: never).
+    pub fn peer_counts_at(&self, now: i64, max_age: Option<i64>) -> Result<Vec<PeerCount>> {
+        let cutoff = max_age.map_or(i64::MIN, |a| now.saturating_sub(a));
         self.read(|tx| {
             let mut st = tx
                 .prepare(
                     "SELECT peer, MAX(peer_name),
-                        SUM(status IN ('queued', 'sent')),
+                        SUM(status IN ('queued', 'sent') AND at > ?1),
                         SUM(status = 'delivered'),
-                        SUM(status = 'refused')
+                        SUM(status = 'refused'),
+                        SUM(status = 'expired' OR (status IN ('queued', 'sent') AND at <= ?1))
                      FROM peer_outbox GROUP BY peer ORDER BY MAX(peer_name)",
                 )
                 .ctx("peer counts")?;
             let n = |v: i64| u64::try_from(v).unwrap_or(0);
             let rows = st
-                .query_map([], |r| {
+                .query_map([cutoff], |r| {
                     Ok(PeerCount {
                         peer: r.get(0)?,
                         peer_name: r.get(1)?,
                         queued: n(r.get(2)?),
                         delivered: n(r.get(3)?),
                         refused: n(r.get(4)?),
+                        expired: n(r.get(5)?),
                     })
                 })
                 .ctx("peer counts")?;
             rows.collect::<rusqlite::Result<_>>().ctx("peer counts")
         })
+    }
+
+    /// Expires the waiting rows older than `peers.outbox_expiry` (see
+    /// [`Self::peer_expire_with`]); nothing when it is `0`/`never`.
+    pub fn peer_expire(
+        &self,
+        now: i64,
+        then: &dyn Fn(&Connection, &PeerOut),
+    ) -> Result<Vec<PeerOut>> {
+        use jg_proto::Ledger as _;
+        match outbox_expiry(self.root()) {
+            Some(age) => self.peer_expire_with(now, age, then),
+            None => Ok(vec![]),
+        }
+    }
+
+    /// Drops every row still waiting (`queued` or `sent`) that was queued
+    /// at or before `now - max_age`: it becomes `expired` with the reason
+    /// `undelivered after <age>`, and `peer.expired` is recorded. `then`
+    /// runs on each inside the same write transaction (the sender's
+    /// notice, see [`Self::peer_settle_with`]). A delegated task offer's
+    /// proxy becomes blocked with `offer expired: <peer> was unreachable
+    /// for <age>`. The rows expired.
+    pub fn peer_expire_with(
+        &self,
+        now: i64,
+        max_age: i64,
+        then: &dyn Fn(&Connection, &PeerOut),
+    ) -> Result<Vec<PeerOut>> {
+        let cutoff = now.saturating_sub(max_age.max(0));
+        let age = fmt_age(max_age);
+        let reason = format!("undelivered after {age}");
+        let rows = self.write(|tx| {
+            let mut rows: Vec<PeerOut> = {
+                let mut st = tx
+                    .prepare(&format!(
+                        "SELECT {COLS} FROM peer_outbox
+                         WHERE status IN ('queued', 'sent') AND at <= ?1
+                         ORDER BY rowid"
+                    ))
+                    .ctx("peer expire")?;
+                let r = st.query_map([cutoff], row).ctx("peer expire")?;
+                r.collect::<rusqlite::Result<_>>().ctx("peer expire")?
+            };
+            for r in &mut rows {
+                tx.execute(
+                    "UPDATE peer_outbox SET status = 'expired', reason = ?2, updated = ?3 WHERE id = ?1",
+                    params![r.id, reason, now],
+                )
+                .ctx("peer expire")?;
+                r.status = "expired".into();
+                r.reason = reason.clone();
+                tx_emit(
+                    tx,
+                    "peer.expired",
+                    None,
+                    Some(&r.sender),
+                    &json!({"id": r.id, "peer": r.peer_name, "to": r.recipient,
+                            "kind": r.kind, "reason": reason}),
+                )?;
+                then(tx, r);
+            }
+            Ok(rows)
+        })?;
+        for r in rows.iter().filter(|r| r.kind == "task_offer") {
+            self.peer_offer_expired(
+                &r.peer,
+                &r.body,
+                &format!("offer expired: {} was unreachable for {age}", r.peer_name),
+            );
+        }
+        Ok(rows)
     }
 }
 
@@ -690,6 +848,135 @@ mod tests {
             ("a", 0, 1, 2)
         );
         assert!(l.peer_waiting().unwrap().is_empty());
+    }
+
+    #[test]
+    fn peer_expiry_parses_and_reads_config() {
+        assert_eq!(parse_expiry("7d"), Ok(Some(7 * 86_400)));
+        assert_eq!(parse_expiry("1h30m"), Ok(Some(5400)));
+        assert_eq!(parse_expiry("2w"), Ok(Some(14 * 86_400)));
+        assert_eq!(parse_expiry("45"), Ok(Some(45)));
+        assert_eq!(parse_expiry("0"), Ok(None));
+        assert_eq!(parse_expiry("never"), Ok(None));
+        for bad in ["", "7x", "d", "7d3", "-1d"] {
+            assert!(parse_expiry(bad).is_err(), "{bad} should be refused");
+        }
+        assert_eq!(fmt_age(7 * 86_400), "7d");
+        assert_eq!(fmt_age(5400), "90m");
+        assert_eq!(fmt_age(3600), "1h");
+        assert_eq!(fmt_age(61), "61s");
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(outbox_expiry(d.path()), Some(OUTBOX_EXPIRY_DEFAULT));
+        let y = d.path().join("jonggrang.yaml");
+        for (text, want) in [
+            ("peers:\n  outbox_expiry: 1h\n", Some(3600)),
+            ("peers:\n  outbox_expiry: 0\n", None),
+            ("peers:\n  outbox_expiry: never\n", None),
+            (
+                "peers:\n  outbox_expiry: soon\n",
+                Some(OUTBOX_EXPIRY_DEFAULT),
+            ),
+            ("peer_tasks: auto\n", Some(OUTBOX_EXPIRY_DEFAULT)),
+        ] {
+            std::fs::write(&y, text).unwrap();
+            assert_eq!(outbox_expiry(d.path()), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn peer_outbox_expires_with_notice_and_blocks_the_offer_proxy() {
+        use jg_proto::Ledger as _;
+        let d = tempfile::tempdir().unwrap();
+        let l = SqliteLedger::open(d.path()).unwrap();
+        let p = PeerRef {
+            id: "host-a".into(),
+            name: "a".into(),
+            expires: None,
+            revoked_by_peer: false,
+            projects: vec![],
+        };
+        let q = |body: &str| {
+            l.peer_queue(&PeerQueue {
+                peer: &p,
+                sender: "worker-2",
+                recipient: "lead",
+                project: None,
+                body,
+            })
+            .unwrap()
+        };
+        let (m1, m2, m3) = (q("one"), q("two"), q("three"));
+        assert!(l.peer_number(&m2.id, 1).unwrap(), "sent rows expire too");
+        l.peer_settle("host-a", &m3.id, "delivered").unwrap();
+        let offer = l
+            .peer_task_offer(
+                &p,
+                None,
+                "web",
+                "lead",
+                &NewTask {
+                    id: Some("schema".into()),
+                    title: "schema".into(),
+                    goal: "add it".into(),
+                    role: Role::Worker,
+                    paths: vec!["api/**".into()],
+                    deps: vec![],
+                    agent: None,
+                    profile: None,
+                    graph: None,
+                    accept: Some("true".into()),
+                    preview: None,
+                    reviews: None,
+                },
+            )
+            .unwrap();
+        let week = 7 * 86_400;
+        let t0 = m1.at;
+        // Past the limit on read, before any sweep: counted as expired.
+        let c = l.peer_counts_at(t0 + week + 5, Some(week)).unwrap();
+        assert_eq!((c[0].queued, c[0].delivered, c[0].expired), (0, 1, 3));
+        let c = l.peer_counts_at(t0 + week + 5, None).unwrap();
+        assert_eq!((c[0].queued, c[0].expired), (3, 0), "0 = never");
+
+        let told = std::cell::RefCell::new(Vec::<String>::new());
+        let tell = |_: &Connection, r: &PeerOut| told.borrow_mut().push(r.id.clone());
+        assert!(l
+            .peer_expire_with(t0 + week - 5, week, &tell)
+            .unwrap()
+            .is_empty());
+        let gone = l.peer_expire_with(t0 + week + 5, week, &tell).unwrap();
+        assert_eq!(gone.len(), 3);
+        assert_eq!(told.borrow().len(), 3);
+        for r in &gone {
+            assert_eq!(
+                (r.status.as_str(), r.reason.as_str()),
+                ("expired", "undelivered after 7d")
+            );
+        }
+        assert_eq!(l.peer_get(&m3.id).unwrap().unwrap().status, "delivered");
+        assert!(l.peer_waiting().unwrap().is_empty());
+        assert!(l
+            .peer_settle("host-a", &m1.id, "delivered")
+            .unwrap()
+            .is_none());
+        let c = l.peer_counts_at(t0 + week + 5, Some(week)).unwrap();
+        assert_eq!((c[0].queued, c[0].expired), (0, 3));
+        let ev = l.events_since(0).unwrap();
+        assert_eq!(ev.iter().filter(|e| e.kind == "peer.expired").count(), 3);
+
+        let pt = l.peer_task_get("schema@a").unwrap().unwrap();
+        assert_eq!(pt.status, "expired");
+        let t = pt.as_task();
+        assert_eq!(t.status, TaskStatus::Blocked);
+        assert_eq!(
+            t.note.as_deref(),
+            Some("offer expired: a was unreachable for 7d")
+        );
+        assert_eq!(offer.proxy_id(), "schema@a");
+        assert!(l
+            .peer_task_update("host-a", "task_accept", r#"{"id":"schema"}"#)
+            .unwrap()
+            .is_some_and(|t| t.status == "expired"));
     }
 
     #[test]

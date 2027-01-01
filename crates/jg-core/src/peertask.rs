@@ -112,8 +112,8 @@ pub struct PeerTask {
     /// The project on the receiving side (empty: its only one in scope).
     pub project: String,
     pub offer: Offer,
-    /// `offered`, `accepted`, a task status (`queued` … `done`), `refused`
-    /// or `revoked`.
+    /// `offered`, `accepted`, a task status (`queued` … `done`), `refused`,
+    /// `revoked` or `expired` (the offer never reached the peer in time).
     pub status: String,
     pub reason: String,
     pub result: Option<TaskResult>,
@@ -135,14 +135,14 @@ impl PeerTask {
     pub fn is_final(&self) -> bool {
         matches!(
             self.status.as_str(),
-            "done" | "cancelled" | "refused" | "revoked"
+            "done" | "cancelled" | "refused" | "revoked" | "expired"
         )
     }
 
     /// The proxy's status as a local task status.
     pub fn task_status(&self) -> TaskStatus {
         match self.status.as_str() {
-            "refused" | "revoked" => TaskStatus::Blocked,
+            "refused" | "revoked" | "expired" => TaskStatus::Blocked,
             s => TaskStatus::parse(s).unwrap_or(TaskStatus::Queued),
         }
     }
@@ -604,7 +604,7 @@ impl SqliteLedger {
         let Some(mut t) = self.pt_get("out", peer, &s("id"))? else {
             return Ok(None);
         };
-        if matches!(t.status.as_str(), "refused" | "revoked") {
+        if matches!(t.status.as_str(), "refused" | "revoked" | "expired") {
             return Ok(Some(t));
         }
         match kind {
@@ -685,6 +685,22 @@ impl SqliteLedger {
                 t.status = "refused".into();
                 t.reason = why.to_string();
                 let _ = self.pt_set(&t, "peer.task_refused");
+            }
+        }
+    }
+
+    /// Our offer sat undelivered in the outbox past `peers.outbox_expiry`
+    /// (`peer_expire_with`): the proxy ends `expired` (a blocked task for
+    /// `task_wait` and `task_get`) with `why` as its note.
+    pub(crate) fn peer_offer_expired(&self, peer: &str, offer_body: &str, why: &str) {
+        let Ok(o) = serde_json::from_str::<Offer>(offer_body) else {
+            return;
+        };
+        if let Ok(Some(mut t)) = self.pt_get("out", peer, &o.id) {
+            if t.status == "offered" {
+                t.status = "expired".into();
+                t.reason = why.to_string();
+                let _ = self.pt_set(&t, "peer.task_expired");
             }
         }
     }

@@ -409,3 +409,45 @@ fn a_dropped_root_does_not_leave_a_seq_gap() {
         back[0].body
     );
 }
+
+#[test]
+fn undelivered_rows_expire_on_the_outbox_pass_and_the_sender_is_told() {
+    let (_a, b) = servers();
+    let m = b.queue("worker-2", "lead", None, "anyone there?");
+    let later = Arc::new(std::sync::atomic::AtomicI64::new(m.at));
+    let t = later.clone();
+    let root = b.root.clone();
+    let io = LedgerPeerIo::with_clock(
+        Box::new(move || vec![root.clone()]),
+        Box::new(move || t.load(std::sync::atomic::Ordering::Relaxed)),
+    );
+    // Within the limit: still waiting, numbered for the link.
+    later.store(m.at + 7 * 86_400 - 1, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(io.unacked("host-a").len(), 1);
+    // `0` in jonggrang.yaml: never expires.
+    std::fs::write(
+        b.root.join("jonggrang.yaml"),
+        "peers:\n  outbox_expiry: 0\n",
+    )
+    .unwrap();
+    later.store(m.at + 30 * 86_400, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(io.unacked("host-a").len(), 1);
+    std::fs::remove_file(b.root.join("jonggrang.yaml")).unwrap();
+    assert!(io.unacked("host-a").is_empty(), "past 7d: dropped");
+    assert_eq!(
+        b.status(&m.id),
+        ("expired".into(), "undelivered after 7d".into())
+    );
+    let back = unread(&b, "worker-2");
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(back[0].0, "jonggrang");
+    assert!(
+        back[0].1.contains(&m.id)
+            && back[0].1.contains("lead@a")
+            && back[0].1.contains("a was unreachable for 7d"),
+        "{back:?}"
+    );
+    assert!(io.expire().is_empty(), "expired once");
+    let c = b.ledger().peer_counts().unwrap();
+    assert_eq!((c[0].queued, c[0].expired), (0, 1));
+}

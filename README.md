@@ -135,6 +135,7 @@ All pages live in [docs/](docs/README.md), in the same groups as below.
 | Page | What it covers |
 |---|---|
 | [Teams](docs/teams.md) | `jonggrang.yaml`, placement, autoscale, watchdog, harnesses, `team apply`, restarting agents |
+| [Project config keys](docs/config.md) | `jonggrang.yaml` keys outside the team layout, e.g. `peers.outbox_expiry` |
 | [Sessions](docs/sessions.md) | every team in the shared `default` session, one space per project; switching, the attach picker, `--session`, `down`, `jonggrang projects` (recent projects) |
 | [Branches](docs/branches.md) | a second team on its own branch worktree |
 | [Useful commands](docs/commands.md) | every command, `--root`, session reports, tokens and cost |

@@ -358,11 +358,12 @@ pub fn run(p: &Project, cmd: LinkCmd, json: bool) -> anyhow::Result<i32> {
                         pad("peer", 6),
                         dim(&pad(&s("status"), 8)),
                         dim(&format!(
-                            "{}  queued {} delivered {} refused {}",
+                            "{}  queued {} delivered {} refused {} expired {}",
                             r["address"].as_str().unwrap_or("-"),
                             n("queued"),
                             n("delivered"),
-                            n("refused")
+                            n("refused"),
+                            n("expired")
                         ))
                     );
                 }
@@ -397,6 +398,7 @@ pub fn peer_rows(l: &jg_core::SqliteLedger, peers_file: Option<&std::path::Path>
                 "queued": c.map_or(0, |c| c.queued),
                 "delivered": c.map_or(0, |c| c.delivered),
                 "refused": c.map_or(0, |c| c.refused),
+                    "expired": c.map_or(0, |c| c.expired),
                 "agents": "not shared",
             })
         })
@@ -412,6 +414,7 @@ pub fn peer_rows(l: &jg_core::SqliteLedger, peers_file: Option<&std::path::Path>
             "queued": c.queued,
             "delivered": c.delivered,
             "refused": c.refused,
+                "expired": c.expired,
         }));
     }
     rows

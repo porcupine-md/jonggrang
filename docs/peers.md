@@ -91,7 +91,7 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   receiving side it lands in the link bus as `From "name@peer"`. Messages
   queued while the peer is down are delivered once when it is back.
 - **`link_list`** (MCP) and `jonggrang link list` have one row per peer: its address
-  (`<agent>@peer`), status, and queued, delivered and refused counts. The
+  (`<agent>@peer`), status, and queued, delivered, refused and expired counts. The
   peer's agents are not shared (`agents: not shared`).
 - **Delegated tasks**: `task_add {board: "@peer"}` (lead), the offer
   waiting for `peer accept` / `peer refuse` (or `peer_tasks: auto`), proxy
@@ -110,15 +110,22 @@ Built, and covered by unit tests and the e2e scenarios `peers-iroh`,
   `peer list` shows `removing (revoke pending)` until then; `peer log`
   records `revoke_sent`, `revoke_acked`, `revoke_retry` and
   `revoke_gave_up`. Pairing the peer again cancels it.
+- **Outbox expiry.** An envelope still undelivered after
+  `peers.outbox_expiry` (jonggrang.yaml, default `7d`; `0` = never;
+  [Config](config.md#peers)) is dropped and marked `expired`, with the
+  event `peer.expired`. Its sender gets a message from `jonggrang` saying
+  which message or task offer to which peer expired, and why. A delegated
+  task offer's proxy becomes `blocked` with `offer expired: <peer> was
+  unreachable for 7d`, so a `task_wait` on it wakes. The tunnel daemon
+  sweeps on each outbox pass for a link and on its queue poll (at most once
+  a minute). `peer list` no longer counts expired envelopes as queued;
+  `link_list` shows an `expired` count.
 - **Hardening**: task offers that would lease paths outside the project
   are refused back to the sender and logged; board reads are limited to
   30 a minute per peer and their titles redacted ([Security](#security)).
 
 Still open:
 
-- **No outbox expiry yet.** Undelivered envelopes wait in the outbox until
-  the peer comes back or is removed; the 7-day limit in
-  [Failure cases](#failure-cases) is not enforced.
 - **No agent sharing**, no `peers` tab in the board, and the browser and
   SDK clients do not speak `peer` ([Open questions](#open-questions)).
 
@@ -335,14 +342,16 @@ link_send {to: "lead@a", message: "t7 on B needs the /v2/users schema; can A's t
   restarts, and is sent when A comes back (retry with backoff). The sender
   sees `queued for a (message N): the tunnel daemon sends it when a is
   reachable`, and the project's events get `peer.delivered` (or
-  `peer.refused`) once the peer acks it.
+  `peer.refused`) once the peer acks it. Still undelivered after
+  `peers.outbox_expiry` (default 7 days): dropped as `expired`
+  (`peer.expired`) and the sender is told.
 - **On A**, the peer daemon writes it into the project's link bus
   (`messages` table) with sender `worker-2@b`. The agent gets it the
   normal way: `[Link: …]` then `From "worker-2@b":`. A reply to
   `worker-2@b` goes back the same way.
 - **Acks.** A acks a message once it is in A's ledger (delivered), not
-  when an agent read it. `link_list` shows queued and delivered counts per
-  peer.
+  when an agent read it. `link_list` shows queued, delivered, refused and
+  expired counts per peer.
 - Messages pass the secret redactor on both sides and are capped
   (64 KiB each).
 
@@ -477,7 +486,7 @@ All of these exist (`jonggrang peer --help`).
 | `jonggrang peer scope <peer> --project P…` | 1 | change which projects the peer sees (the peer is told) |
 | `jonggrang peer log [-n N]` | 1 | peer events (pair, connect, message in/out, refuse, revoke); also in `tunnel log` |
 | `link_send {to: "name@peer"}` | 1 | message an agent on a peer (store and forward) |
-| `link_list`, `jonggrang link list` | 1 | also lists peers, with queued, delivered and refused counts (their agents: not shared yet) |
+| `link_list`, `jonggrang link list` | 1 | also lists peers, with queued, delivered, refused and expired counts (their agents: not shared yet) |
 | `task_add {board: "@peer"}` (lead) | 2 | delegate a task to a peer's board |
 | `jonggrang peer offers [--all]` | 2 | task offers from peers, with the gate each would run here |
 | `jonggrang peer accept <peer/id> [--yes]` | 2 | accept an offer: it becomes a local task (user or lead only) |
@@ -629,7 +638,7 @@ the status reached there. In short:
 
 | Case | What happens |
 |---|---|
-| peer offline | messages wait in the outbox and go out when it is back; `link_send` says `queued`; `peer list` shows the queue. Planned, not enforced yet: after 7 days undelivered, the sender gets a `jonggrang` message and the envelope is dropped |
+| peer offline | messages wait in the outbox and go out when it is back; `link_send` says `queued`; `peer list` shows the queue. Still undelivered after `peers.outbox_expiry` (default 7 days, `0` = never): the envelope is dropped as `expired` (event `peer.expired`), the sender gets a `jonggrang` message naming the message or task offer and the peer, and a delegated offer's proxy becomes `blocked` (`offer expired: <peer> was unreachable for 7d`), waking a `task_wait` on it |
 | peer revoked us | the link closes with code `revoked`; the outbox for it is dropped and each waiting sender is told; `peer list` shows `revoked by peer` |
 | we revoked the peer | its links close at once (a bye with code `revoked`). If it was offline, our tunnel daemon dials it to deliver the revoke, retrying with backoff (30 s to 1 h) until it acks or 7 days pass, and `peer list` shows `removing (revoke pending)` meanwhile; a dial from it is refused with code `revoked` too. It applies the revoke as over a live link: `revoked by peer`, its outbox for us dropped, each waiting sender told |
 | a project leaves the daemon's served projects | its messages that already had a `seq` are refused (`project_gone`) and the sender is told; later seqs are not held behind them (the link resyncs). Unnumbered ones wait for the project to come back |
