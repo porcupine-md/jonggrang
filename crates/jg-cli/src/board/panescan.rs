@@ -130,7 +130,7 @@ pub fn tick(
 ) -> Vec<String> {
     let mut guard = STALL_SCANS.lock().unwrap_or_else(|e| e.into_inner());
     let scans = guard.get_or_insert_with(HashMap::new);
-    tick_with(
+    let mut log = tick_with(
         p,
         read,
         agents,
@@ -138,7 +138,10 @@ pub fn tick(
         scans,
         crate::style::now(),
         HOOK_FRESH_SECS,
-    )
+    );
+    // An interrupted turn fires no Stop hook: its transcript marker ends it.
+    log.extend(super::interrupt::tick(p, agents));
+    log
 }
 
 /// [`tick`] with the stalled-agent scan times (`scans`), the time and the

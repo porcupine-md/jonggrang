@@ -40,7 +40,9 @@
 #   position); agent_prompt_list; cancel; send_now delivers at once while
 #   it works; the rest waits and is typed once the agent goes idle;
 #   every prompt exactly once, the cancelled one never.
-# - agent_interrupt presses esc in the agent's pane.
+# - agent_interrupt presses esc in the agent's pane; an interrupted turn
+#   (no Stop hook) goes idle with the reason interrupted once the
+#   transcript has Claude Code's `[Request interrupted by user]` marker.
 # - harness_status: claude installed (the sandbox's bin/claude) with the
 #   fake version, logged in from the presence of the sandbox credential
 #   file, whose contents (a canary) never show; codex not logged in.
@@ -59,6 +61,7 @@ covers:
   - "crates/jg-core/src/promptq.rs"
   - "crates/jg-cli/src/board/promptq.rs"
   - "crates/jg-cli/src/board/panescan.rs"
+  - "crates/jg-cli/src/board/interrupt.rs"
   - "crates/jg-hook/src/transcript.rs"
   - "crates/jg-hook/src/harness/state.rs"
   - "crates/jg-cli/src/link.rs"
@@ -214,7 +217,7 @@ steps:
     expect: 'permission to use Bash ${E2E_ID}'
   - name: team_status - needs_input with text, fallback keys, the tool and the command's first line (from PreToolUse)
     run: cat "$E2E_SANDBOX/ps/7-team_status.txt"
-    expect: '(?s)"needs_input": \{\s*"answer_keys": \[\s*"1",\s*"2",\s*"3"\s*\],\s*"dialog": null,\s*"kind": "permission",\s*"options": \[\s*\{\s*"key": "1",\s*"label": "Yes"\s*\}.*"options_source": "fallback",\s*"target": "cargo clean -p app-${E2E_ID}",\s*"text": "Claude needs your permission to use Bash ${E2E_ID}",\s*"tool": "Bash"'
+    expect: '(?s)"needs_input": \{\s*"answer_keys": \[\s*"1",\s*"2",\s*"3"\s*\],\s*"dialog": null,\s*"kind": "permission",\s*"options": \[\s*\{\s*"key": "1",\s*"label": "Yes"\s*\}.*"options_source": "fallback",\s*(?:"pending": null,\s*)?"target": "cargo clean -p app-${E2E_ID}",\s*"text": "Claude needs your permission to use Bash ${E2E_ID}",\s*"tool": "Bash"'
     not_expect: 'echo second line'
   - name: the board read the pane - agent.state again with the prompt's four rows
     run: cat "$E2E_SANDBOX/ps/9-await.txt"
@@ -379,6 +382,25 @@ steps:
   - wait: cat "$TTY"
     expect: '<esc>'
     timeout: 20
+  - name: an interrupted turn fires no Stop hook - the transcript's interrupt marker makes the working agent idle (interrupted)
+    run: |
+      H="JG_AGENT=$WID JG_ROLE=worker jonggrang hook --agent claude"
+      T="$(cat "$E2E_SANDBOX/tpath")"
+      $OP --push --out "$E2E_SANDBOX/ir" -- $SRV --mode read-only <<EOF
+      @subscribe {"subscription": "intr", "kinds": ["agent.state"]}
+      @sh printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"$SID","cwd":"$E2E_ROOT","prompt":"long job"}' | $H prompt_submit
+      @await "state": "working"
+      @sh printf '{"type":"user","uuid":"i1-$E2E_ID","timestamp":"%s","sessionId":"$SID","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "\$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$T"
+      @await "interrupted"
+      team_status {}
+      EOF
+    expect: '(?s)<<< 1 ok.*<<< 3 ok.*<<< 5 ok.*<<< 6 ok'
+    timeout: 60
+  - name: agent.state idle from working with the reason interrupted
+    run: cat "$E2E_SANDBOX/ir/5-await.txt"
+    expect: '(?s)"detail": \{[^}]*"text": "interrupted".*"from": "working".*"state": "idle"'
+  - run: cat "$E2E_SANDBOX/ir/6-team_status.txt"
+    expect: '(?s)"name": "worker-1".*"state": "idle"'
 
   # ---- harness_status ------------------------------------------------------------------------
   - name: harness_status - the fake claude with its version, logged in by presence only

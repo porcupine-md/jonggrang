@@ -1056,19 +1056,44 @@ impl SqliteLedger {
             let Some(a) = tx_find_agent(tx, who)? else {
                 return Ok(None);
             };
-            let Some(row) = tx_row(tx, &a.id)? else {
+            tx_hook_at(tx, &a.id)
+        })
+    }
+
+    /// The board found the harness's interrupt marker (Claude Code's
+    /// `[Request interrupted by user]`, Codex's `turn_aborted`, Pi's
+    /// aborted assistant turn) as the newest entry of `who`'s transcript,
+    /// written at unix second `at`. Claude Code fires no Stop hook on an
+    /// interrupt, so this is what ends the turn: an agent that is
+    /// `working`, or `needs_input` on a hook's prompt (not a startup
+    /// dialog), goes `idle` with the text `interrupted`, and its calls in
+    /// flight are forgotten. Nothing changes when any hook reported
+    /// activity after `at` (a new prompt already answered the marker: no
+    /// false idle), or the agent is in another state.
+    pub fn set_interrupted(&self, who: &str, at: i64) -> Result<Option<AgentStateRow>> {
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
                 return Ok(None);
             };
-            let calls: Option<i64> = tx
-                .query_row(
-                    "SELECT MAX(at) FROM (SELECT at FROM agent_call WHERE agent = ?1 \
-                     UNION ALL SELECT at FROM agent_tool WHERE agent = ?1)",
-                    [&a.id],
-                    |r| r.get(0),
-                )
-                .ctx("agent hook time")?;
-            let tool = tx_last_tool(tx, &a.id)?.map(|t| t.at);
-            Ok([Some(row.since), calls, tool].into_iter().flatten().max())
+            let Some(cur) = tx_row(tx, &a.id)? else {
+                return Ok(None);
+            };
+            let open = match cur.state {
+                AgentState::Working => true,
+                AgentState::NeedsInput => cur.detail.dialog.is_none(),
+                _ => false,
+            };
+            if !open || tx_hook_at(tx, &a.id)?.is_some_and(|h| h > at) {
+                return Ok(None);
+            }
+            tx_forget_calls(tx, &a.id)?;
+            tx_put(
+                tx,
+                &a.id,
+                Some(&cur),
+                AgentState::Idle,
+                StateDetail::text(INTERRUPTED),
+            )
         })
     }
 
@@ -1169,6 +1194,28 @@ impl SqliteLedger {
             Ok(out)
         })
     }
+}
+
+/// The `detail.text` of an agent that went idle on an interrupt
+/// ([`SqliteLedger::set_interrupted`]).
+pub const INTERRUPTED: &str = "interrupted";
+
+/// Unix seconds of `agent`'s latest hook activity (see
+/// [`SqliteLedger::agent_hook_at`]).
+fn tx_hook_at(tx: &Transaction, agent: &str) -> Result<Option<i64>> {
+    let Some(row) = tx_row(tx, agent)? else {
+        return Ok(None);
+    };
+    let calls: Option<i64> = tx
+        .query_row(
+            "SELECT MAX(at) FROM (SELECT at FROM agent_call WHERE agent = ?1 \
+             UNION ALL SELECT at FROM agent_tool WHERE agent = ?1)",
+            [agent],
+            |r| r.get(0),
+        )
+        .ctx("agent hook time")?;
+    let tool = tx_last_tool(tx, agent)?.map(|t| t.at);
+    Ok([Some(row.since), calls, tool].into_iter().flatten().max())
 }
 
 fn tx_effective(tx: &Transaction, a: &AgentInfo) -> Result<Option<AgentStateRow>> {
@@ -1424,6 +1471,44 @@ mod tests {
         assert!(l.set_screen_prompt("w1", None, 3600).unwrap().is_none());
         let r = l.set_screen_prompt("w1", None, 0).unwrap().unwrap();
         assert_eq!(r.state, AgentState::Working);
+    }
+
+    #[test]
+    fn agent_interrupt_marker_ends_the_turn_but_never_a_newer_one() {
+        let (_d, l) = ledger("w1");
+        // Idle (or unknown) agents are left alone.
+        assert!(l.set_interrupted("w1", now()).unwrap().is_none());
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        l.record_agent_signal("w1", &pre("toolu_a", "cargo build"))
+            .unwrap();
+        // A marker older than the latest hook activity: a new prompt came
+        // after it, the agent still works.
+        assert!(l.set_interrupted("w1", now() - 5).unwrap().is_none());
+        assert_eq!(cur(&l).state, AgentState::Working);
+        // The marker at or after the latest hook: idle, reason interrupted.
+        let r = l.set_interrupted("w1", now()).unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Idle);
+        assert_eq!(r.detail.text.as_deref(), Some(INTERRUPTED));
+        let ev = tool_events(&l).pop().unwrap();
+        assert_eq!(ev["state"], "idle");
+        assert_eq!(ev["from"], "working");
+        assert_eq!(ev["detail"]["text"], INTERRUPTED);
+        // Seen again: nothing new. Claude's later idle_prompt keeps idle.
+        assert!(l.set_interrupted("w1", now()).unwrap().is_none());
+        l.record_agent_signal("w1", &prompt(PromptKind::Idle, &[]))
+            .unwrap();
+        assert_eq!(cur(&l).state, AgentState::Idle);
+        // A permission prompt dismissed with esc ends the same way.
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        l.record_agent_signal("w1", &notification()).unwrap();
+        assert_eq!(cur(&l).state, AgentState::NeedsInput);
+        let r = l.set_interrupted("w1", now()).unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Idle);
+        // A startup dialog is not a turn: kept.
+        let mut d = StateDetail::question("trust_folder", "Trust?", vec![], None);
+        d.dialog = Some("trust".into());
+        l.set_agent_state("w1", AgentState::NeedsInput, d).unwrap();
+        assert!(l.set_interrupted("w1", now()).unwrap().is_none());
     }
 
     #[test]

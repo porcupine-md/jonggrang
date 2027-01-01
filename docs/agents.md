@@ -170,6 +170,38 @@ why it is safe and what each harness asks:
 [Security](security.md#--ask-mode)). Agents in full automation (the
 default) show no permission prompts at all.
 
+## An interrupted turn (`agent_interrupt`, esc)
+
+Claude Code fires no `Stop` hook when a turn is interrupted (esc, which is
+what `agent_interrupt` and send-now with `interrupt` press), so no hook
+would move the agent off `working`. The board reads the transcript
+instead. Each round (about every half second), for every agent that is
+`working` or `needs_input` on a hook's prompt (not a startup dialog), it
+looks at the newest entries of the agent's session log, rereading the log
+only when its size changed. When the newest user or assistant entry is the
+harness's interrupt marker, the agent goes `idle` with
+`detail.text: "interrupted"` and an `agent.state` event, within a board
+round of the marker being written. The markers are:
+
+| Harness | Marker |
+|---|---|
+| Claude Code | a user entry starting `[Request interrupted by user` (`…]`, `… for tool use]`) |
+| Codex | an `event_msg` of type `turn_aborted` |
+| Pi | an assistant message with `stopReason: "aborted"` |
+
+The board never sets `idle` by mistake:
+
+- only the newest user or assistant entry counts, so a new prompt's entry
+  hides an older marker;
+- a marker older than the agent's latest hook activity (a new prompt
+  submitted after it, not yet in the log) changes nothing;
+- an interrupt that wrote no marker, for example esc with no turn
+  running, leaves the state as it is.
+
+Harnesses without a readable log (opencode) keep their hook-reported state
+until their next hook. A later Claude "waiting for your input"
+notification keeps an interrupted agent `idle`.
+
 ## Activity line (`last_tool`)
 
 Each agent's latest tool call, for a one-line "what is it doing" without
