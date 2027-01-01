@@ -880,8 +880,9 @@ starts now.
   `pane.program_status_changed` (pane_list's `program_status`: the OSC 7501
   record, the agent's status, or busy/idle from the foreground process),
   `pane.title`, `pane.cwd`, `pane.process` (a foreground program other than
-  the shell `started` or `exited`; `exit_code` is null, candi does not see a
-  job's exit status) and `pane.output` (new output, no content, at most 4 per
+  the shell `started` or `exited`; an `exited` carries no exit code: the
+  program is the shell's child, the shell reaps it, and candi never sees
+  its exit status) and `pane.output` (new output, no content, at most 4 per
   second per pane; screens are read only when `kinds` lets it through).
 - Host events of the session: `host.notify` (a `notify` call),
   `host.confirm_pending` (with an `id`: an action waits for the user's
@@ -913,11 +914,29 @@ starts now.
   expression; needs `pane`): waits until that pane's output matches
   (`pane.output_matched`, through candi's `pane.wait_for_output`).
 
-The server compares snapshots of the session and the ledgers, and keeps
-the last 32 cursors in memory. A cursor it does not know (another server
-process, or too old) starts over, and the answer carries `reset: true`. A
-pane that appears and disappears between two looks (every half second) is
-not reported.
+The server compares snapshots of the session and the ledgers. Cursor
+retention:
+
+- Each `events_wait` answer and each push notification makes a cursor
+  (a snapshot). One operator server process keeps the last 32 of them in
+  memory (`CURSOR_KEEP` in `crates/jg-mcp/src/operator_events.rs`), with no
+  time limit: an idle connection's cursor stays good while fewer than 32
+  newer ones were made by that process (all its connections' waits and
+  subscriptions count).
+- A cursor it does not know starts over from now, and the answer (or the
+  `events/subscribe` reply) carries `reset: true`: a cursor older than the
+  last 32, one from another server process (a restart, another tunnel
+  stream) and one from a wait on another candi session. Nothing between
+  the old cursor and now is replayed; call `events_history` for the
+  recent ledger and host events.
+- Behind a known cursor ledger events are never lost (they are read on
+  from the cursor's ledger seq). Host events are lost only when the
+  session's host log was rotated twice (1 MiB each) since the cursor.
+- An `events/subscribe` subscription keeps its own snapshot, so it never
+  resets while it lives.
+
+A pane that appears and disappears between two looks (every half second)
+is not reported.
 
 Every event kind and its fields are listed in the
 [API reference](api.md#events).

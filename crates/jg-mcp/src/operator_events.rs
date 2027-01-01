@@ -5,7 +5,7 @@
 //! and their agent status, in scope only) and the ledger event sequence of
 //! each project in scope against the snapshot its `cursor` names, and
 //! returns the differences as events plus a new cursor. Snapshots live in
-//! the operator server's memory (the last [`KEEP`]); an unknown cursor
+//! the operator server's memory (the last [`CURSOR_KEEP`]); an unknown cursor
 //! (another server process, or too old) starts over with `reset: true`.
 //! A change that appears and disappears between two polls is not seen.
 //!
@@ -36,8 +36,16 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// Snapshots kept for cursors.
-pub const KEEP: usize = 32;
+/// Cursor retention: how many cursors (snapshots) one operator server
+/// process keeps, in memory only. Every `events_wait` answer and every
+/// push notification stores one; past this many the oldest is dropped,
+/// and a wait or subscribe from a dropped (or another process's, or
+/// another candi session's) cursor starts over from now with
+/// `reset: true`. There is no time limit: an idle server keeps its
+/// cursors as long as it runs. Ledger events are never lost behind a
+/// known cursor (they are read on from its seq); host events are, when
+/// the host log was rotated twice ([`HOST_LOG_MAX`]) since the cursor.
+pub const CURSOR_KEEP: usize = 32;
 /// Default and largest `timeout` (seconds).
 pub const TIMEOUT: u64 = 30;
 pub const TIMEOUT_MAX: u64 = 60;
@@ -67,7 +75,7 @@ pub const OUTPUT_EVERY: Duration = Duration::from_millis(250);
 /// The host event log's file name, in the session's operator dir.
 pub const HOST_LOG: &str = "events.jsonl";
 /// The host log is rotated (renamed to `.old`) past this size.
-const HOST_LOG_MAX: u64 = 1 << 20;
+pub const HOST_LOG_MAX: u64 = 1 << 20;
 
 /// One pane as the snapshot sees it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -149,7 +157,7 @@ impl EventsState {
     fn store(&mut self, snap: Snap) -> String {
         self.next += 1;
         self.snaps.push_back((self.next, snap));
-        while self.snaps.len() > KEEP {
+        while self.snaps.len() > CURSOR_KEEP {
             self.snaps.pop_front();
         }
         format!("c{}", self.next)
@@ -167,7 +175,7 @@ impl EventsState {
 pub(crate) fn def() -> Value {
     tool(
         "events_wait",
-        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
+        "Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process's memory: the last 32 (each answer and push notification makes one; no time limit); an unknown one (older, from another process or another session) starts over from now with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).",
         json!({
             "cursor": {"type": "string", "description": "The cursor the previous call returned."},
             "timeout": {"type": "integer", "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once."},
@@ -834,12 +842,14 @@ pub(crate) fn diff(a: &Snap, b: &Snap) -> Vec<Value> {
             ));
         }
         if p0.process != p.process {
+            // No exit status: the foreground job is the shell's child, not
+            // candi's (the shell reaps it), so nobody here can know it.
             if let Some((pid, name, cmd)) = &p0.process {
                 out.push(ev(
                     "pane.process",
                     ws,
                     json!({"pane": id, "tab": tab, "state": "exited", "pid": pid, "name": name,
-                           "cmdline": cmd, "exit_code": Value::Null}),
+                           "cmdline": cmd}),
                 ));
             }
             if let Some((pid, name, cmd)) = &p.process {
@@ -1234,7 +1244,7 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
 // ---- server push: events/subscribe ----
 
 /// One `events/subscribe` subscription: what it wants and the snapshot it
-/// reads on from (kept here, so it outlives the [`KEEP`] cursor ring).
+/// reads on from (kept here, so it outlives the [`CURSOR_KEEP`] cursor ring).
 #[derive(Debug)]
 struct Sub {
     id: String,
@@ -1479,7 +1489,7 @@ pub(crate) fn history(op: &Operator, args: &Map<String, Value>) -> ToolOut {
 pub(crate) fn gate_log_def() -> Value {
     tool(
         "gate_log",
-        "The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.",
+        "The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate. Without a log file (cleaned, or the gate ran in another checkout) it answers from the ledger, which keeps the last 64 KiB of every task's last gate output (source: ledger).",
         json!({
             "task": {"type": "string", "description": "Task id."},
             "project": {"type": "string", "description": "Project name or root path. Optional when only one project is in scope."},
@@ -1501,13 +1511,55 @@ pub(crate) fn gate_log(op: &Operator, args: &Map<String, Value>) -> ToolOut {
     };
     let root = resolve(op, args, false)?;
     let board = crate::operator_tools::Board::open(&root)?;
-    let tail = jg_core::gate::summary::tail_log(&board.root, &task, max)
+    if let Some(tail) = jg_core::gate::summary::tail_log(&board.root, &task, max) {
+        return Ok(pretty(&json!({
+            "task": task,
+            "source": "log",
+            "path": tail.path,
+            "bytes": tail.bytes,
+            "truncated": tail.truncated,
+            "text": jg_hook::security::redact(&tail.text),
+        })));
+    }
+    // No log file (cleaned, or the gate ran in another checkout): the
+    // ledger keeps the last gate output's tail with the gate result.
+    let kept = jg_core::SqliteLedger::open(&board.root)
+        .and_then(|l| l.last_gate_output(&task))
+        .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no gate log for task {task}"))?;
+    let (text, cut) = jg_core::gate::output::tail(kept.text.as_bytes(), max as usize);
     Ok(pretty(&json!({
         "task": task,
-        "path": tail.path,
-        "bytes": tail.bytes,
-        "truncated": tail.truncated,
-        "text": jg_hook::security::redact(&tail.text),
+        "source": "ledger",
+        "path": Value::Null,
+        "bytes": kept.bytes,
+        "truncated": kept.truncated || cut,
+        "passed": kept.passed,
+        "run": kept.run,
+        "exit": kept.exit,
+        "at": kept.at,
+        "text": jg_hook::security::redact(&text),
     })))
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn cursors_are_kept_up_to_cursor_keep_then_the_oldest_resets() {
+        let mut st = EventsState::default();
+        let first = st.store(Snap::default());
+        for _ in 1..CURSOR_KEEP {
+            st.store(Snap::default());
+        }
+        assert!(st.get(&first).is_some(), "the last CURSOR_KEEP are kept");
+        let last = st.store(Snap::default());
+        assert!(st.get(&first).is_none(), "the oldest is dropped");
+        assert!(st.get(&last).is_some());
+        assert!(st.get("c0").is_none() && st.get("bogus").is_none());
+        // The documented number is the constant.
+        let desc = def()["description"].as_str().unwrap().to_string();
+        assert!(desc.contains(&format!("the last {CURSOR_KEEP} ")), "{desc}");
+    }
 }

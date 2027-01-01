@@ -170,6 +170,32 @@ fn lifecycle_pass_and_fail() {
 }
 
 #[test]
+fn finish_keeps_the_gate_output_in_the_ledger() {
+    let (_d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    let mut f = nt("fail", &["src/b/**"]);
+    f.accept = Some("seq 1 20000; echo broken >&2; exit 3".into());
+    let f = l.add_task(f).unwrap();
+    assert!(l.last_gate_output(&f.id).unwrap().is_none());
+    l.next_task("w1").unwrap().unwrap();
+    let (_, g) = l.finish(&f.id, "w1").unwrap();
+    assert!(!g.passed);
+    // The log file may be cleaned: the ledger still has the tail.
+    let _ = std::fs::remove_dir_all(l.root.join(gate::summary::LOG_DIR));
+    let o = l.last_gate_output(&f.id).unwrap().expect("kept");
+    assert!(!o.passed);
+    assert_eq!((o.run.as_str(), o.exit.as_str()), ("shared", "exit code 3"));
+    assert!(o.truncated && o.bytes > gate::output::KEEP_BYTES as u64);
+    assert!(o.text.len() <= gate::output::KEEP_BYTES);
+    assert!(
+        o.text.ends_with("broken\n"),
+        "{}",
+        &o.text[o.text.len() - 40..]
+    );
+    assert!(!o.text.contains("\n1\n"), "the start is cut");
+}
+
+#[test]
 fn routing_by_role_and_kind() {
     let (_d, l) = setup();
     agent(&l, "pi1", Role::Worker, "pi");

@@ -592,6 +592,57 @@ fn gate_log_returns_the_redacted_tail_of_the_newest_log() {
 }
 
 #[test]
+fn gate_log_falls_back_to_the_ledger_without_a_log_file() {
+    let d = tempfile::tempdir().unwrap();
+    let p = project(d.path(), "alpha");
+    let cli = Cli::new();
+    let run = |x: &[String]| cli.run(x);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![p.clone()]), &run).with_candi(&empty_candi);
+    // A gate run elsewhere (or a cleaned log dir): only the ledger has it.
+    let kept = jg_core::gate::output::GateOutput {
+        at: 1798786100,
+        passed: false,
+        run: "isolated".into(),
+        exit: "exit code 101".into(),
+        bytes: 90000,
+        truncated: true,
+        text: "test a ... ok\ntest b ... FAILED\n".into(),
+    };
+    jg_core::SqliteLedger::open(&p)
+        .unwrap()
+        .set_meta(
+            &jg_core::gate::output::key("t7"),
+            &serde_json::to_string(&kept).unwrap(),
+        )
+        .unwrap();
+    let v: Value =
+        serde_json::from_str(&op.call("gate_log", &args(json!({"task": "t7"}))).unwrap()).unwrap();
+    assert_eq!(v["source"], "ledger", "{v}");
+    assert_eq!(v["path"], Value::Null, "{v}");
+    assert_eq!(
+        (v["run"].as_str(), v["exit"].as_str()),
+        (Some("isolated"), Some("exit code 101"))
+    );
+    assert_eq!(v["passed"], false);
+    assert_eq!(v["truncated"], true);
+    assert!(v["text"].as_str().unwrap().ends_with("FAILED\n"), "{v}");
+    let short: Value = serde_json::from_str(
+        &op.call("gate_log", &args(json!({"task": "t7", "max_bytes": 20})))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(short["text"], "test b ... FAILED\n", "{short}");
+    // A log file wins over the ledger.
+    jg_core::gate::summary::save_log(&p, "t7", "", b"from the file\n").unwrap();
+    let f: Value =
+        serde_json::from_str(&op.call("gate_log", &args(json!({"task": "t7"}))).unwrap()).unwrap();
+    assert_eq!(
+        (f["source"].as_str(), f["text"].as_str()),
+        (Some("log"), Some("from the file\n"))
+    );
+}
+
+#[test]
 fn events_subscribe_needs_the_opt_in_and_pushes_notifications() {
     let d = tempfile::tempdir().unwrap();
     let p = project(d.path(), "alpha");

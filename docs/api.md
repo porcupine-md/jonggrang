@@ -203,7 +203,7 @@ Any tool can answer with these, as a result with `isError: true` and the text be
 | `pane.program_status_changed` | candi | workspace, project?, pane, tab, from, program_status | `from` and `program_status` have pane_list's program_status shape. Not sent when both are only the agent's status (pane.agent_status_changed says it). |
 | `pane.title` | candi | workspace, project?, pane, tab, from, title | The title pane_list shows. |
 | `pane.cwd` | candi | workspace, project?, pane, tab, from, cwd |  |
-| `pane.process` | candi | workspace, project?, pane, tab, state, pid, name, cmdline, exit_code? | state `started` or `exited`: the foreground program other than the shell. A switch from one program to another is an exited then a started. exit_code (exited only) is null: candi does not see a foreground job's exit status. |
+| `pane.process` | candi | workspace, project?, pane, tab, state, pid, name, cmdline | state `started` or `exited`: the foreground program other than the shell. A switch from one program to another is an exited then a started. No exit code: the program is the shell's child and the shell reaps it, so candi never sees its exit status. |
 | `pane.output` | candi | workspace, project?, pane, tab | The pane's screen changed: new output, no content (read it with pane_read). At most one per pane per 250 ms; screens are read only when the kinds filter lets pane.output through. |
 | `pane.output_matched` | candi | pane, matched_line | Only with `output` (and `pane`). |
 | `host.notify` | host | title, body?, client, at_ms | A notify tool call by an operator connection of the session whose project scope overlaps yours (a whole-session operator sees every one). |
@@ -1059,7 +1059,7 @@ Drop a task that is no longer needed: its leases are released, its agent goes id
 
 ### `gate_log`
 
-The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate.
+The end of a task's newest gate log (the output of its accept command when task_done ran it), cut at max_bytes from the end at a line start, secrets redacted. For a task that failed its gate. Without a log file (cleaned, or the gate ran in another checkout) it answers from the ledger, which keeps the last 64 KiB of every task's last gate output (source: ledger).
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never
@@ -1070,11 +1070,11 @@ The end of a task's newest gate log (the output of its accept command when task_
 | `project` | string |  | Project name or root path. Optional when only one project is in scope. |
 | `task` | string | yes | Task id. |
 
-**Result** (json): `{task, path, bytes, truncated, text}`: the end of the task's newest gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the whole log's size, `truncated` when only the last `max_bytes` (from a line start) are in `text`. Secrets in `text` are redacted.
+**Result** (json): `{task, source, path, bytes, truncated, text}`: the end of the task's newest gate log (`source: "log"`: `.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the whole log's size, `truncated` when only the last `max_bytes` (from a line start) are in `text`. Without a log file (cleaned, or the gate ran in another checkout) the ledger's copy answers (`source: "ledger"`, `path: null`): the last 64 KiB of the task's last gate output, kept with the gate result, plus `passed`, `run` (`shared` or `isolated`), `exit` and `at`. Secrets in `text` are redacted.
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app","task":"login-form"},"name":"gate_log"}}
-{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"bytes\": 1834,\n  \"path\": \".jonggrang/gates/login-form-2.log\",\n  \"task\": \"login-form\",\n  \"text\": \"$ npm test\\n1 failing\\n\",\n  \"truncated\": false\n}","type":"text"}],"isError":false}}
+{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\n  \"bytes\": 1834,\n  \"path\": \".jonggrang/gates/login-form-2.log\",\n  \"source\": \"log\",\n  \"task\": \"login-form\",\n  \"text\": \"$ npm test\\n1 failing\\n\",\n  \"truncated\": false\n}","type":"text"}],"isError":false}}
 ```
 
 The result text, parsed:
@@ -1083,6 +1083,7 @@ The result text, parsed:
 {
   "bytes": 1834,
   "path": ".jonggrang/gates/login-form-2.log",
+  "source": "log",
   "task": "login-form",
   "text": "$ npm test\n1 failing\n",
   "truncated": false
@@ -3142,7 +3143,7 @@ Long-poll for what changed.
 
 ### `events_wait`
 
-Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process (the last 32); an unknown one starts over with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
+Wait (long-poll) for what changed since `cursor`: candi events (workspace.created/closed/focused/renamed, tab.created/closed/focused/renamed/moved, layout.changed (a tab's split tree; read it with layout_get), pane.created/closed/focused, pane.agent_status_changed, pane.program_status_changed, pane.title, pane.cwd, pane.process (foreground program started/exited), pane.output (new output, no content, at most 4/s per pane), pane.output_matched), host events (host.notify, host.seen, host.confirm_pending, host.confirm_resolved) and the ledger's events (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*, notify.* — the board's toasts) of the projects in scope, all behind one cursor. Returns {cursor, events}; pass the cursor to the next call. Without cursor it starts now. Cursors live in this server process's memory: the last 32 (each answer and push notification makes one; no time limit); an unknown one (older, from another process or another session) starts over from now with reset: true. A client that opted in at initialize can get the same events pushed instead (events/subscribe).
 
 - **Modes**: `read-only`, `control`, `full`
 - **Confirm in control mode**: never

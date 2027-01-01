@@ -793,14 +793,15 @@ fn events_wait_reports_program_status_title_cwd_and_process() {
     assert_eq!(evs[3]["pid"], 42);
     assert_eq!(evs[3]["name"], "vim");
 
-    // The program exits: exited (exit code unknown) and the status idles.
+    // The program exits: exited (no exit code) and the status idles.
     live.fg.borrow_mut().clear();
     live.records.borrow_mut().clear();
     let (cur, evs) = wait_events(&op, &cur, json!({"kinds": ["pane.process"]}));
     assert_eq!(kinds(&evs), ["pane.process"], "{evs:?}");
     assert_eq!(evs[0]["state"], "exited");
     assert_eq!(evs[0]["name"], "vim");
-    assert!(evs[0]["exit_code"].is_null());
+    // No exit_code: the shell reaps a foreground job, candi never sees it.
+    assert!(evs[0].get("exit_code").is_none(), "{evs:?}");
 
     // An agent status change is pane.agent_status_changed only.
     live.set("w1:p2", "agent_status", json!("working"));

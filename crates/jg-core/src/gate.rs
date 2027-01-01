@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 pub mod isolate;
 mod merge;
+pub mod output;
 mod rerun;
 pub mod summary;
 pub use isolate::{GateConfig, IsolatedTree};
@@ -58,6 +59,7 @@ pub fn run_task_gate(
     env: &[(String, String)],
 ) -> Result<GateResult> {
     let r = run_raw(dir, cmd, timeout, env)?;
+    output::note(run, r.exit, &r.output);
     let passed = r.passed();
     let output = if passed {
         tail(&r.output)

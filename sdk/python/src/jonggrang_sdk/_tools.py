@@ -1783,9 +1783,11 @@ class AsyncTools:
         (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*,
         notify.* — the board's toasts) of the projects in scope, all behind one cursor.
         Returns {cursor, events}; pass the cursor to the next call. Without cursor it
-        starts now. Cursors live in this server process (the last 32); an unknown one
-        starts over with reset: true. A client that opted in at initialize can get the
-        same events pushed instead (events/subscribe).
+        starts now. Cursors live in this server process's memory: the last 32 (each
+        answer and push notification makes one; no time limit); an unknown one (older,
+        from another process or another session) starts over from now with reset: true.
+        A client that opted in at initialize can get the same events pushed instead
+        (events/subscribe).
 
         Args:
             cursor: The cursor the previous call returned.
@@ -1884,7 +1886,9 @@ class AsyncTools:
     async def gate_log(self, task: str, *, max_bytes: Optional[int] = None, project: Optional[str] = None) -> Any:
         """The end of a task's newest gate log (the output of its accept command when
         task_done ran it), cut at max_bytes from the end at a line start, secrets
-        redacted. For a task that failed its gate.
+        redacted. For a task that failed its gate. Without a log file (cleaned, or the
+        gate ran in another checkout) it answers from the ledger, which keeps the last
+        64 KiB of every task's last gate output (source: ledger).
 
         Args:
             max_bytes: Read at most this much of the log's end. Default 65536, at most
@@ -1893,10 +1897,14 @@ class AsyncTools:
                 scope.
             task: Task id.
 
-        Returns: `{task, path, bytes, truncated, text}`: the end of the task's newest
-        gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the
-        whole log's size, `truncated` when only the last `max_bytes` (from a line start)
-        are in `text`. Secrets in `text` are redacted.
+        Returns: `{task, source, path, bytes, truncated, text}`: the end of the task's
+        newest gate log (`source: "log"`: `.jonggrang/gates/<task>-<n>.log`, root-
+        relative `path`), `bytes` the whole log's size, `truncated` when only the last
+        `max_bytes` (from a line start) are in `text`. Without a log file (cleaned, or
+        the gate ran in another checkout) the ledger's copy answers (`source: "ledger"`,
+        `path: null`): the last 64 KiB of the task's last gate output, kept with the
+        gate result, plus `passed`, `run` (`shared` or `isolated`), `exit` and `at`.
+        Secrets in `text` are redacted.
 
         Modes: read-only, control, full.
         Errors: no gate log for task <id>; max_bytes must be a positive whole number
@@ -4052,9 +4060,11 @@ class SyncTools:
         (task.*, review.*, agent.*, lease.*, operator.* — operator actions, ci.*,
         notify.* — the board's toasts) of the projects in scope, all behind one cursor.
         Returns {cursor, events}; pass the cursor to the next call. Without cursor it
-        starts now. Cursors live in this server process (the last 32); an unknown one
-        starts over with reset: true. A client that opted in at initialize can get the
-        same events pushed instead (events/subscribe).
+        starts now. Cursors live in this server process's memory: the last 32 (each
+        answer and push notification makes one; no time limit); an unknown one (older,
+        from another process or another session) starts over from now with reset: true.
+        A client that opted in at initialize can get the same events pushed instead
+        (events/subscribe).
 
         Args:
             cursor: The cursor the previous call returned.
@@ -4153,7 +4163,9 @@ class SyncTools:
     def gate_log(self, task: str, *, max_bytes: Optional[int] = None, project: Optional[str] = None) -> Any:
         """The end of a task's newest gate log (the output of its accept command when
         task_done ran it), cut at max_bytes from the end at a line start, secrets
-        redacted. For a task that failed its gate.
+        redacted. For a task that failed its gate. Without a log file (cleaned, or the
+        gate ran in another checkout) it answers from the ledger, which keeps the last
+        64 KiB of every task's last gate output (source: ledger).
 
         Args:
             max_bytes: Read at most this much of the log's end. Default 65536, at most
@@ -4162,10 +4174,14 @@ class SyncTools:
                 scope.
             task: Task id.
 
-        Returns: `{task, path, bytes, truncated, text}`: the end of the task's newest
-        gate log (`.jonggrang/gates/<task>-<n>.log`, root-relative `path`), `bytes` the
-        whole log's size, `truncated` when only the last `max_bytes` (from a line start)
-        are in `text`. Secrets in `text` are redacted.
+        Returns: `{task, source, path, bytes, truncated, text}`: the end of the task's
+        newest gate log (`source: "log"`: `.jonggrang/gates/<task>-<n>.log`, root-
+        relative `path`), `bytes` the whole log's size, `truncated` when only the last
+        `max_bytes` (from a line start) are in `text`. Without a log file (cleaned, or
+        the gate ran in another checkout) the ledger's copy answers (`source: "ledger"`,
+        `path: null`): the last 64 KiB of the task's last gate output, kept with the
+        gate result, plus `passed`, `run` (`shared` or `isolated`), `exit` and `at`.
+        Secrets in `text` are redacted.
 
         Modes: read-only, control, full.
         Errors: no gate log for task <id>; max_bytes must be a positive whole number

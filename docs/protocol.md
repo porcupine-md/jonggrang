@@ -168,8 +168,12 @@ resize, exit, lagged, error: the [pane stream](#pane-stream) frames as
 JSON), `pane/unsubscribe {stream}` to stop
 ([Pane streams](operator-mcp.md#pane-streams-panesubscribe)); stdio
 clients, which have no pane stream connection, use this. Cursors live
-in the operator server of that stream (the last 32); a new stream, or a
-cursor too old, starts over with `reset: true`.
+in the memory of the operator server of that stream: the last 32 it made
+(one per `events_wait` answer or push notification, no time limit). A new
+stream, or a cursor older than that, starts over from now with
+`reset: true`; nothing in between is replayed (`events_history` has the
+recent ledger and host events). Details:
+[Operator MCP: Watching](operator-mcp.md#watching) (cursor retention).
 
 From a shell, `jonggrang tunnel connect <machine> --operator` pipes stdin
 and stdout to this stream, so any stdio MCP client can use a remote host.

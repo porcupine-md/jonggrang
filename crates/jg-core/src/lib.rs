@@ -1587,6 +1587,7 @@ impl Ledger for SqliteLedger {
 
         // Phase 2: gate.
         // A shared-tree failure runs again in an isolated tree (gate/isolate.rs).
+        let _ = gate::output::take(); // a note of an earlier call on this thread
         let mut gate = match task.accept.as_deref().filter(|a| !a.trim().is_empty()) {
             Some(cmd) => {
                 let shared = gate::run_task_gate(
@@ -1717,7 +1718,9 @@ impl Ledger for SqliteLedger {
             }
         }
 
-        // Phase 4: record the outcome.
+        // Phase 4: record the outcome (with the deciding run's output tail,
+        // for the operator's gate_log when the log file is not there).
+        let kept = gate::output::take().and_then(|o| serde_json::to_string(&o).ok());
         let t = self.write(|tx| {
             let t = tx_get_task(tx, id)?;
             if !t.status.is_active() || t.assignee.as_deref() != Some(agent) {
@@ -1727,6 +1730,13 @@ impl Ledger for SqliteLedger {
                 )));
             }
             tx_release(tx, id)?;
+            if let Some(v) = &kept {
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    rusqlite::params![gate::output::key(id), v],
+                )
+                .ctx("gate output")?;
+            }
             if gate.passed {
                 tx.execute("DELETE FROM meta WHERE key = ?1", [stray::snapshot_key(id)])
                     .ctx("snapshot")?;
