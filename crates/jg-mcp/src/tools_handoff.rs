@@ -15,7 +15,7 @@ pub(crate) fn defs() -> Vec<Value> {
     vec![
         tool(
             "task_split",
-            "Split your current task. Narrows its lease to keep_paths (refused if a file the task already touched would fall outside) and queues parts as new tasks. Parts depend only on the deps you list, not on this task. The lead gets a board update line.",
+            "Split your current task. Narrows its lease to keep_paths (refused if a file the task already touched would fall outside) and queues parts as new tasks. Parts depend only on the deps you list, not on this task. Every open task that depends on this task also waits for the new parts (so e.g. a release cannot start before they land). The lead gets a board update line.",
             json!({
                 "keep_paths": {
                     "type": "array",
@@ -117,6 +117,13 @@ fn task_split(srv: &Server, args: &Map<String, Value>) -> ToolOut {
             .join(", ")
     };
     let mut out = format!("task {} now leases {kept}. Added {added}.", done.task.id);
+    for (t, a) in &done.deps_added {
+        out.push_str(&format!(
+            " {t} depended on {} and now also waits for {}.",
+            done.task.id,
+            a.join(", ")
+        ));
+    }
     match lead_id(&l) {
         Some(id) => {
             let body = format!("[jonggrang] board update:\n- {}", done.line);

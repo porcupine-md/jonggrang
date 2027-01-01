@@ -365,8 +365,11 @@ Lines you get:
 
 Workers can split or hand off their own task; you hear about it:
 
-- `⑂ t3 split by worker-1: 2 new task(s)`: new queued tasks (ids in
-  `jonggrang task list`); the original keeps part of its paths.
+- `✂ t3 split (worker-1): kept src/a.rs; added t30 (…); release-1 now also
+  waits for t30`: new queued tasks; the original keeps part of its paths.
+  Every open task that depended on t3 (not done or cancelled) now also depends
+  on each new part (event `task.deps_added`), so a release task cannot start
+  before the split-off work lands: no need to cancel and re-add the chain.
 - `⇄ t3 handed off by worker-1 to worker-2` (or `back in the queue`): the
   next assignee gets the note. Offer it with `task_add`'s follow-ups if it
   needs a different shape.

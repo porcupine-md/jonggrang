@@ -4,7 +4,10 @@
 //! when a touched file would fall outside) and queues the given parts.
 //! `handoff_task` gives the task up without finishing it: the working tree and
 //! the touched-file list stay, the lease rows stay with the task, and the note
-//! is stored so `next_task` shows it. A named recipient is stored as the queued
+//! is stored so `next_task` shows it. A split also adds every new part to
+//! the deps of each open task that depended on the split task
+//! ([`tx_propagate_deps`]); a handoff creates no successor task (the same
+//! task is queued again), so its dependents need no change. A named recipient is stored as the queued
 //! task's assignee, which `review::reserved_for_other` already treats as a
 //! reservation, so that agent is offered the task first.
 use crate::{
@@ -37,6 +40,9 @@ pub struct SplitPart {
 pub struct SplitResult {
     pub task: Task,
     pub added: Vec<Task>,
+    /// Open tasks that depended on the split task and now also wait for
+    /// every part: `(dependent id, part ids added to its deps)`.
+    pub deps_added: Vec<(String, Vec<String>)>,
     /// One board-update line (no list prefix) for the lead.
     pub line: String,
 }
@@ -194,8 +200,10 @@ fn tx_split(
         let id = tx_next_id(tx)?;
         added.push(tx_insert_task(tx, &id, part, paths)?);
     }
+    let added_ids: Vec<String> = added.iter().map(|t| t.id.clone()).collect();
+    let deps_added = tx_propagate_deps(tx, &cur.id, &added_ids, &me.id)?;
     let task = tx_get_task(tx, &cur.id)?;
-    let line = split_line(&me.name, &task, &added);
+    let line = split_line(&me.name, &task, &added, &deps_added);
     tx_emit(
         tx,
         "task.split",
@@ -204,10 +212,83 @@ fn tx_split(
         &json!({
             "keep_paths": keep,
             "added": added.iter().map(|t| json!({"id": t.id, "title": t.title})).collect::<Vec<_>>(),
+            "deps_added": deps_added.iter().map(|(t, a)| json!({"task": t, "added": a})).collect::<Vec<_>>(),
             "line": line,
         }),
     )?;
-    Ok(SplitResult { task, added, line })
+    Ok(SplitResult {
+        task,
+        added,
+        deps_added,
+        line,
+    })
+}
+
+/// Every task that depends on `parent` and is not done or cancelled also
+/// waits for `new_ids` (the parts split off `parent`), so a dependent such
+/// as a release task cannot start before the split-off work lands. The new
+/// parts themselves are skipped (one may list `parent` as a dep). Emits one
+/// `task.deps_added` event per changed task. Chained splits follow: a
+/// dependent of a part gains the part's own later parts the same way.
+pub(crate) fn tx_propagate_deps(
+    tx: &Transaction,
+    parent: &str,
+    new_ids: &[String],
+    agent: &str,
+) -> Result<Vec<(String, Vec<String>)>> {
+    if new_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows: Vec<(String, String)> = {
+        let mut st = tx
+            .prepare(
+                "SELECT id, deps FROM tasks \
+                 WHERE status NOT IN ('done', 'cancelled') AND id <> ?1 ORDER BY created_at, id",
+            )
+            .ctx("dependents")?;
+        let rows = st
+            .query_map([parent], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ctx("dependents")?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .ctx("dependents")?
+    };
+    let mut out = Vec::new();
+    for (id, deps) in rows {
+        if new_ids.contains(&id) {
+            continue;
+        }
+        let mut deps: Vec<String> = serde_json::from_str(&deps).unwrap_or_default();
+        if !deps.iter().any(|d| d == parent) {
+            continue;
+        }
+        let add: Vec<String> = new_ids
+            .iter()
+            .filter(|n| !deps.contains(n))
+            .cloned()
+            .collect();
+        if add.is_empty() {
+            continue;
+        }
+        deps.extend(add.iter().cloned());
+        tx.execute(
+            "UPDATE tasks SET deps = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, crate::to_json(&deps), now()],
+        )
+        .ctx("add deps")?;
+        tx_emit(
+            tx,
+            "task.deps_added",
+            Some(&id),
+            Some(agent),
+            &json!({
+                "task": id,
+                "added": add,
+                "because": format!("split of {parent}"),
+            }),
+        )?;
+        out.push((id, add));
+    }
+    Ok(out)
 }
 
 fn tx_handoff(tx: &Transaction, who: &str, note: &str, to: Option<&str>) -> Result<HandoffResult> {
@@ -364,7 +445,20 @@ fn first_overlap(a: &[String], b: &[String]) -> Option<(String, String)> {
     None
 }
 
-fn split_line(who: &str, task: &Task, added: &[Task]) -> String {
+/// `"; r1 now also waits for t30, t31; r2 now also waits for t30"`, or "".
+fn deps_added_text(deps_added: &[(String, Vec<String>)]) -> String {
+    deps_added
+        .iter()
+        .map(|(t, a)| format!("; {t} now also waits for {}", a.join(", ")))
+        .collect()
+}
+
+fn split_line(
+    who: &str,
+    task: &Task,
+    added: &[Task],
+    deps_added: &[(String, Vec<String>)],
+) -> String {
     let kept = if task.paths.is_empty() {
         "nothing".to_string()
     } else {
@@ -383,5 +477,9 @@ fn split_line(who: &str, task: &Task, added: &[Task]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    format!("✂ {} split ({who}): kept {kept}; added {added_s}", task.id)
+    format!(
+        "✂ {} split ({who}): kept {kept}; added {added_s}{}",
+        task.id,
+        deps_added_text(deps_added)
+    )
 }

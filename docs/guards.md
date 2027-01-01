@@ -363,10 +363,17 @@ lease needs `--force`. See [Free a stuck lease](commands.md#free-a-stuck-lease).
 A task that turns out too big can be split
 (`task_split {keep_paths, parts}`): the task keeps `keep_paths` (every file
 it already touched must match) and the parts are queued as new tasks, with
-their own paths, gate and deps. One the assignee cannot finish goes back with
+their own paths, gate and deps. Every task that depends on the split task
+and is not done or cancelled also gets each new part added to its deps, so a
+dependent (a release task, say) waits for the split-off work too. The ledger
+logs `task.deps_added` `{task, added, because: "split of t3"}` for each, and
+the split's reply and the lead's board line say it
+(`… release-1 now also waits for t30`). This chains: splitting t30 again
+adds its parts to release-1 as well. One the assignee cannot finish goes back with
 `task_handoff {note, to?}`: the next assignee (or `to`) sees the note in
-`task_next`. Both are for the task's own assignee; the lead hears about them
-(`⑂ t3 split …`, `⇄ t3 handed off …`).
+`task_next`. A handoff queues the same task again and creates no successor,
+so its dependents need no change. Both are for the task's own assignee; the
+lead hears about them (`✂ t3 split …`, `⇄ t3 handed off …`).
 
 ### Restart fresh before claiming again
 

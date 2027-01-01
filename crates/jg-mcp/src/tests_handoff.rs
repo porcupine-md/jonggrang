@@ -269,3 +269,64 @@ fn handoff_giver_must_restart_fresh_before_task_next() {
     let (next, err) = call("task_next", json!({}), &who("w2"), &l, &i);
     assert!(!err && next.contains("Claimed task t1"), "{next}");
 }
+
+#[test]
+fn split_makes_dependents_wait_for_the_parts_and_says_so() {
+    let (_d, l) = setup();
+    let i = FakeInbox::default();
+    let mut rel = NewTask {
+        id: Some("release".into()),
+        title: "release".into(),
+        goal: String::new(),
+        role: Role::Worker,
+        paths: vec![],
+        deps: vec!["t1".into()],
+        agent: None,
+        profile: None,
+        graph: None,
+        accept: Some("true".into()),
+        preview: None,
+        reviews: None,
+    };
+    l.add_task(rel.clone()).unwrap();
+    rel.id = Some("shipped".into());
+    l.add_task(rel).unwrap();
+    l.cancel_task("shipped", "lead", "dropped").unwrap();
+    let (out, err) = call(
+        "task_split",
+        json!({
+            "keep_paths": ["src/keep.rs"],
+            "parts": [{"title": "the rest", "goal": "", "paths": ["src/rest/**"], "accept": "true"}]
+        }),
+        &who("w1"),
+        &l,
+        &i,
+    );
+    assert!(!err, "{out}");
+    let y = l
+        .list_tasks(Some(TaskStatus::Queued))
+        .unwrap()
+        .into_iter()
+        .find(|t| t.title == "the rest")
+        .unwrap()
+        .id;
+    assert!(
+        out.contains(&format!(
+            "release depended on t1 and now also waits for {y}"
+        )),
+        "{out}"
+    );
+    assert_eq!(
+        l.get_task("release").unwrap().deps,
+        vec!["t1".to_string(), y.clone()]
+    );
+    assert_eq!(l.get_task("shipped").unwrap().deps, vec!["t1".to_string()]);
+    let msgs = i.msgs.borrow();
+    let lead = msgs.iter().find(|m| m.to == "lead").expect("lead told");
+    assert!(
+        lead.body
+            .contains(&format!("release now also waits for {y}")),
+        "{}",
+        lead.body
+    );
+}

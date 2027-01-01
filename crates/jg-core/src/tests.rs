@@ -1988,3 +1988,101 @@ mod agent_state {
             .is_none());
     }
 }
+
+fn split_part(title: &str, paths: &[&str]) -> handoff::SplitPart {
+    handoff::SplitPart {
+        title: title.into(),
+        goal: String::new(),
+        paths: paths.iter().map(|s| s.to_string()).collect(),
+        accept: "true".into(),
+        deps: vec![],
+    }
+}
+
+fn with_deps(mut t: NewTask, deps: &[&str]) -> NewTask {
+    t.deps = deps.iter().map(|s| s.to_string()).collect();
+    t
+}
+
+#[test]
+fn split_adds_parts_to_open_dependents() {
+    let (d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    let x = l.add_task(nt("x", &["src/**"])).unwrap();
+    let rel = l.add_task(with_deps(nt("release", &[]), &[&x.id])).unwrap();
+    let old = l.add_task(with_deps(nt("old", &[]), &[&x.id])).unwrap();
+    let gone = l.add_task(with_deps(nt("gone", &[]), &[&x.id])).unwrap();
+    let other = l.add_task(nt("other", &["other/**"])).unwrap();
+    // A done dependent and a cancelled one are left alone.
+    rusqlite::Connection::open(db_path(d.path()))
+        .unwrap()
+        .execute("UPDATE tasks SET status = 'done' WHERE id = ?1", [&old.id])
+        .unwrap();
+    l.cancel_task(&gone.id, "lead", "not needed").unwrap();
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, x.id);
+    let mut part = split_part("rest", &["src/rest/**"]);
+    part.deps = vec![x.id.clone()];
+    let r = l
+        .split_task("w1", &["src/keep.rs".into()], &[part])
+        .unwrap();
+    let y = r.added[0].id.clone();
+    assert_eq!(r.deps_added, vec![(rel.id.clone(), vec![y.clone()])]);
+    assert!(
+        r.line
+            .contains(&format!("{} now also waits for {y}", rel.id)),
+        "{}",
+        r.line
+    );
+    assert_eq!(
+        l.get_task(&rel.id).unwrap().deps,
+        vec![x.id.clone(), y.clone()]
+    );
+    assert_eq!(l.get_task(&old.id).unwrap().deps, vec![x.id.clone()]);
+    assert_eq!(l.get_task(&gone.id).unwrap().deps, vec![x.id.clone()]);
+    assert!(l.get_task(&other.id).unwrap().deps.is_empty());
+    // The part that depends on x is not made to depend on itself.
+    assert_eq!(l.get_task(&y).unwrap().deps, vec![x.id.clone()]);
+    let ev: Vec<_> = l
+        .events_since(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "task.deps_added")
+        .collect();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].task_id.as_deref(), Some(rel.id.as_str()));
+    let data = &ev[0].data;
+    assert_eq!(data["because"], format!("split of {}", x.id));
+    assert_eq!(data["added"], serde_json::json!([y]));
+}
+
+#[test]
+fn split_dependent_waits_for_task_and_part_then_chains() {
+    let (_d, l) = setup();
+    agent(&l, "w1", Role::Worker, "claude");
+    agent(&l, "w2", Role::Worker, "claude");
+    let x = l.add_task(nt("x", &["src/**"])).unwrap();
+    let rel = l.add_task(with_deps(nt("release", &[]), &[&x.id])).unwrap();
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, x.id);
+    let r = l
+        .split_task(
+            "w1",
+            &["src/a.rs".into()],
+            &[split_part("b", &["src/b/**"])],
+        )
+        .unwrap();
+    let y = r.added[0].id.clone();
+    // w2 claims y and splits it again: release now waits for z too.
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, y);
+    let r2 = l
+        .split_task(
+            "w2",
+            &["src/b/one.rs".into()],
+            &[split_part("c", &["src/b/two/**"])],
+        )
+        .unwrap();
+    let z = r2.added[0].id.clone();
+    assert_eq!(
+        l.get_task(&rel.id).unwrap().deps,
+        vec![x.id.clone(), y.clone(), z.clone()]
+    );
+}
