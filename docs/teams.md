@@ -527,16 +527,22 @@ same whether the team has a lead or not, for example a `lead: none` team,
 or a branch team that another project's lead drives with `--root`. The
 board running for that project root sends the nudge.
 
-- **One nudge per worker per ready task.** A worker that ignores the nudge
-  is not prompted again for the same task. A task that is retried or sent
-  back gets a new revision and is offered again.
+- **One nudge per ready set.** A worker that ignores the nudge is not
+  prompted again until the set of tasks it could claim changes: a new task
+  becomes ready, a lease is freed, or a task is retried or sent back (it gets
+  a new revision).
 - **One worker per task.** A nudge holds its task for the nudged worker for
   120 seconds, so a second idle worker is not sent to the same task. The
-  hold ends early if that worker stops or claims another task.
-- **Routing.** A worker is offered only a task `task_next` would give it
-  right then: the task's role, `agent` (harness) and `profile` must match.
-  A task handed off or sent back from review to one agent goes only to that
-  agent. If that agent has stopped, any matching worker may take it.
+  hold ends early if that worker stops or claims another task. While held,
+  the task's paths count as leased: another worker is not sent to a task
+  whose paths overlap it, since the claim would block that one.
+- **Same rule as `task_next`.** The board asks the ledger the same question
+  `task_next` claims by (`claimable_for` in `jg-core/src/taskpick.rs`), so a
+  nudge never points at a task `task_next` then refuses: deps done, no other
+  task's lease on its paths, the task's role, `agent` (harness) and `profile`
+  match the worker. A task handed off or sent back from review to one agent
+  goes only to that agent; if that agent has stopped, any matching worker
+  may take it. A worker waiting for a fresh restart is not nudged.
 - **Never**: a worker or reviewer that holds a task, one that is still
   starting (the kickoff comes first), a stopped one, or the lead.
 - **Autoscale** counts idle workers as supply, so it adds a worker only when

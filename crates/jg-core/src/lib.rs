@@ -30,6 +30,7 @@ pub mod review;
 pub mod sessions;
 pub mod stray;
 pub mod task;
+pub mod taskpick;
 pub mod tasksize;
 pub mod usage;
 
@@ -1412,25 +1413,8 @@ impl Ledger for SqliteLedger {
                     name = info.name
                 )));
             }
-            let leases = tx_leases(tx, "", &[])?;
-            let profile = tx_agent_model(tx, agent)?.and_then(|m| m.profile);
-            // A rejected review stays with its previous assignee.
-            let mut ready = Vec::new();
-            for t in tx_ready(tx)? {
-                // A handed-off task goes to another free agent first.
-                if !review::reserved_for_other(tx, &t, agent)? && !fresh::tx_avoid(tx, &t, &info)? {
-                    ready.push(t);
-                }
-            }
-            // A handoff (and a rejected review) reserved via assignee is offered first.
-            ready.sort_by_key(|t| t.assignee.as_deref() != Some(agent));
-            let pick = ready.into_iter().find(|t| {
-                t.role == info.role
-                    && t.agent.as_deref().is_none_or(|k| k == info.kind)
-                    && t.profile.as_deref().is_none_or(|p| profile.as_deref() == Some(p))
-                    // Own lease rows do not block: a handoff keeps them with the task.
-                    && !handoff::claim_blocked(&t.id, &t.paths, &leases)
-            });
+            // The same predicate the board's "ready task" nudge uses.
+            let pick = taskpick::tx_claimable_for(tx, &info)?.into_iter().next();
             let Some(t) = pick else { return Ok(None) };
             fresh::tx_claimed(tx, &t.id)?;
             // Keep the queued note (handoff note, review rejection) for task_next.
