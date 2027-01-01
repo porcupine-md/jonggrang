@@ -1,5 +1,6 @@
 use super::*;
 use jg_hook::harness::state::{from_notification, PromptKind, Signal};
+use jg_proto::HookEvent;
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -202,6 +203,18 @@ fn panescan_should_scan_rules() {
     assert!(!should_scan(&a("gone", Some("p")), None, None));
     assert!(!should_scan(&a("idle", None), None, None));
     let w = row(AgentState::Working);
+    // A working agent is read when it looks stalled (hooks quiet, not read
+    // in the last STALL_SCAN_SECS).
+    assert!(stalled(Some(&w), Some(100), None, 120, HOOK_FRESH_SECS));
+    assert!(!stalled(Some(&w), Some(100), None, 119, HOOK_FRESH_SECS));
+    assert!(!stalled(
+        Some(&w),
+        Some(100),
+        Some(115),
+        120,
+        HOOK_FRESH_SECS
+    ));
+    assert!(!stalled(None, Some(100), None, 200, HOOK_FRESH_SECS));
     assert!(!should_scan(
         &a("idle", Some("p")),
         Some(&w),
@@ -218,4 +231,121 @@ fn panescan_should_scan_rules() {
         Some(&n),
         Some("working")
     ));
+}
+
+/// Two stacked permission prompts: Claude shows the first (its pane), the
+/// second call waits behind it. No hook reported the prompt.
+const STACKED_PROMPT: &str = "\
+ ⏺ Bash(cargo clean -p jg-cli)
+ ⏺ Bash(rm -rf dist)
+
+────────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   cargo clean -p jg-cli
+   Remove build artifacts
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for cargo clean commands in /home/me/code/app
+   3. No, and tell Claude what to do differently (esc)
+
+ Esc to cancel · Tab to add additional instructions
+";
+
+/// A working agent's pane: output that lists numbered steps, then the
+/// spinner and Claude's input box.
+const WORKING_SCREEN: &str = "\
+ ⏺ Plan?
+ ❯ 1. Read the store
+   2. Edit the handler
+
+ ✻ Thinking… (esc to interrupt)
+
+╭──────────────────────────────────────────────────────────────────────────╮
+│ >                                                                        │
+╰──────────────────────────────────────────────────────────────────────────╯
+  ? for shortcuts
+";
+
+fn stall_round(
+    p: &Project,
+    screen: &Mutex<String>,
+    scans: &mut HashMap<String, i64>,
+    now: i64,
+) -> Vec<String> {
+    let agents = p.ledger.list_agents().unwrap();
+    let live: HashMap<String, String> = agents
+        .iter()
+        .map(|a| (a.id.clone(), "working".to_string()))
+        .collect();
+    let read = |_: &str| Some(screen.lock().unwrap().clone());
+    // quiet 0: the hooks count as quiet at once (production: 20 s).
+    tick_with(p, &read, &agents, &live, scans, now, 0)
+}
+
+#[test]
+fn panescan_stalled_working_agent_with_stacked_prompts_is_needs_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = setup(dir.path());
+    // Two parallel PreToolUse with ids, no Notification: the state stays
+    // working (the dogfood bug), candi says working too.
+    for (id, cmd) in [
+        ("toolu_a", "cargo clean -p jg-cli"),
+        ("toolu_b", "rm -rf dist"),
+    ] {
+        let sig = jg_hook::harness::state::from_event(
+            HookEvent::PreTool,
+            &json!({"tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": cmd}}),
+        );
+        p.ledger.record_agent_signal("a2", &sig).unwrap();
+    }
+    assert_eq!(state(&p).state, AgentState::Working);
+    let now = crate::style::now();
+    let mut scans = HashMap::new();
+    // Output with a numbered list is no prompt.
+    let screen = Mutex::new(WORKING_SCREEN.to_string());
+    stall_round(&p, &screen, &mut scans, now);
+    assert_eq!(state(&p).state, AgentState::Working);
+    // Read at most once per STALL_SCAN_SECS: the prompt shows, but the next
+    // read is not due yet.
+    *screen.lock().unwrap() = STACKED_PROMPT.to_string();
+    stall_round(&p, &screen, &mut scans, now + STALL_SCAN_SECS - 1);
+    assert_eq!(state(&p).state, AgentState::Working);
+    let log = stall_round(&p, &screen, &mut scans, now + STALL_SCAN_SECS);
+    assert!(log.iter().any(|l| l.contains("did not report")), "{log:?}");
+    let s = state(&p);
+    assert_eq!(s.state, AgentState::NeedsInput);
+    assert_eq!(s.detail.kind.as_deref(), Some("permission"));
+    assert_eq!(s.detail.text.as_deref(), Some("Do you want to proceed?"));
+    assert_eq!(s.detail.options_source.as_deref(), Some("pane"));
+    assert_eq!(s.detail.answer_keys, ["1", "2", "3"]);
+}
+
+#[test]
+fn panescan_tracked_prompt_gone_from_the_pane_resumes_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = setup(dir.path());
+    let sig = jg_hook::harness::state::from_event(
+        HookEvent::PreTool,
+        &json!({"tool_name": "Bash", "tool_use_id": "toolu_a",
+                "tool_input": {"command": "cargo clean -p jg-cli"}}),
+    );
+    p.ledger.record_agent_signal("a2", &sig).unwrap();
+    let n = from_notification(
+        "claude",
+        &json!({"message": "Claude needs your permission to use Bash",
+                "notification_type": "permission_prompt"}),
+    )
+    .unwrap();
+    p.ledger.record_agent_signal("a2", &n).unwrap();
+    assert_eq!(state(&p).detail.pending, Some(1));
+    let mut scans = HashMap::new();
+    let screen = Mutex::new(BASH_PROMPT.to_string());
+    stall_round(&p, &screen, &mut scans, crate::style::now());
+    assert_eq!(state(&p).state, AgentState::NeedsInput);
+    // Answered (the call runs, its PostToolUse not in yet): no prompt.
+    *screen.lock().unwrap() = WORKING_SCREEN.to_string();
+    stall_round(&p, &screen, &mut scans, crate::style::now());
+    assert_eq!(state(&p).state, AgentState::Working);
 }

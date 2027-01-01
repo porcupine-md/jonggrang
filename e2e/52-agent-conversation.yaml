@@ -30,6 +30,10 @@
 #   a synthetic 4-row Bash prompt) and reports the four options with
 #   options_source pane → idle (Stop), in team_status and as pushed
 #   `agent.state` events.
+# - stacked prompts: two parallel PreToolUse with tool_use_ids, the
+#   permission Notification, then a third call's late PreToolUse: still
+#   needs_input with pending 3 (it used to flip to working); each answered
+#   call's PostToolUse takes one off, the last one → working.
 # - a startup dialog: the trust-folder dialog on worker-1's pane →
 #   needs_input kind trust_folder with its options; blanked → idle.
 # - prompt queue: agent_prompt to the working agent queues (queued_id,
@@ -240,6 +244,31 @@ steps:
       EOF
     expect: '(?s)>>> 3 events_wait\n.*"kind": "agent.transcript".*<<< 3 ok'
     timeout: 60
+
+  # ---- stacked permission prompts (parallel tool calls) ----------------------------------
+  - name: parallel tool calls stack their permission prompts - a late PreToolUse keeps needs_input (pending 3), each answered call's PostToolUse takes one off
+    run: |
+      H="JG_AGENT=$WID JG_ROLE=worker jonggrang hook --agent claude"
+      $OP --push --out "$E2E_SANDBOX/sp" -- $SRV --mode read-only <<EOF
+      @subscribe {"subscription": "stack", "kinds": ["agent"]}
+      @sh printf '%s' '{"hook_event_name":"UserPromptSubmit","session_id":"$SID","cwd":"$E2E_ROOT","prompt":"go"}' | $H prompt_submit; for c in a b; do printf '%s' '{"hook_event_name":"PreToolUse","session_id":"$SID","cwd":"$E2E_ROOT","tool_name":"Bash","tool_use_id":"toolu_'\$c'","tool_input":{"command":"rm -rf dist-'\$c'-$E2E_ID"}}' | $H pre_tool >/dev/null; done
+      @sh printf '%s' '{"hook_event_name":"Notification","session_id":"$SID","cwd":"$E2E_ROOT","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}' | $H notification
+      @await "pending": 2.*"state": "needs_input"
+      @sh printf '%s' '{"hook_event_name":"PreToolUse","session_id":"$SID","cwd":"$E2E_ROOT","tool_name":"Bash","tool_use_id":"toolu_c","tool_input":{"command":"git push"}}' | $H pre_tool >/dev/null
+      @await "pending": 3.*"state": "needs_input"
+      @sh printf '%s' '{"hook_event_name":"PostToolUse","session_id":"$SID","cwd":"$E2E_ROOT","tool_name":"Bash","tool_use_id":"toolu_a","tool_response":{}}' | $H post_tool >/dev/null
+      @await "pending": 2.*"target": "rm -rf dist-b-
+      @sh for c in b c; do printf '%s' '{"hook_event_name":"PostToolUse","session_id":"$SID","cwd":"$E2E_ROOT","tool_name":"Bash","tool_use_id":"toolu_'\$c'","tool_response":{}}' | $H post_tool >/dev/null; done
+      @await "from": "needs_input", .*"state": "working"
+      @sh printf '%s' '{"hook_event_name":"Stop","session_id":"$SID","cwd":"$E2E_ROOT","last_assistant_message":"ok"}' | $H stop
+      @await "state": "idle"
+      EOF
+    expect: '(?s)<<< 1 ok.*<<< 4 ok.*<<< 6 ok.*<<< 8 ok.*<<< 10 ok.*<<< 12 ok'
+    not_expect: '<<< \d+ error'
+    timeout: 120
+  - name: the stacked prompt names the oldest call first
+    run: cat "$E2E_SANDBOX/sp/4-await.txt"
+    expect: '"kind": "permission".*"pending": 2.*"target": "rm -rf dist-a-${E2E_ID}", "text": "Claude needs your permission to use Bash", "tool": "Bash"'
 
   # ---- a startup dialog on the pane -------------------------------------------------------
   - name: the trust-folder dialog on worker-1's pane - the board reports needs_input trust_folder, then idle once it is gone

@@ -240,6 +240,7 @@ fn team_status_carries_agent_state_and_the_question() {
             .collect(),
             options_source: Some("pane".into()),
             dialog: None,
+            pending: None,
         },
     )
     .unwrap();

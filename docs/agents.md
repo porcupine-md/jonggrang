@@ -100,6 +100,7 @@ client what the question is and how to answer it:
 | `options` | `[{key, label}]`: the answers the prompt offers, as its rows show them (Claude Code's Bash prompt: `1` Yes, `2` Yes and don't ask again …, `3` Yes and switch to auto mode, `4` No …). Empty for a free-form question |
 | `options_source` | `pane` (read from the agent's pane) or `fallback` (the harness's usual keys: Claude Code's `1`/`2`/`3`, until the pane has been read) |
 | `dialog` | `trust`, `bypass` or `mcp` for a startup dialog found on the pane, else `null` |
+| `pending` | for a permission prompt whose tool calls the hooks name (`tool_use_id`): how many calls wait on an answer, at least 1 (parallel tool calls stack their prompts; the harness shows one at a time). Absent otherwise. Carried in the `agent.state` event's `detail` |
 | `answer_keys` | deprecated: the keys of `options`, for older clients |
 
 To answer, type an option's `key` into the agent
@@ -121,6 +122,38 @@ How it is filled in:
   `question`) and `dialog`. Once the dialog is gone, the agent is `idle`
   again. A state the hooks reported in the last 20 seconds is never
   replaced by a dialog on screen.
+- A stalled agent: `working` with no hook activity for 20 seconds (a
+  prompt whose notification never came). The board reads its pane, at
+  most once per agent every 10 seconds; a permission prompt or question
+  at the bottom of the pane (a numbered menu from `1.` with the `❯`
+  cursor on a row, a question ending in `?` just above it, below it only
+  a key hint) makes it `needs_input` with `options_source: "pane"`. Output
+  that merely contains a numbered list does not count.
+
+### Stacked prompts (parallel tool calls)
+
+A Claude turn can make several tool calls at once. Each runs its
+`PreToolUse` hook, and each call that needs permission gets its own
+prompt, shown one after the other. When the hook payloads name their call
+(`tool_use_id`; Claude Code and Codex send it, Pi sends `tool_call_id`),
+the ledger keeps the calls in flight and:
+
+- a permission prompt waits on the calls that started at most 10 seconds
+  before it (and on those it already waited on): `pending` counts them,
+  `tool` and `target` name the oldest one whose tool the notification
+  names;
+- another call's `PreToolUse` while the prompt waits does not answer it:
+  it is one more pending prompt;
+- a waited-on call's `PostToolUse` (its prompt was answered and it ran)
+  takes one off, with `tool`/`target` moving to the next one; the last one
+  ends the prompt (`working`). A call's own `PreToolUse` again, a new
+  prompt, a `Stop` or a restart end it at once;
+- a `PostToolUse` of a call the prompt does not wait on changes nothing;
+- the board reads the pane of an agent waiting on such a prompt: no
+  prompt on screen any more means it was answered (`working`), once the
+  prompt is 20 seconds old.
+
+Without call ids every tool hook answers a pending prompt, as before.
 
 ## Activity line (`last_tool`)
 

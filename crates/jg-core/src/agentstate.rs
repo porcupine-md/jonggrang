@@ -48,6 +48,15 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              tool TEXT NOT NULL,
              target TEXT,
              at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS agent_call (
+             agent TEXT NOT NULL,
+             call TEXT NOT NULL,
+             tool TEXT,
+             target TEXT,
+             at INTEGER NOT NULL,
+             prompt INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (agent, call)
          );",
     )?;
     let cols: Vec<String> = conn
@@ -228,6 +237,12 @@ pub struct StateDetail {
     /// the board sets and clears these, not the hooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<String>,
+    /// While needs_input with a permission prompt: how many tool calls wait
+    /// on a permission answer (parallel tool calls stack their prompts;
+    /// the harness shows them one at a time). `None` when the hooks name
+    /// no tool call ids (see [`SqliteLedger::record_agent_signal`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<u32>,
 }
 
 impl StateDetail {
@@ -266,8 +281,81 @@ impl StateDetail {
 }
 
 /// How recent the agent's last PreToolUse must be to name the tool a
-/// permission prompt is about (seconds).
+/// permission prompt is about (seconds). Calls in flight longer are
+/// forgotten.
 pub const PENDING_TOOL_SECS: i64 = 600;
+
+/// A permission prompt covers the calls in flight that started at most
+/// this long before it (seconds): the harness asks right after the
+/// PreToolUse. Older calls in flight are running, not asking.
+pub const PROMPT_CALL_SECS: i64 = 10;
+
+/// A tool call in flight (PreToolUse without its PostToolUse yet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Call {
+    call: String,
+    tool: Option<String>,
+    target: Option<String>,
+}
+
+/// `agent`'s calls a permission prompt waits on, oldest first.
+fn tx_prompted(tx: &Transaction, agent: &str) -> Result<Vec<Call>> {
+    let mut st = tx
+        .prepare(
+            "SELECT call, tool, target FROM agent_call WHERE agent = ?1 AND prompt = 1 \
+             ORDER BY at, rowid",
+        )
+        .ctx("prompted calls")?;
+    let rows = st
+        .query_map([agent], |r| {
+            Ok(Call {
+                call: r.get(0)?,
+                tool: r.get(1)?,
+                target: r.get(2)?,
+            })
+        })
+        .ctx("prompted calls")?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.ctx("prompted calls")?);
+    }
+    Ok(out)
+}
+
+fn tx_forget_calls(tx: &Transaction, agent: &str) -> Result<()> {
+    tx.execute("DELETE FROM agent_call WHERE agent = ?1", [agent])
+        .ctx("forget calls")?;
+    Ok(())
+}
+
+/// Whether `cur` is a permission prompt the hooks reported (not a
+/// startup dialog or a free-form question).
+fn asks_permission(cur: Option<&AgentStateRow>) -> bool {
+    cur.is_some_and(|c| {
+        c.state == AgentState::NeedsInput
+            && c.detail.kind.as_deref() == Some("permission")
+            && c.detail.dialog.is_none()
+    })
+}
+
+/// `d` about the calls a prompt waits on: how many, and the tool and target
+/// of the one it asks about: the oldest whose tool is `named` (the tool
+/// the notification names), else the oldest when none is named.
+fn about_calls(mut d: StateDetail, prompted: &[Call], named: Option<&str>) -> StateDetail {
+    if prompted.is_empty() {
+        return d;
+    }
+    d.pending = Some(prompted.len() as u32);
+    let pick = match named {
+        Some(n) => prompted.iter().find(|c| c.tool.as_deref() == Some(n)),
+        None => prompted.first(),
+    };
+    if let Some(c) = pick.filter(|c| c.tool.is_some()) {
+        d.tool = c.tool.clone();
+        d.target = c.target.clone();
+    }
+    d
+}
 
 /// One agent's state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,8 +386,11 @@ pub fn next_state(
     blocked: Option<Option<String>>,
 ) -> Option<(AgentState, StateDetail)> {
     match sig {
-        // A prompt or tool call answers any pending question.
-        Signal::Working => Some((AgentState::Working, StateDetail::default())),
+        // A prompt or tool call answers any pending question (a tool call
+        // with an id is refined by the ledger: parallel calls' prompts).
+        Signal::Working | Signal::Tool { .. } => {
+            Some((AgentState::Working, StateDetail::default()))
+        }
         Signal::Started => Some((AgentState::Idle, StateDetail::default())),
         Signal::Stopped { message } => Some(match (blocked, message) {
             (Some(note), _) => (
@@ -437,6 +528,31 @@ impl SqliteLedger {
     /// Fold one hook signal into `who`'s state (id, name or alias).
     /// Unchanged: one read, no write. Unknown agent: nothing (`Ok(None)`).
     pub fn record_agent_signal(&self, who: &str, sig: &Signal) -> Result<Option<AgentStateRow>> {
+        if let Signal::Tool {
+            start,
+            call,
+            tool,
+            target,
+        } = sig
+        {
+            return self.record_tool_call(who, *start, call, tool.as_deref(), target.as_deref());
+        }
+        // A prompt, a stop or a (re)start ends every call in flight.
+        let ends_calls = matches!(
+            sig,
+            Signal::Working | Signal::Started | Signal::Stopped { .. }
+        );
+        let permission = matches!(
+            sig,
+            Signal::Prompt {
+                kind: PromptKind::Permission,
+                ..
+            }
+        );
+        let named = match sig {
+            Signal::Prompt { tool, .. } => tool.as_deref(),
+            _ => None,
+        };
         let needs_task = matches!(sig, Signal::Stopped { .. });
         let probe = self.read(|tx| {
             let Some(a) = tx_find_agent(tx, who)? else {
@@ -448,43 +564,154 @@ impl SqliteLedger {
             } else {
                 None
             };
-            Ok(Some((a.id, cur, blocked)))
+            let calls: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM agent_call WHERE agent = ?1",
+                    [&a.id],
+                    |r| r.get(0),
+                )
+                .ctx("agent calls")?;
+            Ok(Some((a.id, cur, blocked, calls > 0)))
         })?;
-        let Some((id, cur, blocked)) = probe else {
+        let Some((id, cur, blocked, has_calls)) = probe else {
             return Ok(None);
         };
         let Some((state, mut detail)) = next_state(cur.as_ref().map(|c| c.state), sig, blocked)
         else {
             return Ok(None);
         };
-        if let Signal::Prompt {
-            kind: PromptKind::Permission,
-            ..
-        } = sig
-        {
+        if permission {
             self.fill_pending_tool(&id, &mut detail)?;
-            // The same question again (a repeated notification): keep the
-            // options the board already read from the pane.
-            if let Some(c) = cur.as_ref().filter(|c| {
-                c.state == AgentState::NeedsInput
-                    && c.detail.options_source.as_deref()
-                        == Some(jg_hook::harness::state::OPTIONS_PANE)
-                    && c.detail.tool == detail.tool
-                    && c.detail.target == detail.target
-                    && c.detail.text == detail.text
-            }) {
-                detail = detail.with_pane_options(c.detail.options.clone());
-            }
         }
-        if cur
+        let unchanged = cur
             .as_ref()
-            .is_some_and(|c| c.state == state && c.detail == detail)
-        {
+            .is_some_and(|c| c.state == state && c.detail == detail);
+        if unchanged && !(has_calls && (ends_calls || permission)) {
             return Ok(None);
         }
         self.write(|tx| {
             let cur = tx_row(tx, &id)?;
+            if ends_calls {
+                tx_forget_calls(tx, &id)?;
+            }
+            if permission {
+                // The prompt waits on the calls that just started (parallel
+                // calls stack their prompts), and on those it already did.
+                tx.execute(
+                    "UPDATE agent_call SET prompt = 1 WHERE agent = ?1 AND at >= ?2",
+                    params![id, now() - PROMPT_CALL_SECS],
+                )
+                .ctx("prompted calls")?;
+                detail = about_calls(detail, &tx_prompted(tx, &id)?, named);
+                // The same question again (a repeated notification): keep
+                // the options the board already read from the pane.
+                if let Some(c) = cur.as_ref().filter(|c| {
+                    c.state == AgentState::NeedsInput
+                        && c.detail.options_source.as_deref()
+                            == Some(jg_hook::harness::state::OPTIONS_PANE)
+                        && c.detail.tool == detail.tool
+                        && c.detail.target == detail.target
+                        && c.detail.text == detail.text
+                }) {
+                    detail = detail.with_pane_options(c.detail.options.clone());
+                }
+            }
             tx_put(tx, &id, cur.as_ref(), state, detail)
+        })
+    }
+
+    /// A tool hook that names its call (`Signal::Tool`). Without a pending
+    /// permission prompt it means `working`, as any tool hook. While one
+    /// waits on tracked calls, it does not answer it unless it is one of
+    /// them: another call's PreToolUse (a parallel call) adds one more
+    /// pending prompt; a waited-on call's PostToolUse (its prompt was
+    /// answered) removes it, and the last one ends the prompt. A call's
+    /// own PreToolUse again answers the prompt outright.
+    fn record_tool_call(
+        &self,
+        who: &str,
+        start: bool,
+        call: &str,
+        tool: Option<&str>,
+        target: Option<&str>,
+    ) -> Result<Option<AgentStateRow>> {
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let id = a.id;
+            let cur = tx_row(tx, &id)?;
+            let t = now();
+            tx.execute(
+                "DELETE FROM agent_call WHERE agent = ?1 AND at < ?2",
+                params![id, t - PENDING_TOOL_SECS],
+            )
+            .ctx("expire calls")?;
+            let prompted = if asks_permission(cur.as_ref()) {
+                tx_prompted(tx, &id)?
+            } else {
+                Vec::new()
+            };
+            let waited = prompted.iter().any(|c| c.call == call);
+            let working = |tx: &Transaction| {
+                if !prompted.is_empty() {
+                    tx.execute("UPDATE agent_call SET prompt = 0 WHERE agent = ?1", [&id])
+                        .ctx("answered calls")?;
+                }
+                tx_put(
+                    tx,
+                    &id,
+                    cur.as_ref(),
+                    AgentState::Working,
+                    StateDetail::default(),
+                )
+            };
+            if start {
+                let stack = !prompted.is_empty() && !waited;
+                tx.execute(
+                    "INSERT INTO agent_call (agent, call, tool, target, at, prompt) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT(agent, call) DO UPDATE SET tool = ?3, target = ?4, at = ?5",
+                    params![id, call, tool, target, t, stack as i64],
+                )
+                .ctx("record call")?;
+                if !stack {
+                    return working(tx);
+                }
+                let Some(c) = cur.as_ref() else {
+                    return Ok(None);
+                };
+                let detail = about_calls(
+                    c.detail.clone(),
+                    &tx_prompted(tx, &id)?,
+                    c.detail.tool.as_deref(),
+                );
+                return tx_put(tx, &id, cur.as_ref(), AgentState::NeedsInput, detail);
+            }
+            tx.execute(
+                "DELETE FROM agent_call WHERE agent = ?1 AND call = ?2",
+                params![id, call],
+            )
+            .ctx("end call")?;
+            if prompted.is_empty() {
+                return working(tx);
+            }
+            if !waited {
+                // Another call finished: the prompt still waits.
+                return Ok(None);
+            }
+            let rest = tx_prompted(tx, &id)?;
+            if rest.is_empty() {
+                return working(tx);
+            }
+            let Some(c) = cur.as_ref() else {
+                return Ok(None);
+            };
+            let mut detail = c.detail.clone();
+            detail.tool = None;
+            detail.target = None;
+            let detail = about_calls(detail, &rest, None);
+            tx_put(tx, &id, cur.as_ref(), AgentState::NeedsInput, detail)
         })
     }
 
@@ -820,6 +1047,82 @@ impl SqliteLedger {
         })
     }
 
+    /// Unix seconds of `who`'s latest hook activity the ledger saw: the
+    /// start of its state, its latest tool call (`last_tool`, the calls in
+    /// flight, the pending PreToolUse). `None` for an unknown agent or
+    /// one no hook reported.
+    pub fn agent_hook_at(&self, who: &str) -> Result<Option<i64>> {
+        self.read(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let Some(row) = tx_row(tx, &a.id)? else {
+                return Ok(None);
+            };
+            let calls: Option<i64> = tx
+                .query_row(
+                    "SELECT MAX(at) FROM (SELECT at FROM agent_call WHERE agent = ?1 \
+                     UNION ALL SELECT at FROM agent_tool WHERE agent = ?1)",
+                    [&a.id],
+                    |r| r.get(0),
+                )
+                .ctx("agent hook time")?;
+            let tool = tx_last_tool(tx, &a.id)?.map(|t| t.at);
+            Ok([Some(row.since), calls, tool].into_iter().flatten().max())
+        })
+    }
+
+    /// The board's stalled-agent fallback read `who`'s pane. `Some`: a
+    /// permission prompt or question is on screen while the agent is
+    /// `working` and no hook reported anything for `quiet_secs`: it is
+    /// `needs_input` with that detail. `None`: no prompt is on screen while
+    /// the agent waits on a permission prompt whose calls the hooks track
+    /// (`pending`), reported at least `quiet_secs` ago: it was answered
+    /// (or it ran without asking), back to `working`. Anything else: nothing.
+    pub fn set_screen_prompt(
+        &self,
+        who: &str,
+        found: Option<StateDetail>,
+        quiet_secs: i64,
+    ) -> Result<Option<AgentStateRow>> {
+        let hook_at = self.agent_hook_at(who)?;
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let Some(cur) = tx_row(tx, &a.id)? else {
+                return Ok(None);
+            };
+            let t = now();
+            match found {
+                Some(d) => {
+                    let quiet = hook_at.is_none_or(|h| t - h >= quiet_secs);
+                    if cur.state != AgentState::Working || !quiet {
+                        return Ok(None);
+                    }
+                    tx_put(tx, &a.id, Some(&cur), AgentState::NeedsInput, d)
+                }
+                None => {
+                    if !asks_permission(Some(&cur))
+                        || cur.detail.pending.is_none()
+                        || t - cur.since < quiet_secs
+                    {
+                        return Ok(None);
+                    }
+                    tx.execute("UPDATE agent_call SET prompt = 0 WHERE agent = ?1", [&a.id])
+                        .ctx("answered calls")?;
+                    tx_put(
+                        tx,
+                        &a.id,
+                        Some(&cur),
+                        AgentState::Working,
+                        StateDetail::default(),
+                    )
+                }
+            }
+        })
+    }
+
     /// Set `who`'s state directly (e.g. `blocked` from `task_block`).
     pub fn set_agent_state(
         &self,
@@ -983,6 +1286,144 @@ mod tests {
     fn edit_payload(path: &str) -> serde_json::Value {
         json!({"tool_name": "Edit", "tool_input": {"file_path": path,
                "old_string": "a", "new_string": "b\nc"}})
+    }
+
+    fn pre(call: &str, cmd: &str) -> Signal {
+        jg_hook::harness::state::from_event(
+            HookEvent::PreTool,
+            &json!({"tool_name": "Bash", "tool_use_id": call, "tool_input": {"command": cmd}}),
+        )
+    }
+
+    fn post(call: &str) -> Signal {
+        jg_hook::harness::state::from_event(
+            HookEvent::PostTool,
+            &json!({"tool_name": "Bash", "tool_use_id": call}),
+        )
+    }
+
+    fn notification() -> Signal {
+        jg_hook::harness::state::from_notification(
+            "claude",
+            &json!({"message": "Claude needs your permission to use Bash",
+                    "notification_type": "permission_prompt"}),
+        )
+        .unwrap()
+    }
+
+    fn cur(l: &SqliteLedger) -> AgentStateRow {
+        l.agent_state("w1").unwrap().unwrap()
+    }
+
+    #[test]
+    fn agent_parallel_calls_stack_their_permission_prompts() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        // Two parallel tool calls, then the permission notification.
+        l.record_agent_signal("w1", &pre("toolu_a", "cargo clean"))
+            .unwrap();
+        l.record_agent_signal("w1", &pre("toolu_b", "rm -rf dist"))
+            .unwrap();
+        l.record_agent_signal("w1", &notification()).unwrap();
+        let s = cur(&l);
+        assert_eq!(s.state, AgentState::NeedsInput);
+        assert_eq!(s.detail.pending, Some(2));
+        assert_eq!(s.detail.tool.as_deref(), Some("Bash"));
+        assert_eq!(
+            s.detail.target.as_deref(),
+            Some("cargo clean"),
+            "oldest call"
+        );
+        // A third parallel call's PreToolUse after the notification (the
+        // bug: it used to clear needs_input) stacks one more.
+        l.record_agent_signal("w1", &pre("toolu_c", "git push"))
+            .unwrap();
+        let s = cur(&l);
+        assert_eq!(s.state, AgentState::NeedsInput);
+        assert_eq!(s.detail.pending, Some(3));
+        // The first prompt answered: its call runs and ends.
+        l.record_agent_signal("w1", &post("toolu_a")).unwrap();
+        let s = cur(&l);
+        assert_eq!(s.state, AgentState::NeedsInput);
+        assert_eq!(s.detail.pending, Some(2));
+        assert_eq!(s.detail.target.as_deref(), Some("rm -rf dist"));
+        // A PostToolUse of a call nobody asked about changes nothing.
+        let before = cur(&l);
+        l.record_agent_signal("w1", &post("toolu_zz")).unwrap();
+        assert_eq!(cur(&l), before);
+        l.record_agent_signal("w1", &post("toolu_b")).unwrap();
+        assert_eq!(cur(&l).detail.pending, Some(1));
+        l.record_agent_signal("w1", &post("toolu_c")).unwrap();
+        let s = cur(&l);
+        assert_eq!(s.state, AgentState::Working);
+        assert_eq!(s.detail, StateDetail::default());
+        // The next calls run without a prompt: plain working.
+        l.record_agent_signal("w1", &pre("toolu_d", "ls")).unwrap();
+        assert_eq!(cur(&l).state, AgentState::Working);
+    }
+
+    #[test]
+    fn agent_prompt_answered_by_its_own_call_or_a_new_turn() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &pre("toolu_a", "cargo clean"))
+            .unwrap();
+        l.record_agent_signal("w1", &notification()).unwrap();
+        assert_eq!(cur(&l).detail.pending, Some(1));
+        // The answered call's own PreToolUse again answers it.
+        l.record_agent_signal("w1", &pre("toolu_a", "cargo clean"))
+            .unwrap();
+        assert_eq!(cur(&l).state, AgentState::Working);
+        // A prompt, then the user types instead (denied): a new turn ends
+        // every call, so a later call is plain working.
+        l.record_agent_signal("w1", &pre("toolu_b", "rm x"))
+            .unwrap();
+        l.record_agent_signal("w1", &notification()).unwrap();
+        assert_eq!(cur(&l).state, AgentState::NeedsInput);
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        assert_eq!(cur(&l).state, AgentState::Working);
+        l.record_agent_signal("w1", &pre("toolu_c", "ls")).unwrap();
+        l.record_agent_signal("w1", &post("toolu_b")).unwrap();
+        assert_eq!(cur(&l).state, AgentState::Working);
+        // A prompt submitted while a tracked prompt waits answers it.
+        l.record_agent_signal("w1", &notification()).unwrap();
+        let s = cur(&l);
+        assert_eq!(s.state, AgentState::NeedsInput);
+        assert_eq!(s.detail.pending, Some(1), "toolu_c is still in flight");
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        assert_eq!(cur(&l).state, AgentState::Working);
+    }
+
+    #[test]
+    fn agent_screen_prompt_for_a_stalled_agent_and_its_resume() {
+        let (_d, l) = ledger("w1");
+        l.record_agent_signal("w1", &pre("toolu_a", "cargo clean"))
+            .unwrap();
+        let d = StateDetail::question(
+            "permission",
+            "Do you want to proceed?",
+            vec![PromptOption::new("1", "Yes"), PromptOption::new("2", "No")],
+            Some(jg_hook::harness::state::OPTIONS_PANE),
+        );
+        // Hooks reported just now: the screen does not override them.
+        assert!(l
+            .set_screen_prompt("w1", Some(d.clone()), 20)
+            .unwrap()
+            .is_none());
+        // Quiet long enough (quiet_secs 0 here): needs_input from the pane.
+        let r = l
+            .set_screen_prompt("w1", Some(d.clone()), 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.state, AgentState::NeedsInput);
+        assert_eq!(r.detail.options_source.as_deref(), Some("pane"));
+        assert!(l.agent_hook_at("w1").unwrap().is_some());
+        // Only a tracked prompt (pending) resumes when it leaves the screen.
+        assert!(l.set_screen_prompt("w1", None, 0).unwrap().is_none());
+        l.record_agent_signal("w1", &notification()).unwrap();
+        assert_eq!(cur(&l).detail.pending, Some(1));
+        assert!(l.set_screen_prompt("w1", None, 3600).unwrap().is_none());
+        let r = l.set_screen_prompt("w1", None, 0).unwrap().unwrap();
+        assert_eq!(r.state, AgentState::Working);
     }
 
     #[test]

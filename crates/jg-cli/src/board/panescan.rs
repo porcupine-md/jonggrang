@@ -11,11 +11,22 @@
 //!   `.mcp.json` server. Found on the pane it is `needs_input` with `kind`
 //!   `trust_folder` (or `question`) and `dialog`; gone again, the agent is
 //!   back to `idle`.
+//! - A stalled agent: `working` with no hook activity for
+//!   [`HOOK_FRESH_SECS`] (a permission prompt whose notification never
+//!   came, or was overwritten by a parallel tool call's hook). Its pane is
+//!   read at most once per [`STALL_SCAN_SECS`]; a prompt on screen
+//!   ([`screen_prompt`]) makes it `needs_input` with `options_source`
+//!   `pane`.
+//! - A permission prompt whose tool calls the hooks track (`pending`) and
+//!   that is no longer on screen was answered: back to `working`.
 use crate::project::Project;
 use jg_core::agentstate::{AgentState, AgentStateRow, StateDetail};
-use jg_hook::harness::state::{screen_dialog, screen_options, PromptOption, OPTIONS_PANE};
+use jg_hook::harness::state::{
+    screen_dialog, screen_menu_at_bottom, screen_options, screen_prompt, PromptOption, OPTIONS_PANE,
+};
 use jg_proto::*;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// Lines read from the bottom of a pane.
 pub const READ_LINES: usize = 40;
@@ -23,6 +34,12 @@ pub const READ_LINES: usize = 40;
 /// A hook state this recent is not replaced by a dialog on the pane
 /// (seconds): the hooks know better than a screen scrape.
 pub const HOOK_FRESH_SECS: i64 = 20;
+
+/// Least time between two stalled-agent reads of one pane (seconds).
+pub const STALL_SCAN_SECS: i64 = 10;
+
+/// When each stalled agent's pane was last read (agent id → unix seconds).
+static STALL_SCANS: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
 
 /// What a pane read changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +50,10 @@ pub enum Action {
     Dialog(StateDetail),
     /// The startup dialog reported earlier is gone.
     Clear,
+    /// A stalled `working` agent shows a permission prompt or question.
+    Prompt(StateDetail),
+    /// The tracked permission prompt is no longer on screen.
+    Resume,
 }
 
 /// Whether the round reads `a`'s pane: no hook has reported it yet, it
@@ -49,6 +70,21 @@ pub fn should_scan(a: &AgentInfo, state: Option<&AgentStateRow>, live: Option<&s
     }
 }
 
+/// Whether a `working` agent looks stalled: no hook activity for
+/// `quiet` seconds ([`HOOK_FRESH_SECS`]) and its pane not read in the last
+/// [`STALL_SCAN_SECS`] (`last_scan`).
+pub fn stalled(
+    state: Option<&AgentStateRow>,
+    hook_at: Option<i64>,
+    last_scan: Option<i64>,
+    now: i64,
+    quiet: i64,
+) -> bool {
+    state.is_some_and(|s| s.state == AgentState::Working)
+        && hook_at.is_some_and(|h| now - h >= quiet)
+        && last_scan.is_none_or(|l| now - l >= STALL_SCAN_SECS)
+}
+
 /// What `screen` means for an agent in `state`.
 pub fn decide(state: Option<&AgentStateRow>, screen: &str) -> Option<Action> {
     if let Some(d) = screen_dialog(screen) {
@@ -59,9 +95,26 @@ pub fn decide(state: Option<&AgentStateRow>, screen: &str) -> Option<Action> {
         }
         return Some(Action::Dialog(detail));
     }
+    if state.is_some_and(|s| s.state == AgentState::Working) {
+        let p = screen_prompt(screen)?;
+        return Some(Action::Prompt(StateDetail::question(
+            p.kind,
+            &p.text,
+            p.options,
+            Some(OPTIONS_PANE),
+        )));
+    }
     let s = state.filter(|s| s.state == AgentState::NeedsInput)?;
     if s.detail.dialog.is_some() {
         return Some(Action::Clear);
+    }
+    // A tracked permission prompt gone from the screen: answered.
+    if s.detail.pending.is_some()
+        && s.detail.kind.as_deref() == Some("permission")
+        && screen_prompt(screen).is_none()
+        && !screen_menu_at_bottom(screen)
+    {
+        return Some(Action::Resume);
     }
     let options = screen_options(screen);
     (!options.is_empty() && options != s.detail.options).then_some(Action::Options(options))
@@ -75,11 +128,49 @@ pub fn tick(
     agents: &[AgentInfo],
     live: &HashMap<String, String>,
 ) -> Vec<String> {
+    let mut guard = STALL_SCANS.lock().unwrap_or_else(|e| e.into_inner());
+    let scans = guard.get_or_insert_with(HashMap::new);
+    tick_with(
+        p,
+        read,
+        agents,
+        live,
+        scans,
+        crate::style::now(),
+        HOOK_FRESH_SECS,
+    )
+}
+
+/// [`tick`] with the stalled-agent scan times (`scans`), the time and the
+/// hook quiet time ([`HOOK_FRESH_SECS`]) given.
+pub fn tick_with(
+    p: &Project,
+    read: &dyn Fn(&str) -> Option<String>,
+    agents: &[AgentInfo],
+    live: &HashMap<String, String>,
+    scans: &mut HashMap<String, i64>,
+    now: i64,
+    quiet: i64,
+) -> Vec<String> {
     let mut log = Vec::new();
+    scans.retain(|id, _| agents.iter().any(|a| &a.id == id));
     for a in agents {
         let state = p.ledger.agent_state(&a.id).ok().flatten();
-        if !should_scan(a, state.as_ref(), live.get(&a.id).map(String::as_str)) {
+        let scan = should_scan(a, state.as_ref(), live.get(&a.id).map(String::as_str));
+        let stall = !scan
+            && a.status != "gone"
+            && stalled(
+                state.as_ref(),
+                p.ledger.agent_hook_at(&a.id).ok().flatten(),
+                scans.get(&a.id).copied(),
+                now,
+                quiet,
+            );
+        if !scan && !stall {
             continue;
+        }
+        if stall {
+            scans.insert(a.id.clone(), now);
         }
         let Some(pane) = a.pane_id.as_deref() else {
             continue;
@@ -99,6 +190,17 @@ pub fn tick(
                 r
             }
             Some(Action::Clear) => p.ledger.set_screen_dialog(&a.id, None, HOOK_FRESH_SECS),
+            Some(Action::Prompt(d)) => {
+                let r = p.ledger.set_screen_prompt(&a.id, Some(d), quiet);
+                if matches!(r, Ok(Some(_))) {
+                    log.push(format!(
+                        "{}: waits on a prompt its hooks did not report (pane scan)",
+                        a.name
+                    ));
+                }
+                r
+            }
+            Some(Action::Resume) => p.ledger.set_screen_prompt(&a.id, None, quiet),
         };
         if let Err(e) = r {
             log.push(format!("pane scan of {}: {e}", a.name));

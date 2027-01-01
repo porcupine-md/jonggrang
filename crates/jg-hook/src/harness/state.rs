@@ -64,6 +64,18 @@ pub const OPTIONS_FALLBACK: &str = "fallback";
 pub enum Signal {
     /// A prompt or tool call is in flight (answers any pending question).
     Working,
+    /// A tool call whose hook names it (`tool_use_id`): PreToolUse
+    /// (`start`) or PostToolUse. The ledger tracks the calls in flight, so
+    /// a parallel call's PreToolUse does not answer a permission prompt
+    /// for another call (docs/agents.md "Stacked prompts"). A tool hook
+    /// without an id is [`Signal::Working`].
+    Tool {
+        start: bool,
+        call: String,
+        /// The tool and its target (PreToolUse only), as [`pending_tool`].
+        tool: Option<String>,
+        target: Option<String>,
+    },
     /// The turn ended. `message`: the last assistant message, when known.
     Stopped { message: Option<String> },
     /// The session (re)started and waits for its first prompt.
@@ -118,12 +130,39 @@ pub const TARGET_MAX_CHARS: usize = 200;
 /// The signal of a universal hook event (`pre_tool`, `stop` …).
 pub fn from_event(event: HookEvent, raw: &Value) -> Signal {
     match event {
-        HookEvent::PreTool | HookEvent::PostTool | HookEvent::PromptSubmit => Signal::Working,
+        HookEvent::PreTool | HookEvent::PostTool => match call_id(raw) {
+            Some(call) => {
+                let start = event == HookEvent::PreTool;
+                let (tool, target) = match pending_tool(raw).filter(|_| start) {
+                    Some((t, tg)) => (Some(t), tg),
+                    None => (None, None),
+                };
+                Signal::Tool {
+                    start,
+                    call,
+                    tool,
+                    target,
+                }
+            }
+            None => Signal::Working,
+        },
+        HookEvent::PromptSubmit => Signal::Working,
         HookEvent::SessionStart => Signal::Started,
         HookEvent::Stop => Signal::Stopped {
             message: str_field(raw, &["last_assistant_message", "last_message", "message"]),
         },
     }
+}
+
+/// The id of the tool call a PreToolUse / PostToolUse payload is about:
+/// Claude Code and Codex `tool_use_id`, Pi `tool_call_id` (capped at 128
+/// chars). `None` when the harness sends none.
+pub fn call_id(raw: &Value) -> Option<String> {
+    str_field(
+        raw,
+        &["tool_use_id", "tool_call_id", "toolUseId", "toolCallId"],
+    )
+    .filter(|s| s.len() <= 128)
 }
 
 /// The tool a PreToolUse payload is about and its target: the command's
@@ -576,23 +615,7 @@ pub struct ScreenDialog {
 pub fn screen_dialog(screen: &str) -> Option<ScreenDialog> {
     let all: Vec<&str> = screen.lines().collect();
     let lines = &all[all.len().saturating_sub(SCREEN_WINDOW)..];
-    let menu_end = lines
-        .iter()
-        .rposition(|l| menu_row(strip_border(l)).is_some())?;
-    let trailing: Vec<&str> = lines[menu_end + 1..]
-        .iter()
-        .map(|l| strip_border(l).trim())
-        .filter(|l| !l.is_empty() && !is_rule(l))
-        .collect();
-    let hint = |l: &&str| {
-        let l = l.to_lowercase();
-        ["enter", "esc", "confirm", "cancel", "select"]
-            .iter()
-            .any(|w| l.contains(w))
-    };
-    if trailing.len() > 2 || !trailing.iter().all(hint) {
-        return None;
-    }
+    let menu_end = bottom_menu(lines)?;
     let above = &lines[menu_end.saturating_sub(24)..=menu_end];
     let low = above.join("\n").to_lowercase();
     type Dialog = (&'static str, &'static str, &'static [&'static str]);
@@ -631,6 +654,106 @@ pub fn screen_dialog(screen: &str) -> Option<ScreenDialog> {
         kind,
         dialog,
         text,
+        options,
+    })
+}
+
+/// The index of the last numbered menu row in `lines` when that menu is
+/// the last thing on the pane: below it only borders, rules and at most
+/// two key-hint lines ("Enter to confirm · Esc to exit").
+fn bottom_menu(lines: &[&str]) -> Option<usize> {
+    let menu_end = lines
+        .iter()
+        .rposition(|l| menu_row(strip_border(l)).is_some())?;
+    let trailing: Vec<&str> = lines[menu_end + 1..]
+        .iter()
+        .map(|l| strip_border(l).trim())
+        .filter(|l| !l.is_empty() && !is_rule(l))
+        .collect();
+    let hint = |l: &&str| {
+        let l = l.to_lowercase();
+        ["enter", "esc", "confirm", "cancel", "select"]
+            .iter()
+            .any(|w| l.contains(w))
+    };
+    (trailing.len() <= 2 && trailing.iter().all(hint)).then_some(menu_end)
+}
+
+/// Whether a numbered menu is the last thing on `screen` (a prompt or
+/// dialog may be showing, even one [`screen_prompt`] does not recognise).
+pub fn screen_menu_at_bottom(screen: &str) -> bool {
+    let all: Vec<&str> = screen.lines().collect();
+    bottom_menu(&all[all.len().saturating_sub(SCREEN_WINDOW)..]).is_some()
+}
+
+/// A permission prompt or question the harness shows at the bottom of its
+/// pane, found without any hook (the board's stalled-agent fallback).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenPrompt {
+    /// `permission` (Claude's "Do you want to proceed?" style prompts) or
+    /// `question`.
+    pub kind: &'static str,
+    /// The question line just above the menu.
+    pub text: String,
+    pub options: Vec<PromptOption>,
+}
+
+/// The prompt at the bottom of `screen`, read strictly so that an agent's
+/// output that merely contains a numbered list is not one: a numbered
+/// menu from `1.` with the selection cursor (`❯`, `›`, `>`) on a row, the
+/// last thing on the pane ([`screen_dialog`]'s rule), with a question
+/// ending in `?` at most two lines above its first row. A startup dialog
+/// is [`screen_dialog`]'s, not this.
+pub fn screen_prompt(screen: &str) -> Option<ScreenPrompt> {
+    if screen_dialog(screen).is_some() {
+        return None;
+    }
+    let all: Vec<&str> = screen.lines().collect();
+    let lines = &all[all.len().saturating_sub(SCREEN_WINDOW)..];
+    let menu_end = bottom_menu(lines)?;
+    // Walk up over the menu's rows (and their wrapped / description lines)
+    // to its row 1.
+    let mut first = None;
+    let mut cursor = false;
+    for i in (0..=menu_end).rev() {
+        let l = strip_border(lines[i]);
+        if let Some((n, _, _)) = menu_row(l) {
+            cursor |= matches!(l.trim_start().chars().next(), Some('❯' | '›' | '>'));
+            if n == 1 {
+                first = Some(i);
+                break;
+            }
+        } else if l.trim().is_empty() || !l.starts_with(' ') {
+            return None;
+        }
+    }
+    let first = first?;
+    if !cursor {
+        return None;
+    }
+    let text = lines[first.saturating_sub(3)..first]
+        .iter()
+        .rev()
+        .map(|l| strip_border(l).trim())
+        .find(|l| !l.is_empty())?;
+    if !text.ends_with('?') {
+        return None;
+    }
+    let options = screen_options(screen);
+    if options.len() < 2 {
+        return None;
+    }
+    let low = lines[first.saturating_sub(12)..first]
+        .join("\n")
+        .to_lowercase();
+    let kind = if low.contains("do you want to") || low.contains("permission") {
+        "permission"
+    } else {
+        "question"
+    };
+    Some(ScreenPrompt {
+        kind,
+        text: text.to_string(),
         options,
     })
 }
@@ -689,6 +812,73 @@ mod tests {
             from_event(HookEvent::Stop, &v),
             Signal::Stopped { message: None }
         );
+    }
+
+    #[test]
+    fn state_tool_hooks_with_an_id_name_their_call() {
+        let pre = json!({"tool_name": "Bash", "tool_use_id": "toolu_1",
+                         "tool_input": {"command": "cargo clean\nmore"}});
+        assert_eq!(
+            from_event(HookEvent::PreTool, &pre),
+            Signal::Tool {
+                start: true,
+                call: "toolu_1".into(),
+                tool: Some("Bash".into()),
+                target: Some("cargo clean".into()),
+            }
+        );
+        let post = json!({"tool_name": "Bash", "tool_call_id": "c9"});
+        assert_eq!(
+            from_event(HookEvent::PostTool, &post),
+            Signal::Tool {
+                start: false,
+                call: "c9".into(),
+                tool: None,
+                target: None,
+            }
+        );
+        // No id (or an absurd one): the plain working signal.
+        let long = json!({"tool_use_id": "x".repeat(200)});
+        assert_eq!(from_event(HookEvent::PreTool, &long), Signal::Working);
+    }
+
+    /// Claude Code's Bash permission prompt, the last thing on its pane.
+    const PROMPT: &str = "\
+ ⏺ Bash(cargo clean -p app)
+
+────────────────────────────────────────────
+ Bash command
+
+   cargo clean -p app
+   Remove build artifacts
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for cargo clean commands
+   3. No, and tell Claude what to do differently (esc)
+
+ Esc to cancel · Tab to add additional instructions
+";
+
+    #[test]
+    fn state_screen_prompt_reads_a_prompt_at_the_bottom_only() {
+        let p = screen_prompt(PROMPT).unwrap();
+        assert_eq!(p.kind, "permission");
+        assert_eq!(p.text, "Do you want to proceed?");
+        assert_eq!(keys_of(&p.options), ["1", "2", "3"]);
+        // A question from a tool (no "Do you want to").
+        let q = "Which database?\n❯ 1. Postgres\n  2. SQLite\n\nEnter to select · Esc to cancel\n";
+        assert_eq!(screen_prompt(q).unwrap().kind, "question");
+        // An agent's output with a numbered list is not a prompt: no
+        // cursor, or more output below it, or no question above it.
+        assert!(screen_prompt("Plan?\n 1. Read\n 2. Edit\n").is_none());
+        let below = format!("{PROMPT}\n⏺ Running cargo build\n  Compiling app\n");
+        assert!(screen_prompt(&below).is_none());
+        assert!(screen_prompt("Steps:\n❯ 1. Read\n  2. Edit\n").is_none());
+        // A startup dialog is screen_dialog's.
+        let trust = "Do you trust the files in this folder?\n\n❯ 1. Yes, proceed\n  2. No, exit\n\n Enter to confirm · Esc to exit\n";
+        assert!(screen_dialog(trust).is_some());
+        assert!(screen_prompt(trust).is_none());
     }
 
     #[test]
