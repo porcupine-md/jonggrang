@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::time::Duration;
 
+pub mod promptq;
+
 /// Board order: active work first, then trouble, then the queue, then done.
 fn paint_kind(kind: &str) -> String {
     match jg_hook::harness::get(kind).map(|s| s.color) {

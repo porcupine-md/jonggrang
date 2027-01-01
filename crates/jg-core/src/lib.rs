@@ -25,6 +25,7 @@ pub mod leasereq;
 pub mod leases_park;
 pub mod peermsg;
 pub mod peertask;
+pub mod promptq;
 pub mod review;
 pub mod sessions;
 pub mod stray;
@@ -718,6 +719,7 @@ impl SqliteLedger {
                 .and_then(|_| usage::migrate(&conn))
                 .and_then(|_| sessions::migrate(&conn))
                 .and_then(|_| peermsg::migrate(&conn))
+                .and_then(|_| promptq::migrate(&conn))
                 .and_then(|_| conn.execute_batch("COMMIT;"));
             match r {
                 Ok(()) => {

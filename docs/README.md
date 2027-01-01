@@ -28,6 +28,7 @@ Configure a team, move around candi, and work with the board, files and memory.
 | [Keybindings](keybindings.md) | candi terminal keys, the pane menu, board keys, viewer tabs, diff keys, sending text to the lead |
 | [Files and git](files-and-git.md) | the read-only viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI, the embedded candi CLI |
 | [Project memory](memory.md) | memory nodes, kinds, commands |
+| [Agents: prompt queue](agents.md) | prompts for busy agents wait in a queue: delivery when idle, answers, send-now, cancel, the `agent.prompt` event |
 
 ## Safety
 

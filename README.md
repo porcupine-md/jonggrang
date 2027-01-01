@@ -142,6 +142,7 @@ All pages live in [docs/](docs/README.md), in the same groups as below.
 | [Keybindings](docs/keybindings.md) | terminal, pane menu, board, viewer and diff keys; rebinding them; sending text to the lead |
 | [Files and git](docs/files-and-git.md) | the file viewer, the `changes` and `issues` tabs, the diff viewer and diff review, the git UI |
 | [Project memory](docs/memory.md) | what agents learn, committed with the code |
+| [Agents: prompt queue](docs/agents.md) | prompts to a busy agent wait until it is idle; send-now and cancel |
 
 ### Safety
 

@@ -325,6 +325,10 @@ impl Engine {
                 .collect();
             self.deliver_wakes(p, h, &settled, &mut live);
             self.deliver(p, h, &settled, &mut live);
+            // Queued prompts (agent_prompt to a busy agent), once it is idle.
+            for l in crate::board::promptq::tick(p, h, &settled, &mut live) {
+                self.note(l);
+            }
             // Before the nudges: a worker whose task was just accepted gets
             // a fresh session instead of a nudge (fresh_after_task).
             if let Err(e) = crate::watchdog::fresh::tick(p, &settled, &mut live, self) {

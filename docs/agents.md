@@ -1,0 +1,86 @@
+# Agents: prompt queue
+
+A prompt for a busy agent waits in a queue. It is never typed while the
+agent is in the middle of a turn. Every agent has its own queue. The
+queue is stored in the ledger (table `prompt_queue`), so it survives
+restarts of the board. The board is the process that watches the agents:
+the `jonggrang status` TUI or `jonggrang watch`. It types the next prompt
+once the agent is free.
+
+The library API is `jg_core::promptq`. The operator API exposes it
+separately (see [Operator API](api.md)).
+
+## Life of a prompt
+
+| Status | Meaning |
+|---|---|
+| `queued` | waiting. `enqueue` returns the prompt's `id` and its `position` in the agent's queue (1 is next) |
+| `delivering` | a board claimed it and is typing it |
+| `delivered` | typed into the agent's pane |
+| `cancelled` | `cancel(id)` took it out before delivery |
+| `dropped` | its agent was removed before the prompt was delivered |
+
+## When a prompt is delivered
+
+Each board round looks at the first prompt of every agent's queue. The
+prompt is delivered when:
+
+- the agent's [state](architecture.md#agent-state) is `idle` and its pane
+  waits at the prompt, or
+- the agent is `needs_input` and the prompt is flagged as an **answer**, or
+- the prompt was sent with **send-now**.
+
+An agent with no recorded state yet counts as free when its pane waits at
+the prompt. A prompt is typed the way `agent_prompt` types it: with
+`agent.prompt` when candi says the agent is ready. If candi's start of the
+agent is stuck, the prompt is sent as raw input. An answer, or a send-now
+prompt to a busy agent, is also sent as raw input, followed by Enter.
+
+After a delivery, the agent gets no second prompt until its state has
+changed. A state left over from before the delivery does not count.
+Without a state change, the next prompt waits 5 seconds. So each turn
+gets one prompt.
+
+## Send now and cancel
+
+- `send_now(id, interrupt)` moves a queued prompt to the front of its
+  agent's queue. The board types it in its next round, whatever the
+  agent's state. With `interrupt`, it presses esc first, the same key
+  `pane_keys ["esc"]` sends. Esc stops a running turn.
+- `cancel(id)` takes a queued prompt out of the queue. Once delivery has
+  started, cancel and send-now are refused.
+
+## Guarantees
+
+- **Order**: each queue is first in, first out. Send-now prompts go first,
+  in the order they were sent.
+- **One delivery**: a board claims a prompt in one atomic step
+  (`queued` → `delivering`) before it types anything. Two boards can never
+  type the same prompt. A board can die while it types a prompt. That
+  prompt stays `delivering`, and 60 seconds later the next board marks it
+  `delivered` with a note. It is never typed twice. When typing fails
+  before anything reached the pane, the prompt goes back to `queued` in
+  its old place.
+- **Redaction**: events show the prompt body redacted (secrets masked) and
+  cut to 200 characters. The agent gets the full prompt as written.
+- **Removal**: when an agent is removed (`agent forget`, or pruned after
+  `prune_gone_after`), its queue is dropped. If the sender is an agent, it
+  gets a message from `jonggrang` that names the dropped prompt.
+
+## Events
+
+Every change emits `agent.prompt`, with the agent as the event's agent
+and `data`:
+
+| Key | Value |
+|---|---|
+| `id` | the prompt's id |
+| `status` | `queued`, `delivered`, `cancelled` or `dropped` |
+| `sender`, `answer`, `now` | who queued it, the answer flag, whether it was sent with send-now |
+| `body` | the redacted preview |
+| `position` | `queued` only: its place in the queue |
+| `via` | `delivered` only: `agent.prompt`, `typed` or `typed (launch pending)` |
+| `uncertain` | `delivered` after a board died while it typed the prompt |
+
+The board's log line for each delivery reads
+`delivered queued prompt #N to <agent>`.
