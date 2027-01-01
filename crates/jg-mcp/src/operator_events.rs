@@ -1194,6 +1194,9 @@ pub(crate) fn wait(op: &Operator, args: &Map<String, Value>) -> ToolOut {
             }
             return Ok(pretty(&out));
         }
+        if op.cancelled() {
+            return Err("events_wait cancelled".into());
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         std::thread::sleep(op.poll.min(left));
     }

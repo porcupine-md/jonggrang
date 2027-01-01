@@ -856,9 +856,9 @@ and two more JSON-RPC methods work:
   now with `reset: true`. At most 8 subscriptions per connection.
 - `events/unsubscribe` `{subscription}` → `{}`.
 
-While subscriptions exist the server looks every half second (not while a
-`tools/call` runs) and sends one notification per subscription with
-events:
+While subscriptions exist the server looks every half second (tool
+calls run beside it, see [Concurrent calls](#concurrent-calls-and-cancel))
+and sends one notification per subscription with events:
 
 ```json
 {"jsonrpc": "2.0", "method": "notifications/jonggrang/events",
@@ -870,6 +870,61 @@ for `events_wait` too. Without the opt-in `events/subscribe` is a JSON-RPC
 error (-32601); a bad filter, a duplicate id, a ninth subscription or an
 unknown id to unsubscribe is -32602. `events_wait` keeps working either
 way.
+
+### Concurrent calls and cancel
+
+`jonggrang mcp --operator` on stdio (and so every tunnel operator stream,
+which runs it) answers requests concurrently: up to 8 `tools/call` run at
+once, each on its own worker, and replies come back in the order calls
+finish, matched by their JSON-RPC `id`. A long `events_wait`, a pending
+confirm or a slow CLI call never holds up `team_status` and the like.
+Write tools (the ones read-only mode does not list) of one project still
+run one at a time, in arrival order; reads are never serialized.
+`initialize`, `ping`, `tools/list`, `events/*` and `pane/*` are answered
+by the connection's dispatcher at once.
+
+To stop a call, send the MCP notification `notifications/cancelled`
+`{"requestId": <id>, "reason"?: …}`: a pending `events_wait` ends within
+half a second and the call gets no reply (as MCP specifies). Other calls
+run to the end, but their reply is dropped too. When the client closes
+stdin, pending waits give up and the server exits.
+
+### Pane streams (pane/subscribe)
+
+A client on stdio, which has no separate pane stream connection (the
+tunnel's `jonggrang/pane/1`, [protocol](protocol.md#pane-stream)), can
+watch a pane through the operator connection itself. The `initialize`
+reply advertises it as `capabilities.experimental["jonggrang/pane"] =
+{"stream": true}`; no opt-in is needed.
+
+- `pane/subscribe` `{pane, scrollback_lines?}` → `{stream, pane}`. `pane`
+  is a `pane_list` id, bare or `<session>/<pane>`, checked against the
+  scope like `pane_read`; `scrollback_lines` is the history in the
+  snapshot (default 1000, at most 10000). A refused pane, a pane outside
+  the scope, candi not running or a ninth stream on the connection is a
+  JSON-RPC error (-32602) and no stream starts.
+- `pane/unsubscribe` `{stream}` → `{}`: no notification follows. An
+  unknown or ended stream is -32602.
+
+After the reply the stream arrives as `pane/output` notifications, the
+same frames as the tunnel's pane stream:
+
+```json
+{"jsonrpc": "2.0", "method": "pane/output", "params": {"stream": "p1", "pane": "w1:p2", "kind": "snapshot", "snapshot": {"cols": 120, "rows": 40, "alternate_screen": false, "scrollback": "…", "screen": "…"}}}
+{"jsonrpc": "2.0", "method": "pane/output", "params": {"stream": "p1", "pane": "w1:p2", "kind": "data", "b64": "G1sxbWhpG1swbQ0K"}}
+```
+
+| `kind` | Fields | Meaning |
+|---|---|---|
+| `snapshot` | `snapshot`: `cols`, `rows`, `alternate_screen`, `cursor`?, `scrollback`, `screen`, `title`? | first; the screen as ANSI rows |
+| `data` | `b64`: base64 bytes | the pane's raw output (VT sequences), from where the snapshot ends |
+| `resize` | `cols`, `rows` | the pane's new size |
+| `exit` | `code`: 0 | the pane is gone; last |
+| `lagged` | | this viewer fell behind and was cut off; subscribe again; last |
+| `error` | `message` | candi failed mid-stream; last |
+
+Watching is view-only in every mode, like the tunnel's pane stream: it
+never resizes the pane; type with `pane_send` / `pane_keys`.
 
 ### History
 
@@ -1028,6 +1083,12 @@ It checks the tools per mode, `project_open`, the board and pane tools,
 `task_retry`, `memory_search`, `team_get` and a read-only refusal of `team_set`,
 the `events_wait` cursor, the file guards, the confirm prompt (allow once,
 deny, nobody attached), full mode, the allowlist and both logs.
+`jonggrang e2e run native-client-api`
+([e2e/50-native-client-api.yaml](../e2e/50-native-client-api.yaml)) runs
+[e2e/stdio_operator.py](../e2e/stdio_operator.py) against a real candi
+session: `team_status` answered while an `events_wait` waits,
+`notifications/cancelled`, a pushed `task.added` and a `pane/subscribe`
+stream carrying a `pane_send`'s output.
 
 [Over the tunnel](#over-the-tunnel-another-server) was checked by hand on
 one machine: two sandboxed jonggrang homes (separate `HOME`,

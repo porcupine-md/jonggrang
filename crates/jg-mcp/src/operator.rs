@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 use std::cell::RefCell;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use crate::operator_candi::{candi_confirm, CandiFn, PaneKind, SessionCandiFn, Target};
 pub use crate::operator_confirm::{Ask, Broker, ConfirmFn, Verdict};
@@ -679,6 +680,72 @@ pub fn secret_guard(args: &Map<String, Value>) -> Result<(), String> {
 /// Runs the jonggrang CLI (tests replace it).
 pub type Cli<'a> = &'a dyn Fn(&[String]) -> ToolOut;
 
+/// State shared by the operator instances of one connection: a
+/// `RefCell`-like API over `Arc<Mutex<T>>`.
+#[derive(Debug, Default)]
+pub struct Shared<T>(Arc<Mutex<T>>);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T> Shared<T> {
+    pub fn new(v: T) -> Self {
+        Shared(Arc::new(Mutex::new(v)))
+    }
+    /// The value, locked until the guard drops (never hold it across a
+    /// second `borrow` of the same value).
+    pub fn borrow(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn borrow_mut(&self) -> MutexGuard<'_, T> {
+        self.borrow()
+    }
+    pub fn replace(&self, v: T) -> T {
+        std::mem::replace(&mut *self.borrow(), v)
+    }
+}
+
+/// What the instances of one connection share ([`Operator::with_conn`]):
+/// `events_wait` cursors, the client's name, "this kind" grants, confirm
+/// ids, the calls in flight, the per-project write locks and pane streams.
+#[derive(Clone)]
+pub struct ConnState {
+    events: Shared<EventsState>,
+    client: Shared<String>,
+    granted: Shared<std::collections::HashSet<String>>,
+    conn_tag: String,
+    asks: Shared<u64>,
+    inflight: Shared<std::collections::HashMap<String, bool>>,
+    closing: Shared<bool>,
+    writes: Shared<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+    streams: Shared<crate::operator_pane_stream::Streams>,
+}
+
+impl ConnState {
+    pub fn new(cfg: &OperatorConfig) -> Self {
+        let client = match &cfg.device {
+            Some(d) => format!("tunnel device {d}"),
+            None => "an MCP client".into(),
+        };
+        ConnState {
+            events: Shared::new(EventsState::default()),
+            client: Shared::new(client),
+            granted: Shared::default(),
+            conn_tag: crate::operator_confirm::random_hex(4)
+                .map(|h| format!("op{}-{h}", std::process::id()))
+                .unwrap_or_else(|_| format!("op{}", std::process::id())),
+            asks: Shared::new(0),
+            inflight: Shared::default(),
+            closing: Shared::new(false),
+            writes: Shared::default(),
+            streams: Shared::default(),
+        }
+    }
+}
+
 /// One operator server.
 pub struct Operator<'a> {
     pub cfg: OperatorConfig,
@@ -694,16 +761,16 @@ pub struct Operator<'a> {
     pub poll: std::time::Duration,
     /// The project the current call resolved, for the log.
     pub(crate) touched: RefCell<Option<PathBuf>>,
-    /// `events_wait` cursors.
-    pub(crate) events: RefCell<EventsState>,
+    /// `events_wait` cursors (shared by the connection's instances).
+    pub(crate) events: Shared<EventsState>,
     /// `events/subscribe` subscriptions of this connection.
     pub(crate) subs: RefCell<Subs>,
     /// Asks the user in candi; `None`: nobody can answer (denied).
     pub confirmer: Option<ConfirmFn<'a>>,
     /// The MCP client's name (`initialize` clientInfo), shown in prompts.
-    pub(crate) client: RefCell<String>,
+    pub(crate) client: Shared<String>,
     /// Kinds the user allowed for this connection ("this kind").
-    pub(crate) granted: RefCell<std::collections::HashSet<String>>,
+    pub(crate) granted: Shared<std::collections::HashSet<String>>,
     /// The current call's arguments and confirm outcome, for the prompt
     /// and the log.
     pub(crate) current: RefCell<Map<String, Value>>,
@@ -715,7 +782,19 @@ pub struct Operator<'a> {
     pub(crate) rpc_id: RefCell<Value>,
     /// This connection's confirm ids: `<tag>-<n>`.
     conn_tag: String,
-    asks: std::cell::Cell<u64>,
+    asks: Shared<u64>,
+    /// Calls in flight on this connection (JSON-RPC id → cancelled), and
+    /// whether the connection is closing.
+    pub(crate) inflight: Shared<std::collections::HashMap<String, bool>>,
+    pub(crate) closing: Shared<bool>,
+    /// One lock per project: write tools of one project run one at a time.
+    writes: Shared<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+    /// Pane streams of this connection (`pane/subscribe`): id → stop.
+    pub(crate) streams: Shared<crate::operator_pane_stream::Streams>,
+    /// Opens a candi pane subscription (tests); `None`: the live socket.
+    pub pane_open: Option<crate::operator_pane_stream::PaneOpenFn<'a>>,
+    /// Served by [`serve_pool`]: `pane/subscribe` is offered.
+    pub(crate) pooled: bool,
     /// The current call's confirm: its id and verdict.
     pub(crate) last_confirm: RefCell<Option<(String, Verdict)>>,
     /// Where host_info finds the tunnel's paired devices (`devices.json`);
@@ -725,10 +804,13 @@ pub struct Operator<'a> {
 
 impl<'a> Operator<'a> {
     pub fn new(cfg: OperatorConfig, cli: Cli<'a>) -> Self {
-        let client = match &cfg.device {
-            Some(d) => format!("tunnel device {d}"),
-            None => "an MCP client".into(),
-        };
+        let conn = ConnState::new(&cfg);
+        Self::with_conn(cfg, cli, conn)
+    }
+
+    /// An instance sharing `conn` (cursors, grants, confirm ids, calls in
+    /// flight) with the connection's other instances: [`serve_pool`].
+    pub fn with_conn(cfg: OperatorConfig, cli: Cli<'a>, conn: ConnState) -> Self {
         Operator {
             cfg,
             cli,
@@ -737,22 +819,61 @@ impl<'a> Operator<'a> {
             sockets: RefCell::new(Default::default()),
             poll: std::time::Duration::from_millis(500),
             touched: RefCell::new(None),
-            events: RefCell::new(EventsState::default()),
+            events: conn.events,
             subs: RefCell::new(Subs::default()),
             confirmer: None,
-            client: RefCell::new(client),
-            granted: RefCell::new(Default::default()),
+            client: conn.client,
+            granted: conn.granted,
             current: RefCell::new(Map::new()),
             verdict: RefCell::new(None),
             notifier: None,
             rpc_id: RefCell::new(Value::Null),
-            conn_tag: crate::operator_confirm::random_hex(4)
-                .map(|h| format!("op{}-{h}", std::process::id()))
-                .unwrap_or_else(|_| format!("op{}", std::process::id())),
-            asks: std::cell::Cell::new(0),
+            conn_tag: conn.conn_tag,
+            asks: conn.asks,
+            inflight: conn.inflight,
+            closing: conn.closing,
+            writes: conn.writes,
+            streams: conn.streams,
+            pane_open: None,
+            pooled: false,
             last_confirm: RefCell::new(None),
             devices_file: None,
         }
+    }
+
+    /// The state this instance shares with its connection's others.
+    pub fn conn_state(&self) -> ConnState {
+        ConnState {
+            events: self.events.clone(),
+            client: self.client.clone(),
+            granted: self.granted.clone(),
+            conn_tag: self.conn_tag.clone(),
+            asks: self.asks.clone(),
+            inflight: self.inflight.clone(),
+            closing: self.closing.clone(),
+            writes: self.writes.clone(),
+            streams: self.streams.clone(),
+        }
+    }
+
+    /// Was the call being served cancelled (`notifications/cancelled`), or
+    /// is the connection closing? Long waits (`events_wait`) give up then.
+    pub(crate) fn cancelled(&self) -> bool {
+        if *self.closing.borrow() {
+            return true;
+        }
+        let key = self.rpc_id.borrow().to_string();
+        self.inflight.borrow().get(&key).copied().unwrap_or(false)
+    }
+
+    /// The lock a write tool of `args`' project holds while it runs.
+    fn write_lock(&self, args: &Map<String, Value>) -> Arc<Mutex<()>> {
+        let key = args
+            .get("project")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        self.writes.borrow_mut().entry(key).or_default().clone()
     }
 
     /// Send notifications (`notifications/jonggrang/confirm_pending`)
@@ -916,8 +1037,11 @@ impl<'a> Operator<'a> {
         };
         let verdict = match self.confirmer {
             Some(f) if self.cfg.mode == Mode::Control || strict => {
-                let n = self.asks.get() + 1;
-                self.asks.set(n);
+                let n = {
+                    let mut a = self.asks.borrow_mut();
+                    *a += 1;
+                    *a
+                };
                 let id = format!("{}-{n}", self.conn_tag);
                 if let Some(notify) = self.notifier {
                     notify(&json!({
@@ -1097,6 +1221,15 @@ impl<'a> Operator<'a> {
         self.verdict.replace(None);
         self.last_confirm.replace(None);
         self.current.replace(args.clone());
+        // Calls run concurrently under serve_pool: a write tool holds its
+        // project's lock, so writes to one project stay serialized.
+        let write = tool_defs_all()
+            .iter()
+            .any(|t| t.name == name && !t.read_only);
+        let lock = write.then(|| self.write_lock(args));
+        let _guard = lock
+            .as_ref()
+            .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
         let out = gate_cfg(&self.cfg, name, args)
             .and_then(|()| secret_guard(args))
             .and_then(|()| match name {
@@ -1209,6 +1342,10 @@ impl<'a> Operator<'a> {
                 if push {
                     caps["experimental"] =
                         json!({ crate::operator_events::EVENTS_CAPABILITY: {"push": true} });
+                }
+                if self.pooled {
+                    caps["experimental"][crate::operator_pane_stream::PANE_CAPABILITY] =
+                        json!({"stream": true});
                 }
                 ok_reply(
                     rpc_id,
@@ -1394,18 +1531,18 @@ pub fn serve_stdio(cfg: OperatorConfig) -> std::io::Result<()> {
         Some(b) => b.ask(a),
         None => Verdict::Nobody,
     };
-    // Notifications go straight to stdout, between replies (the serve loop
-    // is blocked in the call that sends them).
-    let notify = |v: &Value| {
-        let out = std::io::stdout();
-        let mut out = out.lock();
-        let _ = writeln!(out, "{v}");
-        let _ = out.flush();
-    };
-    let op = Operator::new(cfg, &run_cli)
+    let out: crate::operator_pane_stream::Out = Arc::new(Mutex::new(std::io::stdout()));
+    // Notifications (confirm pending) go out at once, between replies.
+    let notify = |v: &Value| crate::operator_pane_stream::write_line(&out, v);
+    let op = Operator::new(cfg.clone(), &run_cli)
         .with_confirmer(&ask)
         .with_notifier(&notify);
-    // stdin is read on its own thread so the serve loop can push
+    let make = |conn: ConnState| {
+        Operator::with_conn(cfg.clone(), &run_cli, conn)
+            .with_confirmer(&ask)
+            .with_notifier(&notify)
+    };
+    // stdin is read on its own thread so the dispatcher can push
     // subscription events while the client is quiet.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1423,8 +1560,154 @@ pub fn serve_stdio(cfg: OperatorConfig) -> std::io::Result<()> {
             }
         }
     });
-    let mut output = std::io::stdout();
-    op.serve_channel(&rx, &mut output)
+    serve_pool(op, &make, POOL_WORKERS, &rx, out.clone());
+    Ok(())
+}
+
+/// Tool calls [`serve_pool`] runs at once; more wait for a free worker.
+pub const POOL_WORKERS: usize = 8;
+
+/// Serve one connection concurrently: lines from `input` until it closes,
+/// replies and notifications to `out`.
+///
+/// `op` is the dispatcher: it answers `initialize`, `ping`, `tools/list`,
+/// `events/*` and `pane/*` itself, and pushes subscription events while
+/// the client is quiet. Each `tools/call` goes to one of `workers`
+/// threads, each with its own instance from `make` sharing `op`'s
+/// [`ConnState`], so a long `events_wait` or a pending confirm never holds
+/// up other calls. Replies come in completion order (the client matches
+/// them by id). `notifications/cancelled {requestId}` drops that call's
+/// reply and ends a pending `events_wait`; write tools of one project run
+/// one at a time ([`Operator::call`]).
+pub fn serve_pool<'s, F>(
+    mut op: Operator<'s>,
+    make: &F,
+    workers: usize,
+    input: &std::sync::mpsc::Receiver<String>,
+    out: crate::operator_pane_stream::Out,
+) where
+    F: Fn(ConnState) -> Operator<'s> + Sync,
+{
+    use crate::operator_pane_stream::{self as ps, write_line};
+    use std::sync::mpsc::RecvTimeoutError;
+    op.pooled = true;
+    let conn = op.conn_state();
+    let (jobs_tx, jobs_rx) = std::sync::mpsc::channel::<(String, Value)>();
+    let jobs_rx = Mutex::new(jobs_rx);
+    std::thread::scope(|scope| {
+        for _ in 0..workers.max(1) {
+            let (conn, jobs_rx, out) = (conn.clone(), &jobs_rx, out.clone());
+            scope.spawn(move || {
+                let w = make(conn);
+                loop {
+                    let job = jobs_rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok((key, msg)) = job else {
+                        return;
+                    };
+                    let before = w.inflight.borrow().get(&key).copied().unwrap_or(false);
+                    let reply = if before { None } else { w.handle(msg) };
+                    let cancelled = w.inflight.borrow_mut().remove(&key).unwrap_or(false);
+                    if let Some(r) = reply.filter(|_| !cancelled) {
+                        write_line(&out, &r);
+                    }
+                }
+            });
+        }
+        loop {
+            let line = if op.subs.borrow().active() {
+                match input.recv_timeout(op.poll) {
+                    Ok(l) => Some(l),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match input.recv() {
+                    Ok(l) => Some(l),
+                    Err(_) => break,
+                }
+            };
+            if let Some(line) = line {
+                op.dispatch(&line, &jobs_tx, &out);
+            }
+            if op.subs.borrow().active() {
+                for n in crate::operator_events::pump(&op) {
+                    let text = jg_hook::security::redact(&n.to_string()).into_owned();
+                    let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = writeln!(o, "{text}");
+                    let _ = o.flush();
+                }
+            }
+        }
+        // EOF: pending waits give up, streams end, workers drain and stop.
+        op.closing.replace(true);
+        ps::stop_all(&op);
+        drop(jobs_tx);
+    });
+}
+
+impl Operator<'_> {
+    /// One line of a [`serve_pool`] connection.
+    fn dispatch(
+        &self,
+        line: &str,
+        jobs: &std::sync::mpsc::Sender<(String, Value)>,
+        out: &crate::operator_pane_stream::Out,
+    ) {
+        use crate::operator_pane_stream::{self as ps, write_line};
+        let text = line.trim();
+        if text.is_empty() {
+            return;
+        }
+        let msg = match serde_json::from_str::<Value>(text) {
+            Ok(m) => m,
+            Err(e) => {
+                let r = error_reply(Value::Null, PARSE_ERROR, &format!("parse error: {e}"));
+                return write_line(out, &r);
+            }
+        };
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let Some(id) = msg.get("id").cloned() else {
+            if method == "notifications/cancelled" {
+                if let Some(r) = params.get("requestId") {
+                    if let Some(c) = self.inflight.borrow_mut().get_mut(&r.to_string()) {
+                        *c = true;
+                    }
+                }
+            }
+            return;
+        };
+        match method {
+            "tools/call" => {
+                let key = id.to_string();
+                self.inflight.borrow_mut().insert(key.clone(), false);
+                if jobs.send((key, msg)).is_err() {
+                    write_line(
+                        out,
+                        &error_reply(id, crate::INVALID_REQUEST, "server closing"),
+                    );
+                }
+            }
+            "pane/subscribe" => {
+                if let Err((code, m)) = ps::subscribe(self, id.clone(), &params, out) {
+                    let m = jg_hook::security::redact(&m).into_owned();
+                    write_line(out, &error_reply(id, code, &m));
+                }
+            }
+            "pane/unsubscribe" => {
+                let r = match ps::unsubscribe(self, &params) {
+                    Ok(v) => ok_reply(id, v),
+                    Err((code, m)) => error_reply(id, code, &m),
+                };
+                write_line(out, &r);
+            }
+            _ => {
+                if let Some(r) = self.handle(msg) {
+                    write_line(out, &r);
+                }
+            }
+        }
+    }
 }
 
 /// Whether candi refused `method` because it does not know it: an older

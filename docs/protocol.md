@@ -158,7 +158,16 @@ with a cursor, or opt in to server push: send
 `capabilities.experimental["jonggrang/events"] = {}` in `initialize`,
 then `events/subscribe`; events arrive as `notifications/jonggrang/events`
 `{subscription, cursor, events, reset?}` between replies
-([Operator MCP: Push](operator-mcp.md#push-eventssubscribe)). Cursors live
+([Operator MCP: Push](operator-mcp.md#push-eventssubscribe)). Requests are
+answered concurrently: replies may come out of order (match them by `id`),
+and `notifications/cancelled {requestId}` ends a pending `events_wait`
+without a reply ([Concurrent calls](operator-mcp.md#concurrent-calls-and-cancel)).
+A pane can also be watched on this stream itself: `pane/subscribe {pane}`
+→ `{stream}`, then `pane/output` notifications (`kind` snapshot, data,
+resize, exit, lagged, error: the [pane stream](#pane-stream) frames as
+JSON), `pane/unsubscribe {stream}` to stop
+([Pane streams](operator-mcp.md#pane-streams-panesubscribe)); stdio
+clients, which have no pane stream connection, use this. Cursors live
 in the operator server of that stream (the last 32); a new stream, or a
 cursor too old, starts over with `reset: true`.
 

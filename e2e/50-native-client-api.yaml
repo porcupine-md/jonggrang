@@ -32,7 +32,10 @@
 # connection lists (session, project, all_sessions), sends, types, reads
 # and streams its pane by qualified id `<session>/<pane>`, while a session
 # outside the scope is refused; `tunnel down` leaves nothing behind and the
-# real tunnel dir is untouched.
+# real tunnel dir is untouched. The stdio path (e2e/stdio_operator.py drives
+# `jonggrang mcp --operator` directly): team_status answers while an
+# events_wait waits, notifications/cancelled ends it, events/subscribe
+# pushes a task.added, and pane/subscribe streams a pane as `pane/output`.
 name: native-client-api
 description: 'The desktop client API over a sandboxed tunnel (Rust SDK, iroh full + lite read-only): grant, host_info, pane stream, pane_read, layout tree, push events + reset, webhook, mark_seen, files/git, error codes, sessions, host tools'
 timeout: 420
@@ -46,6 +49,7 @@ covers:
   - "e2e/50-native-client-api.yaml"
   - "e2e/webhook_listener.py"
   - "e2e/panes_summary.py"
+  - "e2e/stdio_operator.py"
 requires:
   - {run: "command -v script && command -v python3 && command -v cargo", reason: "needs script(1), python3 and cargo (the SDK example is built here)"}
 files:
@@ -354,6 +358,12 @@ steps:
     run: env $C "$EX/native" "$M" "$E2E_ROOT" raw nc/nothing
     exit: 1
     expect: 'error rpc: code=-32601 method not found'
+
+  # ---- the stdio path: jonggrang mcp --operator on this machine -----------------------------------
+  - name: stdio operator answers concurrently (team_status while events_wait waits), cancels, pushes events and streams a pane
+    run: python3 "$E2E_DIR/stdio_operator.py" "$E2E_ROOT" "$S" "$P1" "nc-stdio-${E2E_ID}"
+    expect: '(?s)ok initialize push=true pane_stream=true.*ok concurrent .*ok cancel .*ok push task\.added nc-stdio-.*ok pane snapshot .*ok pane data STDIO-42-nc-stdio-.*ok pane unsubscribed.*ok closed'
+    timeout: 120
 
   # ---- sessions -------------------------------------------------------------------------------
   - name: session_create, session_rename, session_kill (delete) on a sandbox session

@@ -1625,6 +1625,8 @@ mod tests_operator_leases;
 #[cfg(test)]
 mod tests_operator_plan;
 #[cfg(test)]
+mod tests_operator_pool;
+#[cfg(test)]
 mod tests_operator_seen;
 #[cfg(test)]
 mod tests_operator_sessions;
