@@ -60,7 +60,69 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              ALTER TABLE agent_state ADD COLUMN tool_pushed_ms INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
+    if !cols.iter().any(|c| c == "live_model") {
+        conn.execute_batch(
+            "ALTER TABLE agent_state ADD COLUMN live_model TEXT;
+             ALTER TABLE agent_state ADD COLUMN permission_mode TEXT;",
+        )?;
+    }
     Ok(())
+}
+
+/// What an agent runs with now, as its hooks last reported it: the live
+/// model (after a `/model`) and the harness's permission mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRuntime {
+    /// The model it runs now (Claude: the newest assistant turn's model
+    /// id); `None` before any report.
+    pub live_model: Option<String>,
+    /// The harness's permission mode (Claude Code: `default`,
+    /// `acceptEdits`, `plan`, `bypassPermissions` …); `None` when the
+    /// harness does not report one.
+    pub permission_mode: Option<String>,
+}
+
+fn tx_runtime(tx: &Transaction, agent: &str) -> Result<AgentRuntime> {
+    Ok(tx
+        .query_row(
+            "SELECT live_model, permission_mode FROM agent_state WHERE agent = ?1",
+            [agent],
+            |r| {
+                Ok(AgentRuntime {
+                    live_model: r.get(0)?,
+                    permission_mode: r.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .ctx("agent runtime")?
+        .unwrap_or_default())
+}
+
+/// The model fields every `agent.state` event carries: `model` (the live
+/// one, else the launch one), `launch_model`, `permission_mode`.
+fn tx_model_fields(tx: &Transaction, agent: &str) -> Result<serde_json::Value> {
+    let rt = tx_runtime(tx, agent)?;
+    let launch = crate::agents::tx_agent_model(tx, agent)?.and_then(|m| m.model);
+    Ok(json!({
+        "model": rt.live_model.clone().or_else(|| launch.clone()),
+        "launch_model": launch,
+        "permission_mode": rt.permission_mode,
+    }))
+}
+
+/// `data` with the [`tx_model_fields`] merged in.
+fn with_model_fields(
+    tx: &Transaction,
+    agent: &str,
+    mut data: serde_json::Value,
+) -> Result<serde_json::Value> {
+    if let (Some(d), serde_json::Value::Object(m)) =
+        (data.as_object_mut(), tx_model_fields(tx, agent)?)
+    {
+        d.extend(m);
+    }
+    Ok(data)
 }
 
 /// Least time between two `agent.state` events a tool call alone emits for
@@ -351,13 +413,17 @@ fn tx_put(
         EVENT,
         None,
         Some(agent),
-        &json!({
-            "state": state.as_str(),
-            "from": cur.map(|c| c.state.as_str()),
-            "since": since,
-            "detail": detail,
-            "last_tool": tx_last_tool(tx, agent)?,
-        }),
+        &with_model_fields(
+            tx,
+            agent,
+            json!({
+                "state": state.as_str(),
+                "from": cur.map(|c| c.state.as_str()),
+                "since": since,
+                "detail": detail,
+                "last_tool": tx_last_tool(tx, agent)?,
+            }),
+        )?,
     )?;
     Ok(Some(AgentStateRow {
         agent: agent.to_string(),
@@ -492,16 +558,134 @@ impl SqliteLedger {
                     EVENT,
                     None,
                     Some(&a.id),
-                    &json!({
-                        "state": state.as_str(),
-                        "from": cur.as_ref().map(|c| c.state.as_str()),
-                        "since": since,
-                        "detail": detail,
-                        "last_tool": lt,
-                    }),
+                    &with_model_fields(
+                        tx,
+                        &a.id,
+                        json!({
+                            "state": state.as_str(),
+                            "from": cur.as_ref().map(|c| c.state.as_str()),
+                            "since": since,
+                            "detail": detail,
+                            "last_tool": lt,
+                        }),
+                    )?,
                 )?;
             }
             Ok(Some(lt))
+        })
+    }
+
+    /// Record what `who` runs with now (its hook's report): `live_model`
+    /// when known (`None` keeps the stored one) and `permission_mode`
+    /// when the harness sends one (`None` keeps the stored one). A change
+    /// writes the row and emits `agent.state` (state unchanged, `from ==
+    /// state`) carrying the new `model`, `launch_model` and
+    /// `permission_mode`; unchanged costs one read. No state row yet:
+    /// starts one as `idle`. Unknown agent: nothing (`Ok(false)`).
+    /// Returns whether it changed.
+    pub fn record_agent_runtime(
+        &self,
+        who: &str,
+        live_model: Option<&str>,
+        permission_mode: Option<&str>,
+    ) -> Result<bool> {
+        if live_model.is_none() && permission_mode.is_none() {
+            return Ok(false);
+        }
+        let differs = |rt: &AgentRuntime| {
+            live_model.is_some_and(|m| rt.live_model.as_deref() != Some(m))
+                || permission_mode.is_some_and(|p| rt.permission_mode.as_deref() != Some(p))
+        };
+        let probe = self.read(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(None);
+            };
+            let rt = tx_runtime(tx, &a.id)?;
+            Ok(Some(differs(&rt)))
+        })?;
+        if probe != Some(true) {
+            return Ok(false);
+        }
+        self.write(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(false);
+            };
+            let rt = tx_runtime(tx, &a.id)?;
+            if !differs(&rt) {
+                return Ok(false);
+            }
+            let cur = tx_row(tx, &a.id)?;
+            let (state, since, detail) = match &cur {
+                Some(c) => (c.state, c.since, c.detail.clone()),
+                None => (AgentState::Idle, now(), StateDetail::default()),
+            };
+            let model = live_model.map(str::to_string).or(rt.live_model);
+            let mode = permission_mode.map(str::to_string).or(rt.permission_mode);
+            tx.execute(
+                "INSERT INTO agent_state (agent, state, since, detail, live_model, permission_mode) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(agent) DO UPDATE SET live_model = ?5, permission_mode = ?6",
+                params![
+                    a.id,
+                    state.as_str(),
+                    since,
+                    crate::to_json(&detail),
+                    model,
+                    mode
+                ],
+            )
+            .ctx("record agent runtime")?;
+            let data = json!({
+                "state": state.as_str(),
+                "from": cur.as_ref().map(|c| c.state.as_str()),
+                "since": since,
+                "detail": detail,
+                "last_tool": tx_last_tool(tx, &a.id)?,
+            });
+            tx_emit(
+                tx,
+                EVENT,
+                None,
+                Some(&a.id),
+                &with_model_fields(tx, &a.id, data)?,
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// `who`'s [`AgentRuntime`] (default when nothing was reported).
+    pub fn agent_runtime(&self, who: &str) -> Result<AgentRuntime> {
+        self.read(|tx| {
+            let Some(a) = tx_find_agent(tx, who)? else {
+                return Ok(AgentRuntime::default());
+            };
+            tx_runtime(tx, &a.id)
+        })
+    }
+
+    /// Every agent's [`AgentRuntime`], by agent id (agents with a state row).
+    pub fn agent_runtimes(&self) -> Result<std::collections::HashMap<String, AgentRuntime>> {
+        self.read(|tx| {
+            let mut st = tx
+                .prepare("SELECT agent, live_model, permission_mode FROM agent_state")
+                .ctx("agent runtimes")?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        AgentRuntime {
+                            live_model: r.get(1)?,
+                            permission_mode: r.get(2)?,
+                        },
+                    ))
+                })
+                .ctx("agent runtimes")?;
+            let mut out = std::collections::HashMap::new();
+            for r in rows {
+                let (id, rt) = r.ctx("agent runtimes")?;
+                out.insert(id, rt);
+            }
+            Ok(out)
         })
     }
 
@@ -866,5 +1050,74 @@ mod tests {
         l.set_agent_state("w1", AgentState::Blocked, StateDetail::text("x"))
             .unwrap();
         assert_eq!(l.last_tool("w1").unwrap().unwrap().input_summary, "x");
+    }
+
+    #[test]
+    fn agent_runtime_live_model_and_permission_mode_push_on_change() {
+        let (_d, l) = ledger("w1");
+        l.set_agent_model(
+            "w1",
+            &crate::AgentModel {
+                model: Some("haiku".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        l.record_agent_signal("w1", &Signal::Working).unwrap();
+        let n = tool_events(&l).len();
+        // Nothing reported: nothing written.
+        assert!(!l.record_agent_runtime("w1", None, None).unwrap());
+        assert_eq!(l.agent_runtime("w1").unwrap(), AgentRuntime::default());
+        // The first report pushes an event with the model fields.
+        assert!(l
+            .record_agent_runtime("w1", Some("claude-haiku-5-5"), Some("default"))
+            .unwrap());
+        let evs = tool_events(&l);
+        assert_eq!(evs.len(), n + 1);
+        let e = &evs[n];
+        assert_eq!(e["state"], "working");
+        assert_eq!(e["from"], "working");
+        assert_eq!(e["model"], "claude-haiku-5-5");
+        assert_eq!(e["launch_model"], "haiku");
+        assert_eq!(e["permission_mode"], "default");
+        // Unchanged: no event.
+        assert!(!l
+            .record_agent_runtime("w1", Some("claude-haiku-5-5"), Some("default"))
+            .unwrap());
+        // `None` keeps the stored value.
+        assert!(!l.record_agent_runtime("w1", None, Some("default")).unwrap());
+        assert_eq!(tool_events(&l).len(), n + 1);
+        // /model opus, then shift+tab to plan: each change pushes.
+        assert!(l
+            .record_agent_runtime("w1", Some("claude-opus-5-5"), None)
+            .unwrap());
+        assert!(l.record_agent_runtime("w1", None, Some("plan")).unwrap());
+        let evs = tool_events(&l);
+        assert_eq!(evs.len(), n + 3);
+        assert_eq!(evs[n + 2]["model"], "claude-opus-5-5");
+        assert_eq!(evs[n + 2]["permission_mode"], "plan");
+        let rt = l.agent_runtimes().unwrap();
+        assert_eq!(rt["w1"].live_model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(rt["w1"].permission_mode.as_deref(), Some("plan"));
+        // A state change carries them too.
+        l.record_agent_signal("w1", &Signal::Stopped { message: None })
+            .unwrap();
+        let last = tool_events(&l).pop().unwrap();
+        assert_eq!(last["state"], "idle");
+        assert_eq!(last["model"], "claude-opus-5-5");
+        assert_eq!(last["permission_mode"], "plan");
+        // Unknown agent: nothing.
+        assert!(!l.record_agent_runtime("ghost", Some("x"), None).unwrap());
+    }
+
+    #[test]
+    fn agent_permission_mode_is_read_from_the_payload() {
+        use jg_hook::harness::state::permission_mode;
+        assert_eq!(
+            permission_mode(&json!({"permission_mode": "acceptEdits"})).as_deref(),
+            Some("acceptEdits")
+        );
+        assert_eq!(permission_mode(&json!({"permission_mode": ""})), None);
+        assert_eq!(permission_mode(&json!({"tool_name": "Bash"})), None);
     }
 }

@@ -657,6 +657,7 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
         .map(|r| (r.agent.clone(), r))
         .collect();
     let last_tools = l.last_tools().map_err(fmt_err)?;
+    let runtimes = l.agent_runtimes().map_err(fmt_err)?;
     let agents: Vec<Value> = l
         .list_agents()
         .map_err(fmt_err)?
@@ -673,8 +674,11 @@ pub(crate) fn team_status(l: &jg_core::SqliteLedger) -> ToolOut {
             let needs_input = st
                 .filter(|r| r.state == jg_core::agentstate::AgentState::NeedsInput)
                 .map(|r| needs_input_json(&r.detail));
+            let rt = runtimes.get(&a.id).cloned().unwrap_or_default();
+            let model = rt.live_model.clone().or_else(|| m.model.clone());
             json!({"id": a.id, "name": a.name, "role": a.role.as_str(), "kind": a.kind,
-                   "harness": a.kind, "model": m.model, "effort": m.effort,
+                   "harness": a.kind, "model": model, "launch_model": m.model,
+                   "permission_mode": rt.permission_mode, "effort": m.effort,
                    "profile": m.profile, "focus": m.focus,
                    "status": a.status, "context_used": a.context_used,
                    "context_tokens": tokens,

@@ -145,3 +145,35 @@ How it is filled in:
 - A tool call alone also emits `agent.state` (with `from` equal to
   `state`), at most one per agent per second. `team_status` always shows
   the latest call, and the next event carries it.
+
+## Live model and permission mode
+
+`team_status` agents and every `agent.state` event carry what the agent
+runs with now, not only what it was started with:
+
+| Key | Value |
+|---|---|
+| `model` | the model it runs now. Claude Code: the newest main-thread assistant turn's model id in its own transcript (`claude-opus-5-5` …), so it follows `/model`. Before the first report, and for harnesses that report none, the launch model |
+| `launch_model` | the model it was started with (`up`, `agent add`, a profile); `null` for the harness default |
+| `permission_mode` | the harness's permission mode as its hooks report it, named as the harness names it. Claude Code: `default`, `acceptEdits`, `plan`, `bypassPermissions` … (the hook payload's `permission_mode`). `null` when the harness sends none (Pi, Codex …) |
+
+How it is filled in:
+
+- The universal hook already reads the Claude transcript to measure
+  context use. It keeps a byte cursor in `.jonggrang/context/<agent-id>.json`
+  and reads only what was appended since the last hook, so a long session
+  is never re-read. The model stays known across a compaction. A new
+  transcript (a new session, `/clear`) is read from its tail again.
+- A hook payload that names the model (`model`, or `model.id`) wins over
+  the transcript.
+- A change of either value writes the agent's state row and emits
+  `agent.state` with `from` equal to `state`. An unchanged value costs one
+  read.
+- `context_budget` and the watchdog thresholds follow the live model's
+  window (see [Context budget](config.md#context-budget) and
+  [How context use is measured](teams.md#how-context-use-is-measured)). The launch id is kept for
+  the window while the live model is the same family and its id tells no
+  window itself: an agent started as `opus[1m]` keeps its 1M budget when
+  the transcript says `claude-opus-5-5`. After `/model haiku` the budget is
+  haiku's.
+

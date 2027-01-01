@@ -163,13 +163,16 @@ pub fn context_report(
         return Some(c as f32);
     }
     let path = input.raw.get("transcript_path")?.as_str()?;
-    let (tokens, seen_model) = claude_transcript_context(Path::new(path))?;
     let prev = agent.and_then(|a| ContextState::load(root, a));
-    let model = launch_model
+    let read = read_transcript(Path::new(path), prev.as_ref())?;
+    // The live model: what the payload names (when the harness sends it),
+    // else the newest assistant turn's model id in the transcript.
+    let live = payload_model(&input.raw).or(read.model);
+    let model = effective_model(launch_model, live.as_deref())
         .map(str::to_string)
-        .or(seen_model)
         .or_else(|| prev.as_ref().and_then(|p| p.model.clone()));
     let reported = reported_window(&input.raw).or_else(|| prev.as_ref().and_then(|p| p.reported));
+    let tokens = read.tokens;
     // A different model starts over: its window may be smaller.
     let peak = prev
         .as_ref()
@@ -181,6 +184,9 @@ pub fn context_report(
         peak,
         model,
         reported,
+        live_model: live,
+        transcript: Some(path.to_string()),
+        offset: Some(read.offset),
     };
     if let Some(a) = agent {
         if prev.as_ref() != Some(&st) {
@@ -188,6 +194,57 @@ pub fn context_report(
         }
     }
     Some(st.budget(explicit_budget(root)).used(tokens))
+}
+
+/// The model a hook payload names, if the harness sends one: `model` as a
+/// string or as `{id}` (Claude Code's status-line shape).
+pub fn payload_model(raw: &serde_json::Value) -> Option<String> {
+    let m = raw.get("model")?;
+    m.as_str()
+        .or_else(|| m.get("id").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .map(str::to_string)
+}
+
+/// The model family an id names (`opus`, `sonnet`, `haiku`, `fable`).
+fn model_family(model: &str) -> Option<&'static str> {
+    let m = model.to_ascii_lowercase();
+    ["opus", "sonnet", "haiku", "fable"]
+        .into_iter()
+        .find(|f| m.contains(f))
+}
+
+/// The model an agent's budget follows: its `live` model (what it runs
+/// now, after a `/model`) over its `launch` model. The launch id is kept
+/// while the live one is the same family and tells no window itself, so a
+/// launch alias like `opus[1m]` keeps its window when the transcript names
+/// the plain API id (`claude-opus-5-5`).
+pub fn effective_model<'a>(launch: Option<&'a str>, live: Option<&'a str>) -> Option<&'a str> {
+    match (launch, live) {
+        (l, None) => l,
+        (None, v) => v,
+        (Some(l), Some(v)) => {
+            let same = match (model_family(l), model_family(v)) {
+                (Some(a), Some(b)) => a == b,
+                _ => {
+                    let strip = |s: &str| {
+                        let s = s.trim().to_ascii_lowercase();
+                        MODEL_WINDOWS
+                            .iter()
+                            .find_map(|(suf, _)| s.strip_suffix(suf).map(str::to_string))
+                            .unwrap_or(s)
+                    };
+                    strip(l) == strip(v)
+                }
+            };
+            if same && model_window(v).is_none() {
+                Some(l)
+            } else {
+                Some(v)
+            }
+        }
+    }
 }
 
 /// What the hook last saw of one Claude agent's context.
@@ -203,6 +260,17 @@ pub struct ContextState {
     /// The window the harness reported, if it ever did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<u64>,
+    /// The model the agent runs now: the newest assistant turn's model id
+    /// in its transcript (or the payload's), which follows `/model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_model: Option<String>,
+    /// The transcript the hook read, and the byte offset it read up to
+    /// (the end of its last complete line): the next hook reads only what
+    /// was appended since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
 }
 
 impl ContextState {
@@ -242,13 +310,18 @@ impl ContextState {
         }
     }
 
-    /// The budget this state stands for ([`resolve_budget`]). A recorded
-    /// launch model wins over the one in the state.
+    /// The budget this state stands for ([`resolve_budget`]): of the live
+    /// model over the recorded launch model (else the model in the state),
+    /// as [`effective_model`] picks.
     pub fn budget_with(&self, explicit: Option<u64>, launch_model: Option<&str>) -> Budget {
+        let model = effective_model(
+            launch_model.or(self.model.as_deref()),
+            self.live_model.as_deref(),
+        );
         resolve_budget(
             explicit,
             self.reported,
-            launch_model.or(self.model.as_deref()),
+            model,
             Some(self.peak.max(self.tokens)),
         )
     }
@@ -396,19 +469,99 @@ pub fn claude_transcript_tokens(path: &Path) -> Option<u64> {
     claude_transcript_context(path).map(|(t, _)| t)
 }
 
-/// [`claude_transcript_tokens`] and the model id of the turn it came from
-/// (`None` after a compaction or in a new session).
+/// [`claude_transcript_tokens`] and the newest main-thread assistant
+/// model id in the tail (also from before a compaction: the model is the
+/// same); `None` when the tail has none.
 pub fn claude_transcript_context(path: &Path) -> Option<(u64, Option<String>)> {
+    read_transcript(path, None).map(|r| (r.tokens, r.model))
+}
+
+/// What one transcript read found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptRead {
+    /// The current prompt size (see [`claude_transcript_tokens`]).
+    pub tokens: u64,
+    /// The newest main-thread assistant model id.
+    pub model: Option<String>,
+    /// Where the next read starts: the end of the last complete line.
+    pub offset: u64,
+}
+
+/// Read a Claude transcript, incrementally when `prev` read the same file:
+/// only the bytes appended since its `offset`, keeping its tokens and live
+/// model when they hold no newer turn. Otherwise (first read, another file,
+/// a shrunk file, or more than the tail appended) the last
+/// [`TAIL_BYTES`] are scanned.
+pub fn read_transcript(path: &Path, prev: Option<&ContextState>) -> Option<TranscriptRead> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
-    let whole = len <= TAIL_BYTES;
-    if !whole {
-        f.seek(SeekFrom::Start(len - TAIL_BYTES)).ok()?;
+    let same = prev.filter(|p| {
+        p.transcript.as_deref() == path.to_str()
+            && p.offset.is_some_and(|o| o <= len && len - o <= TAIL_BYTES)
+    });
+    if let Some(p) = same {
+        let from = p.offset.unwrap_or(0);
+        let mut buf = Vec::new();
+        if from < len {
+            f.seek(SeekFrom::Start(from)).ok()?;
+            f.read_to_end(&mut buf).ok()?;
+        }
+        let end = complete_end(&buf);
+        let scan = scan_transcript(&String::from_utf8_lossy(&buf[..end]));
+        return Some(TranscriptRead {
+            tokens: scan.tokens.unwrap_or(p.tokens),
+            model: scan.model.or_else(|| p.live_model.clone()),
+            offset: from + end as u64,
+        });
     }
+    let whole = len <= TAIL_BYTES;
+    let start = if whole { 0 } else { len - TAIL_BYTES };
+    f.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
+    let end = complete_end(&buf);
+    let scan = scan_transcript(&String::from_utf8_lossy(&buf[..end]));
+    let tokens = match scan.tokens {
+        Some(t) => t,
+        // A new session read whole: nothing used yet.
+        None if whole => 0,
+        None => return None,
+    };
+    Some(TranscriptRead {
+        tokens,
+        model: scan.model,
+        offset: start + end as u64,
+    })
+}
+
+/// The length of `buf` up to its last complete line: through the last
+/// newline, or all of it when the unterminated rest is a whole JSON value.
+fn complete_end(buf: &[u8]) -> usize {
+    let nl = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    if nl < buf.len() && serde_json::from_slice::<serde_json::Value>(&buf[nl..]).is_ok() {
+        buf.len()
+    } else {
+        nl
+    }
+}
+
+struct Scan {
+    tokens: Option<u64>,
+    model: Option<String>,
+}
+
+/// Newest-first scan of transcript lines: the current prompt size (the
+/// newest assistant usage, or a newer `compact_boundary`'s `postTokens`)
+/// and the newest assistant model id.
+fn scan_transcript(text: &str) -> Scan {
+    let mut s = Scan {
+        tokens: None,
+        model: None,
+    };
     for line in text.lines().rev() {
+        if s.tokens.is_some() && s.model.is_some() {
+            break;
+        }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
@@ -419,12 +572,14 @@ pub fn claude_transcript_context(path: &Path) -> Option<(u64, Option<String>)> {
         if ty == Some("system")
             && v.get("subtype").and_then(|t| t.as_str()) == Some("compact_boundary")
         {
-            return Some((
-                v.pointer("/compactMetadata/postTokens")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(0),
-                None,
-            ));
+            if s.tokens.is_none() {
+                s.tokens = Some(
+                    v.pointer("/compactMetadata/postTokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0),
+                );
+            }
+            continue;
         }
         if ty != Some("assistant") {
             continue;
@@ -433,16 +588,21 @@ pub fn claude_transcript_context(path: &Path) -> Option<(u64, Option<String>)> {
         if model == Some("<synthetic>") {
             continue;
         }
-        let Some(u) = v.pointer("/message/usage") else {
-            continue;
-        };
-        let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-        return Some((
-            n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
-            model.map(str::to_string),
-        ));
+        if s.model.is_none() {
+            s.model = model.filter(|m| !m.is_empty()).map(str::to_string);
+        }
+        if s.tokens.is_none() {
+            if let Some(u) = v.pointer("/message/usage") {
+                let n = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                s.tokens = Some(
+                    n("input_tokens")
+                        + n("cache_read_input_tokens")
+                        + n("cache_creation_input_tokens"),
+                );
+            }
+        }
     }
-    whole.then_some((0, None))
+    s
 }
 
 /// The model's real context window in tokens, where the id tells it
@@ -686,7 +846,10 @@ mod context_tests {
         let input = hook_input(json!({"transcript_path": p3}));
         let used = context_report(&input, root.path(), Some("a7"), None).unwrap();
         assert!((used - 0.10001).abs() < 1e-4, "{used}");
-        // A launch model with [1m] sizes it before any overflow.
+        // A launch model with [1m] sizes it before any overflow (the
+        // transcript's plain id of the same family keeps it).
+        let (_d4, p4) = transcript(&[asst("claude-opus-5-5", 2, 20_000, 0)]);
+        let input = hook_input(json!({"transcript_path": p4}));
         let used = context_report(&input, root.path(), Some("a8"), Some("opus[1m]")).unwrap();
         assert!((used - 0.020002).abs() < 1e-4, "{used}");
         assert_eq!(
@@ -708,8 +871,7 @@ mod context_tests {
         let st = ContextState {
             tokens: 1,
             peak: 1,
-            model: None,
-            reported: None,
+            ..Default::default()
         };
         st.save(root.path(), "../x");
         assert_eq!(ContextState::load(root.path(), "../x"), None);
@@ -736,6 +898,118 @@ mod context_tests {
         assert_eq!(claude_session_id("/x/session.jsonl"), None);
         assert_eq!(claude_session_id("/x/0b1e2f3a.json"), None);
         assert_eq!(claude_session_id("/x/--continue.jsonl"), None);
+    }
+
+    #[test]
+    fn live_model_follows_a_model_switch_mid_session() {
+        if std::env::var("JG_CONTEXT_WINDOW").is_ok() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("jonggrang.yaml"), "max_agents: 2\n").unwrap();
+        // Launched as haiku; a later turn runs on a [1m] opus after /model.
+        let (_d, p) = transcript(&[
+            asst("claude-haiku-5-5", 2, 30_000, 0),
+            json!({"type":"user","message":{"content":"/model opus[1m]"}}),
+        ]);
+        let input = hook_input(json!({"transcript_path": p}));
+        context_report(&input, root.path(), Some("a1"), Some("haiku")).unwrap();
+        let st = ContextState::load(root.path(), "a1").unwrap();
+        assert_eq!(st.live_model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(
+            agent_budget(root.path(), "a1", Some("haiku")).tokens,
+            200_000
+        );
+        // Append the new turn: only the appended bytes are read.
+        let before = std::fs::metadata(&p).unwrap().len();
+        assert_eq!(st.offset, Some(before));
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        text.push('\n');
+        text.push_str(&asst("claude-opus-5-5[1m]", 2, 40_000, 0).to_string());
+        text.push('\n');
+        std::fs::write(&p, text).unwrap();
+        let used = context_report(&input, root.path(), Some("a1"), Some("haiku")).unwrap();
+        assert!((used - 0.040002).abs() < 1e-4, "{used}");
+        let st = ContextState::load(root.path(), "a1").unwrap();
+        assert_eq!(st.live_model.as_deref(), Some("claude-opus-5-5[1m]"));
+        assert_eq!(st.offset, Some(std::fs::metadata(&p).unwrap().len()));
+        assert_eq!(
+            agent_budget(root.path(), "a1", Some("haiku")).tokens,
+            1_000_000
+        );
+        // A hook with nothing appended keeps the live model and tokens.
+        let used = context_report(&input, root.path(), Some("a1"), Some("haiku")).unwrap();
+        assert!((used - 0.040002).abs() < 1e-4, "{used}");
+        // A compaction keeps the live model (the model did not change).
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        text.push_str(
+            &json!({"type":"system","subtype":"compact_boundary",
+                    "compactMetadata":{"postTokens":5_000}})
+            .to_string(),
+        );
+        text.push('\n');
+        std::fs::write(&p, text).unwrap();
+        context_report(&input, root.path(), Some("a1"), Some("haiku")).unwrap();
+        let st = ContextState::load(root.path(), "a1").unwrap();
+        assert_eq!(st.tokens, 5_000);
+        assert_eq!(st.live_model.as_deref(), Some("claude-opus-5-5[1m]"));
+        // A payload that names the model wins over the transcript.
+        let named = hook_input(json!({"transcript_path": p, "model": {"id": "claude-sonnet-5-5"}}));
+        context_report(&named, root.path(), Some("a1"), Some("haiku")).unwrap();
+        let st = ContextState::load(root.path(), "a1").unwrap();
+        assert_eq!(st.live_model.as_deref(), Some("claude-sonnet-5-5"));
+    }
+
+    #[test]
+    fn transcript_model_survives_compaction_and_partial_lines() {
+        let (_d, p) = transcript(&[
+            asst("claude-opus-5-5", 2, 180_000, 0),
+            json!({"type":"system","subtype":"compact_boundary",
+                   "compactMetadata":{"postTokens":13_612}}),
+        ]);
+        assert_eq!(
+            claude_transcript_context(&p),
+            Some((13_612, Some("claude-opus-5-5".into())))
+        );
+        // A half-written last line is not read, nor counted in the offset.
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        text.push('\n');
+        let done = text.len() as u64;
+        text.push_str("{\"type\":\"assistant\",\"message\":{\"model\":\"claude-hai");
+        std::fs::write(&p, text).unwrap();
+        let r = read_transcript(&p, None).unwrap();
+        assert_eq!(r.offset, done);
+        assert_eq!(r.model.as_deref(), Some("claude-opus-5-5"));
+    }
+
+    #[test]
+    fn effective_model_prefers_the_live_one() {
+        assert_eq!(effective_model(Some("haiku"), None), Some("haiku"));
+        assert_eq!(
+            effective_model(None, Some("claude-opus-5-5")),
+            Some("claude-opus-5-5")
+        );
+        // Another family: the live model.
+        assert_eq!(
+            effective_model(Some("haiku"), Some("claude-opus-5-5")),
+            Some("claude-opus-5-5")
+        );
+        // Same family, no window in the live id: the launch alias keeps [1m].
+        assert_eq!(
+            effective_model(Some("opus[1m]"), Some("claude-opus-5-5")),
+            Some("opus[1m]")
+        );
+        // The live id tells its window: it wins.
+        assert_eq!(
+            effective_model(Some("opus"), Some("claude-opus-5-5[1m]")),
+            Some("claude-opus-5-5[1m]")
+        );
+        // Unknown families: compared without the window suffix.
+        assert_eq!(
+            effective_model(Some("x-1[1m]"), Some("x-1")),
+            Some("x-1[1m]")
+        );
+        assert_eq!(effective_model(Some("x-1"), Some("y-2")), Some("y-2"));
     }
 
     #[test]

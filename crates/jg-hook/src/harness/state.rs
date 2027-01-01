@@ -159,6 +159,17 @@ pub fn pending_tool(raw: &Value) -> Option<(String, Option<String>)> {
     Some((tool, target))
 }
 
+/// The permission mode a hook payload names (Claude Code's
+/// `permission_mode`: `default`, `acceptEdits`, `plan`, `bypassPermissions`
+/// …, as the harness names it). `None` when the harness sends none.
+pub fn permission_mode(raw: &Value) -> Option<String> {
+    raw.get("permission_mode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .map(str::to_string)
+}
+
 /// What one tool call did, for an agent's activity line (`last_tool`):
 /// the tool, its main argument and, for edit-like tools, the lines it adds
 /// and removes. The ledger stamps it with the time.

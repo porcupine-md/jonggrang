@@ -108,6 +108,11 @@ fn run_full(kind: &str, ev: HookEvent, raw: &str) -> jg_hook::HookOutput {
                             }));
                         }
                     }
+                    // The live model (after `/model`, from the transcript the
+                    // hook just read) and the permission mode: best effort.
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        record_runtime(&ledger, &id.root, agent, &v)
+                    }));
                     // The activity line (last_tool): best effort, throttled pushes.
                     if matches!(ev, HookEvent::PreTool | HookEvent::PostTool) {
                         if let Some(act) = jg_hook::harness::state::tool_activity(&v) {
@@ -169,6 +174,22 @@ fn run_notification(kind: &str) -> i32 {
         eprintln!("jonggrang hook: notification: internal error (ignored)");
     }
     0
+}
+
+/// Record what `agent` runs with now: the live model the hook's context
+/// read found (`.jonggrang/context/<id>.json`, written by
+/// `jg_hook::context_report` during this hook) and the payload's
+/// `permission_mode`. One read when nothing changed.
+fn record_runtime(
+    ledger: &jg_core::SqliteLedger,
+    root: &std::path::Path,
+    agent: &str,
+    v: &serde_json::Value,
+) -> jg_proto::Result<bool> {
+    let id = jg_proto::Ledger::resolve_agent(ledger, agent)?.unwrap_or_else(|| agent.to_string());
+    let live = jg_hook::ContextState::load(root, &id).and_then(|s| s.live_model);
+    let mode = jg_hook::harness::state::permission_mode(v);
+    ledger.record_agent_runtime(&id, live.as_deref(), mode.as_deref())
 }
 
 /// Fold `sig` into `agent`'s state. Best effort: errors and panics are

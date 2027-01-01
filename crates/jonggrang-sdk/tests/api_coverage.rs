@@ -150,7 +150,14 @@ fn typed_results_carry_the_spec_example_fields() {
     let a = &b.agents[0];
     assert_eq!(a.task.as_deref(), Some("login-form"));
     assert_eq!(a.harness.as_deref(), Some("claude"));
-    assert_eq!(a.model.as_deref(), Some("opus"));
+    assert_eq!(a.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(a.launch_model.as_deref(), Some("opus"));
+    assert_eq!(a.permission_mode.as_deref(), Some("default"));
+    assert_eq!(
+        b.agents[1].permission_mode.as_deref(),
+        Some("plan"),
+        "a second agent in plan mode"
+    );
     assert_eq!(a.state.as_deref(), Some("working"));
     assert_eq!(a.state_since, Some(1798786090));
     assert!(a.needs_input.is_none());

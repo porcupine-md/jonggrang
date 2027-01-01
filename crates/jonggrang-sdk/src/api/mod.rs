@@ -446,9 +446,18 @@ pub struct AgentSummary {
     /// The harness (as `kind`).
     #[serde(default)]
     pub harness: Option<String>,
-    /// The model it was started with.
+    /// The model it runs now (Claude: the newest assistant turn's model
+    /// id, so it follows `/model`); else the model it was started with.
     #[serde(default)]
     pub model: Option<String>,
+    /// The model it was started with (`None`: the harness default).
+    #[serde(default)]
+    pub launch_model: Option<String>,
+    /// The harness's permission mode as its hooks report it (Claude Code:
+    /// `default`, `acceptEdits`, `plan`, `bypassPermissions` …); `None`
+    /// when the harness reports none.
+    #[serde(default)]
+    pub permission_mode: Option<String>,
     /// The thinking effort it was started with.
     #[serde(default)]
     pub effort: Option<String>,

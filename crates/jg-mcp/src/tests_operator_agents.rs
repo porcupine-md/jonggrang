@@ -314,6 +314,90 @@ fn team_status_carries_last_tool_and_agent_state_events_push_it() {
 }
 
 #[test]
+fn team_status_model_follows_the_live_model_and_shows_permission_mode() {
+    if std::env::var("JG_CONTEXT_WINDOW").is_ok() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = project(d.path());
+    if !root.join("jonggrang.yaml").exists() {
+        // No context_budget: the global team file is not read.
+        std::fs::write(root.join("jonggrang.yaml"), "max_agents: 2\n").unwrap();
+    }
+    let l = jg_core::SqliteLedger::open(&root).unwrap();
+    l.set_agent_model(
+        "a2",
+        &jg_core::AgentModel {
+            model: Some("haiku".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cli = Cli {
+        calls: RefCell::new(vec![]),
+    };
+    let r = |a: &[String]| cli.run(a);
+    let op = Operator::new(cfg(Mode::ReadOnly, vec![root.clone()]), &r);
+    // Before any report: the launch model, no permission mode.
+    let v = json_of(op.call("team_status", &Map::new()));
+    let a2 = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "a2")
+        .unwrap()
+        .clone();
+    assert_eq!(a2["model"], "haiku");
+    assert_eq!(a2["launch_model"], "haiku");
+    assert_eq!(a2["permission_mode"], Value::Null);
+    // After `/model opus[1m]`: the hook saw the new model in the
+    // transcript (context state) and recorded it with the payload's mode.
+    let st = jg_hook::ContextState {
+        tokens: 300_000,
+        peak: 300_000,
+        model: Some("haiku".into()),
+        live_model: Some("claude-opus-5-5[1m]".into()),
+        ..Default::default()
+    };
+    st.save(&root, "a2");
+    l.heartbeat("a2", None, Some(0.3)).unwrap();
+    l.record_agent_runtime("a2", st.live_model.as_deref(), Some("acceptEdits"))
+        .unwrap();
+    let v = json_of(op.call("team_status", &Map::new()));
+    let a2 = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "a2")
+        .unwrap()
+        .clone();
+    assert_eq!(a2["model"], "claude-opus-5-5[1m]");
+    assert_eq!(a2["launch_model"], "haiku");
+    assert_eq!(a2["permission_mode"], "acceptEdits");
+    // The budget follows the live model's window, not haiku's 200k.
+    assert_eq!(a2["context_budget"], 1_000_000);
+    assert_eq!(a2["context_tokens"], 300_000);
+    // Pi (a3) reports neither.
+    let a3 = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "a3")
+        .unwrap()
+        .clone();
+    assert_eq!(a3["permission_mode"], Value::Null);
+    // The change was pushed as agent.state with the model fields.
+    let evs = l.events_since(0).unwrap();
+    let pushed = evs
+        .iter()
+        .rfind(|e| e.kind == "agent.state" && e.agent.as_deref() == Some("a2"))
+        .unwrap();
+    assert_eq!(pushed.data["model"], "claude-opus-5-5[1m]");
+    assert_eq!(pushed.data["launch_model"], "haiku");
+    assert_eq!(pushed.data["permission_mode"], "acceptEdits");
+}
+
+#[test]
 fn agent_prompt_queues_for_a_busy_agent_and_the_queue_tools_manage_it() {
     let d = tempfile::tempdir().unwrap();
     let root = project(d.path());

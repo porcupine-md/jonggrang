@@ -637,7 +637,7 @@ then watch the team with `team_status` and `events_wait`.
 | | `session_create` | `name`: create a named session (stopped) |
 | | `session_rename` | `session`, `name`: rename a stopped named session (never `default` or the operator's own) |
 | | `session_kill` | `session`, `delete`: stop a session and every pane in it (`delete`: also remove a named one); **confirm** in control mode; for `default` and the operator's own session **confirm every time**, also in full mode and after "this kind" |
-| board | `team_status` | tasks (each with `claimed_at`, `commit` and `files`), agents (each with its current task, harness, model, effort, context use, token/cost `usage`, state and `last_tool`: its latest tool call with lines added/removed, see [Activity line](agents.md#activity-line-last_tool)), leases and tasks awaiting approval with their lanes, as JSON |
+| board | `team_status` | tasks (each with `claimed_at`, `commit` and `files`), agents (each with its current task, harness, live `model` and `launch_model`, `permission_mode`, effort, context use, token/cost `usage`, state and `last_tool`: its latest tool call with lines added/removed, see [Activity line](agents.md#activity-line-last_tool)), leases and tasks awaiting approval with their lanes, as JSON |
 | | `task_list`, `task_get` | the board's tasks (`[]` when there are none), one task in full with its `commit` and last `gate` run |
 | | `task_add`, `task_cancel` | add a task, drop one (its agent is told) |
 | | `lease_requests` | the open lease requests (an agent asked the task leasing a file to release it) |
@@ -728,6 +728,15 @@ For a client that shows agents live (the desktop app):
   transcript. Every `agent.state` event carries it; a tool call alone emits
   one (`from` equal to `state`) at most once per agent per second.
   Details: [Agents](agents.md#activity-line-last_tool).
+- `team_status` agents carry `model` (the model the agent runs now: for
+  Claude Code the newest assistant turn's model id in its transcript, so
+  it follows `/model`; else the launch model), `launch_model` (what it was
+  started with) and `permission_mode` (Claude Code: `default`,
+  `acceptEdits`, `plan`, `bypassPermissions` …; `null` when the harness
+  reports none). `context_budget` follows the live model's window. Every
+  `agent.state` event carries the three; a change pushes one (`from`
+  equal to `state`). Details:
+  [Agents](agents.md#live-model-and-permission-mode).
 - `agent_prompt` takes `queue` (default: true while the agent is working or
   needs input) and `answer`; a queued prompt returns `{queued_id, position}`
   and the board types it once the agent is idle. `agent_prompt_list`,

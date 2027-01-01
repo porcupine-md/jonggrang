@@ -2902,35 +2902,41 @@ class AsyncTools:
         status, assignee, deps, claimed_at: unix seconds of its newest claim or null,
         commit: the task commit its last passed gate made or null, files: how many files
         it touched, 0 when none), agents (id, name, role, kind and harness (both the
-        harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
-        was started, status, context_used 0..1, context_tokens (tokens used:
-        context_used × context_budget, as `jonggrang status --json`) and context_budget
-        (the tokens that count as 100 %), both null when unknown (no report yet, or a
-        harness other than claude), pane: its candi pane id or null, task: its current
-        (claimed, running or waiting) task or null, last_seen unix seconds, state:
-        working, needs_input, idle, blocked or failed from its harness hooks (null
-        before any report), state_since: unix seconds it entered that state, needs_input
-        while state is needs_input, else null: `{kind, text, tool, target, options,
-        options_source, dialog, answer_keys}`: kind permission, question or
-        trust_folder; text the question; tool (Bash, Edit …) and target (the command's
-        first line or the file path, redacted, capped) of the tool call a permission
-        prompt is about, else null; options `[{key, label}]` the answers the prompt
-        offers (the key to press and the row's text; empty for a free-form question);
-        options_source pane (read from the agent's pane) or fallback (the harness's
-        usual keys, until the board reads the pane), null without options; dialog trust,
-        bypass or mcp for a startup dialog found on the pane, else null; answer_keys
-        deprecated: the keys of options, last_tool: its activity line, the latest tool
-        call its hooks reported (PreToolUse and PostToolUse), or null before any:
-        `{name, input_summary, at, added, removed}`: name the harness's tool name (Edit,
-        Bash, apply_patch, edit …), input_summary the tool's main argument as
-        agent_transcript summarises it (a path, the command's first line, a pattern …;
-        redacted, capped at 200 bytes), at unix seconds, added and removed the lines an
-        edit-like tool (Edit, MultiEdit, Write, apply_patch …) adds and removes, counted
-        from the hook payload (a whole-file write counts its lines as added, 0 removed),
-        null for other tools, usage: `{input, output, cache_read, cache_write, tokens,
-        cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null
-        when the harness gives no cost), leases (glob, task, holder) and approvals:
-        tasks awaiting approval as review_list shows them.
+        harness), model: the model it runs now (Claude: the newest assistant turn's
+        model id in its transcript, so it follows /model; else its launch model),
+        launch_model: the model it was started with (null: the harness default),
+        permission_mode: the harness's permission mode as its hooks report it (Claude
+        Code: default, acceptEdits, plan, bypassPermissions …; null when the harness
+        reports none), effort, profile, focus (a reviewer's lane; null: code) as it was
+        started, status, context_used 0..1, context_tokens (tokens used: context_used ×
+        context_budget, as `jonggrang status --json`) and context_budget (the tokens
+        that count as 100 %: of the live model's window, so it changes after /model),
+        both null when unknown (no report yet, or a harness other than claude), pane:
+        its candi pane id or null, task: its current (claimed, running or waiting) task
+        or null, last_seen unix seconds, state: working, needs_input, idle, blocked or
+        failed from its harness hooks (null before any report), state_since: unix
+        seconds it entered that state, needs_input while state is needs_input, else
+        null: `{kind, text, tool, target, options, options_source, dialog,
+        answer_keys}`: kind permission, question or trust_folder; text the question;
+        tool (Bash, Edit …) and target (the command's first line or the file path,
+        redacted, capped) of the tool call a permission prompt is about, else null;
+        options `[{key, label}]` the answers the prompt offers (the key to press and the
+        row's text; empty for a free-form question); options_source pane (read from the
+        agent's pane) or fallback (the harness's usual keys, until the board reads the
+        pane), null without options; dialog trust, bypass or mcp for a startup dialog
+        found on the pane, else null; answer_keys deprecated: the keys of options,
+        last_tool: its activity line, the latest tool call its hooks reported
+        (PreToolUse and PostToolUse), or null before any: `{name, input_summary, at,
+        added, removed}`: name the harness's tool name (Edit, Bash, apply_patch, edit
+        …), input_summary the tool's main argument as agent_transcript summarises it (a
+        path, the command's first line, a pattern …; redacted, capped at 200 bytes), at
+        unix seconds, added and removed the lines an edit-like tool (Edit, MultiEdit,
+        Write, apply_patch …) adds and removes, counted from the hook payload (a whole-
+        file write counts its lines as added, 0 removed), null for other tools, usage:
+        `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its
+        tasks, or null before any was recorded; cost_usd null when the harness gives no
+        cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
+        review_list shows them.
 
         Modes: read-only, control, full.
         """
@@ -4871,35 +4877,41 @@ class SyncTools:
         status, assignee, deps, claimed_at: unix seconds of its newest claim or null,
         commit: the task commit its last passed gate made or null, files: how many files
         it touched, 0 when none), agents (id, name, role, kind and harness (both the
-        harness), model, effort, profile, focus (a reviewer's lane; null: code) as it
-        was started, status, context_used 0..1, context_tokens (tokens used:
-        context_used × context_budget, as `jonggrang status --json`) and context_budget
-        (the tokens that count as 100 %), both null when unknown (no report yet, or a
-        harness other than claude), pane: its candi pane id or null, task: its current
-        (claimed, running or waiting) task or null, last_seen unix seconds, state:
-        working, needs_input, idle, blocked or failed from its harness hooks (null
-        before any report), state_since: unix seconds it entered that state, needs_input
-        while state is needs_input, else null: `{kind, text, tool, target, options,
-        options_source, dialog, answer_keys}`: kind permission, question or
-        trust_folder; text the question; tool (Bash, Edit …) and target (the command's
-        first line or the file path, redacted, capped) of the tool call a permission
-        prompt is about, else null; options `[{key, label}]` the answers the prompt
-        offers (the key to press and the row's text; empty for a free-form question);
-        options_source pane (read from the agent's pane) or fallback (the harness's
-        usual keys, until the board reads the pane), null without options; dialog trust,
-        bypass or mcp for a startup dialog found on the pane, else null; answer_keys
-        deprecated: the keys of options, last_tool: its activity line, the latest tool
-        call its hooks reported (PreToolUse and PostToolUse), or null before any:
-        `{name, input_summary, at, added, removed}`: name the harness's tool name (Edit,
-        Bash, apply_patch, edit …), input_summary the tool's main argument as
-        agent_transcript summarises it (a path, the command's first line, a pattern …;
-        redacted, capped at 200 bytes), at unix seconds, added and removed the lines an
-        edit-like tool (Edit, MultiEdit, Write, apply_patch …) adds and removes, counted
-        from the hook payload (a whole-file write counts its lines as added, 0 removed),
-        null for other tools, usage: `{input, output, cache_read, cache_write, tokens,
-        cost_usd}` summed over its tasks, or null before any was recorded; cost_usd null
-        when the harness gives no cost), leases (glob, task, holder) and approvals:
-        tasks awaiting approval as review_list shows them.
+        harness), model: the model it runs now (Claude: the newest assistant turn's
+        model id in its transcript, so it follows /model; else its launch model),
+        launch_model: the model it was started with (null: the harness default),
+        permission_mode: the harness's permission mode as its hooks report it (Claude
+        Code: default, acceptEdits, plan, bypassPermissions …; null when the harness
+        reports none), effort, profile, focus (a reviewer's lane; null: code) as it was
+        started, status, context_used 0..1, context_tokens (tokens used: context_used ×
+        context_budget, as `jonggrang status --json`) and context_budget (the tokens
+        that count as 100 %: of the live model's window, so it changes after /model),
+        both null when unknown (no report yet, or a harness other than claude), pane:
+        its candi pane id or null, task: its current (claimed, running or waiting) task
+        or null, last_seen unix seconds, state: working, needs_input, idle, blocked or
+        failed from its harness hooks (null before any report), state_since: unix
+        seconds it entered that state, needs_input while state is needs_input, else
+        null: `{kind, text, tool, target, options, options_source, dialog,
+        answer_keys}`: kind permission, question or trust_folder; text the question;
+        tool (Bash, Edit …) and target (the command's first line or the file path,
+        redacted, capped) of the tool call a permission prompt is about, else null;
+        options `[{key, label}]` the answers the prompt offers (the key to press and the
+        row's text; empty for a free-form question); options_source pane (read from the
+        agent's pane) or fallback (the harness's usual keys, until the board reads the
+        pane), null without options; dialog trust, bypass or mcp for a startup dialog
+        found on the pane, else null; answer_keys deprecated: the keys of options,
+        last_tool: its activity line, the latest tool call its hooks reported
+        (PreToolUse and PostToolUse), or null before any: `{name, input_summary, at,
+        added, removed}`: name the harness's tool name (Edit, Bash, apply_patch, edit
+        …), input_summary the tool's main argument as agent_transcript summarises it (a
+        path, the command's first line, a pattern …; redacted, capped at 200 bytes), at
+        unix seconds, added and removed the lines an edit-like tool (Edit, MultiEdit,
+        Write, apply_patch …) adds and removes, counted from the hook payload (a whole-
+        file write counts its lines as added, 0 removed), null for other tools, usage:
+        `{input, output, cache_read, cache_write, tokens, cost_usd}` summed over its
+        tasks, or null before any was recorded; cost_usd null when the harness gives no
+        cost), leases (glob, task, holder) and approvals: tasks awaiting approval as
+        review_list shows them.
 
         Modes: read-only, control, full.
         """

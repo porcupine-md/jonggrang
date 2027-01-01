@@ -1065,6 +1065,7 @@ mod tests {
             peak: 252_000,
             model: Some("claude-opus-5-5".into()),
             reported: None,
+            ..Default::default()
         };
         st.save(dir.path(), "a1");
         let b1 = st.budget_with(jg_hook::explicit_budget(dir.path()), None);
