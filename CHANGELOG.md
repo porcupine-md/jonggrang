@@ -15,7 +15,8 @@ client reaches the agents and candi tools of every running project
 whatever session its connection was opened on, sees stacked permission
 prompts, gets an interactive terminal, typed results and machine error
 codes, and more events. The operator protocol version did not change:
-the new tools, arguments, fields and events are additions.
+the new tools, arguments, fields and events are additions on the wire.
+The SDKs have breaking changes, listed under Breaking (SDKs).
 
 ### Security
 
@@ -69,7 +70,7 @@ the new tools, arguments, fields and events are additions.
   TypedDicts. `host_info` reports `uptime_secs` on macOS too.
 - Structured operator error codes: every JSON-RPC error and tool error
   result carries `data.code` (`not_found`, `refused`, `confirm_denied`,
-  `confirm_nobody`, `not_running`, `unsupported`, `mode`,
+  `confirm_timeout`, `confirm_nobody`, `not_running`, `unsupported`, `mode`,
   `invalid_args`, `conflict`, `busy`, `internal`), listed as
   `operator.error_codes` in the spec and exposed by every SDK
   (`Error::code()` in Rust, `.code` in TypeScript and Python). The
@@ -116,8 +117,24 @@ the new tools, arguments, fields and events are additions.
   no longer shows `idle`. After 30 minutes with no hook activity, no
   busy pane and no prompt on screen, the state goes `idle` with text
   `no hook activity`.
-- `pane.process` `exited` events no longer carry `exit_code` (it was
-  always null: the shell reaps foreground jobs).
+- **Breaking** for clients that read the field: `pane.process`
+  `exited` events no longer carry `exit_code` (it was always null: the
+  shell reaps foreground jobs).
+
+### Breaking (SDKs)
+
+- Rust, TypeScript and Python: `files_list`, `grep`, `git_status`,
+  `git_log`, `git_branches`, `git_diff`, `host_info` and the
+  `session_*` tools return typed results (Rust structs, TypeScript
+  interfaces, Python TypedDicts) instead of `Value` / `JsonValue`.
+- Rust: `Error::code()` for a tool error returns the stable code (e.g.
+  `not_found`) where it used to return the finer one (e.g.
+  `project_not_found`); the finer one is now the new `detail` field.
+  `Error::Tool` gains `detail` and `Error::Rpc` gains `host_code`, which
+  breaks exhaustive struct patterns.
+- `jonggrang-sdk-core`: the lite `Hello` and `Reply` gain a `flags`
+  field, and `Record` gains the `Open`, `StreamData` and `StreamClose`
+  variants, which breaks struct literals and exhaustive matches.
 
 ### Docs
 
@@ -142,6 +159,9 @@ the new tools, arguments, fields and events are additions.
   there.
 - Project events come up to ~2 s late.
 - The Python and TypeScript lite transports do not multiplex yet.
+- The gate output the ledger keeps for `gate_log` (the last 64 KiB per
+  task) is stored unredacted, like the gate log files; secrets are
+  redacted only when it is read.
 
 ## [0.52.0] - 2027-01-01
 
