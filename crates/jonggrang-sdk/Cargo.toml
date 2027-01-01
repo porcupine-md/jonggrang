@@ -96,6 +96,7 @@ crossterm = "0.29"
 # The real host daemon, in-process, for the tests. A path dev-dependency
 # without a version is dropped by `cargo publish`.
 jg-tunnel = { path = "../jg-tunnel" }
+jg-core = { path = "../jg-core" }
 
 [package.metadata.docs.rs]
 all-features = true

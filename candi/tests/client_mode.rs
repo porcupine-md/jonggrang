@@ -905,8 +905,6 @@ fn attach_thin_client_with_config(
 
 #[test]
 fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
-    use std::os::unix::fs::PermissionsExt;
-
     let _lock = test_lock();
     for select_remote in [false, true] {
         let base = unique_test_dir();
@@ -931,8 +929,7 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
         }).to_string()).unwrap();
         let bin = base.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
-        fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+        support::write_executable(&bin.join("ssh"), "#!/bin/sh\nexit 255\n", 0o700);
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -993,8 +990,6 @@ const REMOTE_INPUT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[test]
 fn federated_client_starts_without_local_and_survives_its_restart() {
-    use std::os::unix::fs::PermissionsExt;
-
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -1047,11 +1042,10 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
     let ssh_commands = base.join("ssh-commands");
     let bridge_pid = base.join("bridge-pid");
-    fs::write(bin.join("ssh"), format!(
+    support::write_executable(&bin.join("ssh"), format!(
         "#!/bin/sh\nexport HOME={} XDG_CONFIG_HOME={} XDG_RUNTIME_DIR={} CANDI_SOCKET_PATH={}\nunset CANDI_CLIENT_SOCKET_PATH CANDI_SESSION\ncontrol=; previous=; configuration=\nfor arg do\n  if [ \"$previous\" = -S ]; then control=$arg; fi\n  if [ \"$arg\" = -G ]; then configuration=yes; fi\n  previous=$arg; last=$arg\ndone\nif [ -n \"$configuration\" ]; then printf 'controlpath %s\\n' \"$control\"; exit 0; fi\nprintf '%s\\n' \"$last\" >> {}\ncase \"$last\" in *remote-client-bridge*) printf '%s\\n' \"$$\" > {};; esac\nexec /bin/sh -c \"$last\"\n",
         quote(&base.join("home")), quote(&remote_config), quote(&remote_runtime), quote(&remote_api), quote(&ssh_commands), quote(&bridge_pid),
-    )).unwrap();
-    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+    ), 0o700);
     let path = format!(
         "{}:{}",
         bin.display(),

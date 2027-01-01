@@ -33,29 +33,21 @@ fn write_delayed_shell_and_fake_pi(
     base: &Path,
     shell_delay_seconds: &str,
 ) -> (PathBuf, PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-
     let bin = base.join("bin");
     let delayed_shell = bin.join("delayed-shell");
     let fake_pi = bin.join("pi");
     let invocations = base.join("pi-invocations");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(
+    crate::support::write_executable(
         &delayed_shell,
         format!("#!/bin/sh\n/bin/sleep {shell_delay_seconds}\nexec /bin/sh\n"),
-    )
-    .unwrap();
-    fs::write(
-        &fake_pi,
-        format!(
+        0o755,
+    );
+    crate::support::write_executable(&fake_pi, format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexport CANDI_AGENT=pi\n'{}' pane report-agent \"$CANDI_PANE_ID\" --source custom:delayed-shell-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r _prompt; do :; done\n",
             invocations.display(),
             env!("CARGO_BIN_EXE_candi"),
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&delayed_shell, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+        ), 0o755);
     (bin, delayed_shell, invocations)
 }
 
@@ -209,8 +201,6 @@ fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
 
 #[test]
 fn agent_start_command_works() {
-    use std::os::unix::fs::PermissionsExt;
-
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -220,17 +210,12 @@ fn agent_start_command_works() {
     let captured_prompts = base.join("pi-prompts");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
-    fs::write(
-        &fake_pi,
-        format!(
+    crate::support::write_executable(&fake_pi, format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}'\nexport CANDI_AGENT=pi\n'{1}' pane report-agent \"$CANDI_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r prompt; do\n  case \"$prompt\" in\n    \"do not transition\") continue ;;\n    \"done churn\")\n      '{1}' pane report-agent \"$CANDI_PANE_ID\" --source custom:fake-pi --agent pi --state done >/dev/null\n      '{1}' pane report-agent \"$CANDI_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\n      continue\n      ;;\n    \"session churn\")\n      '{1}' pane report-agent-session \"$CANDI_PANE_ID\" --source custom:fake-pi --agent pi --agent-session-id replacement >/dev/null\n      continue\n      ;;\n    \"block after submit\")\n      '{1}' pane report-agent \"$CANDI_PANE_ID\" --source custom:fake-pi --agent pi --state blocked >/dev/null\n      continue\n      ;;\n  esac\n  '{1}' pane report-agent \"$CANDI_PANE_ID\" --source custom:fake-pi --agent pi --state working >/dev/null\n  '{1}' pane report-agent \"$CANDI_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\n  printf '%s\\n' \"$prompt\" >> '{2}'\ndone\n",
             captured_args.display(),
             env!("CARGO_BIN_EXE_candi"),
             captured_prompts.display(),
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+        ), 0o755);
 
     let candi = spawn_candi_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -540,8 +525,6 @@ fn agent_start_rejects_a_shell_replaced_by_a_foreground_program() {
 
 #[test]
 fn agent_start_timeout_releases_the_name_for_reuse() {
-    use std::os::unix::fs::PermissionsExt;
-
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -549,12 +532,11 @@ fn agent_start_timeout_releases_the_name_for_reuse() {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
-    fs::write(
+    crate::support::write_executable(
         &fake_pi,
         "#!/bin/sh\nunset CANDI_AGENT\nexec /bin/sleep 20\n",
-    )
-    .unwrap();
-    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let candi = spawn_candi_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -622,8 +604,6 @@ fn agent_start_timeout_releases_the_name_for_reuse() {
 
 #[test]
 fn agent_start_reports_detected_kind_mismatch_before_released_name() {
-    use std::os::unix::fs::PermissionsExt;
-
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -631,12 +611,11 @@ fn agent_start_reports_detected_kind_mismatch_before_released_name() {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
-    fs::write(
+    crate::support::write_executable(
         &fake_pi,
         "#!/bin/sh\nCANDI_AGENT=codex exec /bin/sleep 10\n",
-    )
-    .unwrap();
-    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let candi = spawn_candi_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));
@@ -699,8 +678,6 @@ fn agent_start_reports_detected_kind_mismatch_before_released_name() {
 
 #[test]
 fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
-    use std::os::unix::fs::PermissionsExt;
-
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -708,8 +685,11 @@ fn agent_start_follows_its_named_terminal_when_the_pane_moves() {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let fake_pi = bin.join("pi");
-    fs::write(&fake_pi, "#!/bin/sh\nCANDI_AGENT=pi exec /bin/sleep 10\n").unwrap();
-    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::support::write_executable(
+        &fake_pi,
+        "#!/bin/sh\nCANDI_AGENT=pi exec /bin/sleep 10\n",
+        0o755,
+    );
 
     let candi = spawn_candi_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
     wait_for_socket(&socket_path, Duration::from_secs(5));

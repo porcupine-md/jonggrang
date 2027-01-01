@@ -1,5 +1,6 @@
-//! Test helpers shared by the workspace crates (jg-core, jg-mcp, jg-cli unit
-//! and integration tests). Not used by product code.
+//! Installing executables that are exec'd right away, without ETXTBSY.
+//! Used by tests across the workspace (jg-core, jg-mcp, jg-cli, jg-tunnel,
+//! jonggrang-sdk) and by the e2e sandbox (`try_write_executable`).
 
 /// Install an executable for a test to run, from a `sh` child process.
 ///
@@ -11,7 +12,11 @@
 /// forks, and the child has exited before we return. The file is written
 /// next to `dst` and renamed over it (a new inode), as an installer does.
 #[cfg(unix)]
-fn install(dst: &std::path::Path, src: Option<&std::path::Path>, body: &[u8]) {
+fn install(
+    dst: &std::path::Path,
+    src: Option<&std::path::Path>,
+    body: &[u8],
+) -> std::io::Result<()> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut tmp = dst.as_os_str().to_owned();
@@ -27,28 +32,36 @@ fn install(dst: &std::path::Path, src: Option<&std::path::Path>, body: &[u8]) {
         .arg(src.map(|p| p.as_os_str()).unwrap_or_default())
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn sh to install a test executable");
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(body).expect("pipe the executable to sh");
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let wrote = stdin.write_all(body);
     drop(stdin);
-    let out = child.wait_with_output().expect("wait for sh");
-    assert!(
-        out.status.success(),
-        "install {}: {}",
-        dst.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!(
+            "install {}: {}",
+            dst.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    wrote
+}
+
+/// Write `body` to `dst` as an executable (mode 755), safe to exec at once;
+/// the fallible form of [`write_executable`], for product code.
+#[cfg(unix)]
+pub fn try_write_executable(dst: &std::path::Path, body: impl AsRef<[u8]>) -> std::io::Result<()> {
+    install(dst, None, body.as_ref())
 }
 
 /// Write `body` to `dst` as an executable (mode 755), safe to exec at once.
 #[cfg(unix)]
 pub fn write_executable(dst: &std::path::Path, body: impl AsRef<[u8]>) {
-    install(dst, None, body.as_ref());
+    install(dst, None, body.as_ref()).unwrap_or_else(|e| panic!("install a test executable: {e}"));
 }
 
 /// Copy `src` to `dst` as an executable (mode 755), safe to exec at once.
 #[cfg(unix)]
 pub fn copy_executable(src: &std::path::Path, dst: &std::path::Path) {
-    install(dst, Some(src), &[]);
+    install(dst, Some(src), &[]).unwrap_or_else(|e| panic!("install a test executable: {e}"));
 }

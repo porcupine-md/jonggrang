@@ -90,10 +90,8 @@ struct Host {
 }
 
 fn fake_operator(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-jonggrang");
-    std::fs::write(&p, FAKE_OPERATOR).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(&p, FAKE_OPERATOR);
     p
 }
 

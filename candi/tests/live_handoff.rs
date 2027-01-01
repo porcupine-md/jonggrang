@@ -1456,8 +1456,6 @@ fn live_handoff_accepts_canonical_pane_id_from_child_env() {
 
 #[test]
 fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
-    use std::os::unix::fs::PermissionsExt;
-
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -1468,15 +1466,14 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
     let started_marker = base.join("agent-started");
     let fake_pi = base.join("pi");
     fs::create_dir_all(&base).unwrap();
-    fs::write(
+    support::write_executable(
         &fake_pi,
         format!(
             "#!/bin/sh\nexport CANDI_AGENT=pi\necho started > {}\n/bin/sleep 30\n:\n",
             started_marker.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let spawned = spawn_server(&config_home, &runtime_dir, &api_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -1611,8 +1608,6 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
 
 #[test]
 fn live_handoff_keeps_agent_started_pane_after_agent_exits() {
-    use std::os::unix::fs::PermissionsExt;
-
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -1625,19 +1620,21 @@ fn live_handoff_keeps_agent_started_pane_after_agent_exits() {
     let bin = base.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let delayed_shell = bin.join("delayed-shell");
-    fs::write(&delayed_shell, "#!/bin/sh\n/bin/sleep 0.4\nexec /bin/sh\n").unwrap();
-    fs::set_permissions(&delayed_shell, fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(
+        &delayed_shell,
+        "#!/bin/sh\n/bin/sleep 0.4\nexec /bin/sh\n",
+        0o755,
+    );
     let fake_pi = bin.join("pi");
-    fs::write(
+    support::write_executable(
         &fake_pi,
         format!(
             "#!/bin/sh\nexport CANDI_AGENT=pi\necho started > {}\n/bin/sleep 1\necho exited > {}\n",
             started_marker.display(),
             exited_marker.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let path = format!("{}:/bin:/usr/bin", bin.display());
 
     let spawned = spawn_server_with_env(

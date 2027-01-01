@@ -187,7 +187,6 @@ pub async fn spec_host(lite: bool) -> SpecHost {
 
 /// Like [`spec_host`]; `push`: the operator servers offer server-push events.
 pub async fn spec_host_with(lite: bool, push: bool) -> SpecHost {
-    use std::os::unix::fs::PermissionsExt;
     let t = tempfile::tempdir().unwrap();
     let log = t.path().join("calls.jsonl");
     let q = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
@@ -196,8 +195,7 @@ pub async fn spec_host_with(lite: bool, push: bool) -> SpecHost {
         .replace("@LOG@", &q(&log))
         .replace("@PUSH@", if push { "True" } else { "False" });
     let exe = t.path().join("spec-jonggrang");
-    std::fs::write(&exe, script).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(&exe, script);
     let dir = TunnelDir::new(t.path().join("tunnel"));
     let mut cfg = DaemonConfig::new(dir.clone());
     cfg.relay = Relay::Disabled;

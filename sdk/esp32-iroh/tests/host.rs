@@ -54,11 +54,35 @@ for line in sys.stdin:
 "#;
 
 fn fake_operator(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-jonggrang");
-    std::fs::write(&p, FAKE_OPERATOR).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&p, FAKE_OPERATOR);
     p
+}
+
+/// Writes an executable from a `sh` child, never from this process: a
+/// sibling test thread's fork could inherit a write fd held here, and
+/// exec'ing the file then fails with ETXTBSY. A local copy of
+/// `jg_core::testexec::write_executable` (this crate is its own workspace).
+fn write_executable(dst: &Path, body: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut tmp = dst.as_os_str().to_owned();
+    tmp.push(".installing");
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            r#"cat > "$1" && chmod 755 "$1" && mv -f "$1" "$2""#,
+            "install",
+        ])
+        .arg(&tmp)
+        .arg(dst)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(body.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success(), "install {}", dst.display());
 }
 
 async fn host(t: &Path) -> (Daemon, TunnelDir) {

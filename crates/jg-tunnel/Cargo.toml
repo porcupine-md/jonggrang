@@ -24,4 +24,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 libc = "0.2"
 
 [dev-dependencies]
+jg-core.workspace = true
 tempfile.workspace = true

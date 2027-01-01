@@ -2,13 +2,16 @@
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[path = "support/exec.rs"]
+mod exec;
+use exec::write_executable;
 
 const CHECK_NOTICE: &str = "# Tailscale SSH requires an additional check.";
 const CHECK_URL: &str = "# To authenticate, visit: https://login.tailscale.com/a/test";
@@ -71,7 +74,7 @@ fn check_authentication_output(framed_shell: bool) {
     let advanced_path = temp_dir.join("ssh-advanced");
     let first_done_path = temp_dir.join("ssh-first-done");
     let ssh_path = temp_dir.join("ssh");
-    fs::write(
+    write_executable(
         &ssh_path,
         format!(
             r#"#!/bin/sh
@@ -101,10 +104,8 @@ printf '\n%s\n' '{LATER_FAILURE}' >&2
 exit 255
 "#
         ),
-    )
-    .expect("write fake ssh");
-    fs::set_permissions(&ssh_path, fs::Permissions::from_mode(0o755))
-        .expect("make fake ssh executable");
+        0o755,
+    );
 
     let inherited_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{inherited_path}", temp_dir.display());

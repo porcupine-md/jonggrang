@@ -2,12 +2,15 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+#[path = "support/exec.rs"]
+mod exec;
+use exec::write_executable;
 
 use serde_json::{json, Value};
 
@@ -97,12 +100,11 @@ impl Harness {
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&session).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
-        fs::write(root.join("bin/ssh"), SSH).unwrap();
-        fs::set_permissions(root.join("bin/ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&root.join("bin/ssh"), SSH, 0o700);
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_candi"), root.join("remote candi")).unwrap();
         fs::create_dir_all(root.join("remote bin")).unwrap();
         let remote_wrapper = root.join("remote bin/candi");
-        fs::write(
+        write_executable(
             &remote_wrapper,
             r#"#!/bin/sh
 if [ "$TEST_MODE" = old ]; then printf 'candi-api-bridge-v1\n'; exit 2; fi
@@ -115,9 +117,8 @@ case "$*" in
 esac
 exec "$TEST_REMOTE_CANDI" "$@"
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&remote_wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         fs::write(state.join("endpoints.json"), serde_json::to_vec(&json!({
             "version": 1,
             "ssh": [{"id": PROFILE_ID, "label": "mac", "target": "fake-mac", "session": "fleet", "enabled": true}]

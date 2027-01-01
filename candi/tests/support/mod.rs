@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
 
+mod exec;
+pub use exec::write_executable;
+
 static PID_REGISTRY: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static RUNTIME_DIR_REGISTRY: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static INIT: Once = Once::new();

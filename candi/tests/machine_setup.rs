@@ -2,10 +2,13 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[path = "support/exec.rs"]
+mod exec;
+use exec::write_executable;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
@@ -143,8 +146,7 @@ fn setup_options(
     };
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::create_dir_all(root.join("config").join(app)).unwrap();
-    fs::write(root.join("bin/ssh"), SSH).unwrap();
-    fs::set_permissions(root.join("bin/ssh"), fs::Permissions::from_mode(0o700)).unwrap();
+    write_executable(&root.join("bin/ssh"), SSH, 0o700);
     fs::write(
         root.join("config").join(app).join("config.toml"),
         "onboarding = false\n[remote]\nmanage_ssh_config = false\n",

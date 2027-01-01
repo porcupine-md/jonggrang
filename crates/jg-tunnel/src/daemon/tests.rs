@@ -608,14 +608,11 @@ async fn drop_upload_through_the_daemon_for_control_devices() {
 /// device variable, then echoes stdin (one JSON-RPC line in, one out).
 #[cfg(unix)]
 fn fake_operator(dir: &std::path::Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-jonggrang");
-    std::fs::write(
+    jg_core::testexec::write_executable(
         &p,
         "#!/bin/sh\necho \"$*\"\necho \"device=$JG_TUNNEL_DEVICE\"\nexec cat\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     p
 }
 
@@ -867,19 +864,16 @@ mod ports;
 #[cfg(unix)]
 #[tokio::test]
 async fn pane_stream_runs_the_viewer_child_and_stops_it_with_the_client() {
-    use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
     let exe = bin.path().join("fake-jonggrang");
     let out = bin.path().display().to_string();
-    std::fs::write(
+    jg_core::testexec::write_executable(
         &exe,
         format!(
             "#!/bin/sh\necho \"$*\" > {out}/argv\necho $$ > {out}/pid\n\
              printf '\\006\\000\\000\\000\\002{{}}'\nexec sleep 30\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let h = host_with(Duration::from_secs(10), |cfg| {
         cfg.exe = exe;
         cfg.operator_projects = vec!["/srv/p".into()];

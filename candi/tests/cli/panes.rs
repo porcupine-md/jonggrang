@@ -185,14 +185,11 @@ fn wait_output_matches_recent_unwrapped_text() {
 
     let token = "WRAP_WAIT_TEST_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
     let script = base.join("emit-long-token.sh");
-    std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{token}'\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
-    }
+    crate::support::write_executable(
+        &script,
+        format!("#!/bin/sh\nprintf '%s\\n' '{token}'\n"),
+        0o755,
+    );
 
     let run = run_cli(
         &socket_path,

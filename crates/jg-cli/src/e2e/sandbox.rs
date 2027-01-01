@@ -6,7 +6,6 @@
 //! started inside the sandbox and removes the temp dirs.
 use anyhow::{bail, Context};
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -148,10 +147,10 @@ impl Sandbox {
 
     fn install_bin(&self, fakes: &[&str]) -> anyhow::Result<()> {
         let q = crate::files::sh_quote(&self.exe.display().to_string());
+        // Written from a sh child: an fd opened for writing here could leak
+        // into a concurrent fork and make exec fail with ETXTBSY.
         let write = |name: &str, body: &str| -> anyhow::Result<()> {
-            let p = self.bin_dir.join(name);
-            std::fs::write(&p, body)?;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))?;
+            jg_core::testexec::try_write_executable(&self.bin_dir.join(name), body)?;
             Ok(())
         };
         write("jonggrang", &format!("#!/bin/sh\nexec {q} \"$@\"\n"))?;

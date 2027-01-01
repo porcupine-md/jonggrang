@@ -26,10 +26,8 @@ impl Host {
 /// A fake `jonggrang` for operator streams: prints its argv, then echoes
 /// stdin.
 fn fake_operator(dir: &std::path::Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("fake-jonggrang");
-    std::fs::write(&p, "#!/bin/sh\necho \"$*\"\nexec cat\n").unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    jg_core::testexec::write_executable(&p, "#!/bin/sh\necho \"$*\"\nexec cat\n");
     p
 }
 
@@ -455,19 +453,16 @@ async fn term_stream_over_lite_runs_in_a_pty() {
 #[cfg(unix)]
 #[tokio::test]
 async fn pane_stream_over_lite_runs_the_viewer_child() {
-    use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
     let exe = bin.path().join("fake-jonggrang");
     let out = bin.path().display().to_string();
-    std::fs::write(
+    jg_core::testexec::write_executable(
         &exe,
         format!(
             "#!/bin/sh\necho \"$*\" > {out}/argv\necho $$ > {out}/pid\n\
              printf '\\006\\000\\000\\000\\002{{}}'\nexec sleep 30\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let h = host_with(|cfg| cfg.exe = exe).await;
     let seed = pair(&h, Mode::ReadOnly, true).await;
 
