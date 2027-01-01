@@ -34,10 +34,12 @@ pub struct UpArgs {
     /// every team is a space of its own.
     #[arg(short = 's', long)]
     pub session: Option<String>,
-    /// Ask instead of automating: Claude runs with acceptEdits (prompts for
-    /// shell commands; jonggrang's own MCP tools are pre-allowed unless
-    /// `ask.allow_jonggrang_tools: false`) and the "trust this folder"
-    /// dialog is left to you. Default is full automation: no permission prompts, trust accepted
+    /// Ask instead of automating: Claude runs in its default permission
+    /// mode and asks before every Bash command (its own read-only ones such
+    /// as `ls` excepted), other MCP servers' tools and edits outside the
+    /// project; edits inside the project and jonggrang's own MCP tools are
+    /// pre-allowed (the latter unless `ask.allow_jonggrang_tools: false`);
+    /// the "trust this folder" dialog is left to you. Default is full automation: no permission prompts, trust accepted
     /// (the project folder is pre-trusted in Claude's ~/.claude.json);
     /// jonggrang's hooks (leases, secrets) stay the guardrail.
     #[arg(long)]
@@ -188,9 +190,10 @@ pub fn agent_args(kind: &str, yolo: bool, root: &std::path::Path) -> Vec<String>
 }
 
 /// [`agent_args`] with `launch` (the harness's hook/tool args) after the
-/// permission and trust args, before the system prompt. `allow_jonggrang`
-/// (`ask.allow_jonggrang_tools`): without `yolo`, jonggrang's own MCP tools
-/// run without a prompt ([`jg_hook::harness::ask_allow_args`]).
+/// permission and trust args, before the system prompt. Without `yolo`
+/// the ask-mode allow rules follow ([`jg_hook::harness::ask_allow_args`]):
+/// Claude edits inside `root` without a prompt, and with `allow_jonggrang`
+/// (`ask.allow_jonggrang_tools`) runs jonggrang's own MCP tools without one.
 fn agent_args_with(
     kind: &str,
     yolo: bool,
@@ -205,8 +208,12 @@ fn agent_args_with(
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    if !yolo && allow_jonggrang {
-        args.extend(jg_hook::harness::ask_allow_args(kind));
+    if !yolo {
+        args.extend(jg_hook::harness::ask_allow_args(
+            kind,
+            root,
+            allow_jonggrang,
+        ));
     }
     if let Some(trust) = spec.trust_args.filter(|_| yolo) {
         args.extend(trust(root));
@@ -2351,9 +2358,10 @@ mod tests {
             agent_args("claude", false, root),
             [
                 "--permission-mode",
-                "acceptEdits",
+                "default",
                 "--allowedTools",
                 "mcp__jonggrang",
+                "Edit(//nonexistent/jg-proj/**)",
                 "--append-system-prompt",
                 sp.as_str()
             ]
@@ -2660,41 +2668,72 @@ mod tests {
         assert!(cfg["mcpServers"]["local-docs"].is_object());
     }
 
-    /// `up --ask`: Claude pre-allows jonggrang's own MCP server for the run
-    /// (right after the permission mode, followed by a flag so the
-    /// variadic `--allowedTools` takes only it); `ask.allow_jonggrang_tools:
-    /// false` leaves it out; full automation never needs it; harnesses
+    /// `up --ask`: Claude runs in `default` permission mode (never
+    /// `acceptEdits`, which auto-approves `mkdir`/`rm -rf`), then one
+    /// `--allowedTools` flag with jonggrang's own MCP server (unless
+    /// `ask.allow_jonggrang_tools: false`) and an Edit rule for the project
+    /// root only, followed by a flag so the variadic option takes only
+    /// those; never a Bash rule. Full automation never needs it; harnesses
     /// without a switch get nothing.
     #[test]
     fn ask_mode_harness_preallows_jonggrang_tools() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
+        let real = std::fs::canonicalize(root).unwrap();
+        let edit = format!("Edit(/{}/**)", real.display());
         let h = tempfile::tempdir().unwrap();
         let home = h.path().to_path_buf();
         let bin = std::path::Path::new("/opt/jg/jonggrang");
         let m = jg_core::AgentModel::default();
-        let allow = ["--allowedTools".to_string(), "mcp__jonggrang".into()];
-        let has = |a: &[String]| a.windows(2).any(|w| w == allow);
 
         let ask = agent_launch_with("claude", &m, false, true, root, bin, &home).unwrap();
         assert_eq!(
-            ask.args[..5],
+            ask.args[..6],
             [
                 "--permission-mode",
-                "acceptEdits",
+                "default",
                 "--allowedTools",
                 "mcp__jonggrang",
+                edit.as_str(),
                 "--settings"
             ],
             "{:?}",
             ask.args
         );
-        // Never a wildcard over other servers or built-in tools.
+        // Never a wildcard over other servers or built-in tools, never Bash,
+        // never acceptEdits / bypass.
         assert_eq!(ask.args.iter().filter(|a| a.contains("mcp__")).count(), 1);
+        for bad in [
+            "acceptEdits",
+            "bypassPermissions",
+            "--dangerously-skip-permissions",
+        ] {
+            assert!(!ask.args.iter().any(|a| a == bad), "{bad}: {:?}", ask.args);
+        }
+        assert!(
+            !ask.args.iter().any(|a| a.starts_with("Bash")),
+            "{:?}",
+            ask.args
+        );
 
         let off = agent_launch_with("claude", &m, false, false, root, bin, &home).unwrap();
-        assert!(!has(&off.args), "{:?}", off.args);
-        assert!(!off.args.iter().any(|a| a == "--allowedTools"));
+        assert_eq!(
+            off.args[..5],
+            [
+                "--permission-mode",
+                "default",
+                "--allowedTools",
+                edit.as_str(),
+                "--settings"
+            ],
+            "{:?}",
+            off.args
+        );
+        assert!(
+            !off.args.iter().any(|a| a.contains("mcp__")),
+            "{:?}",
+            off.args
+        );
 
         for allow_jg in [true, false] {
             let yolo = agent_launch_with("claude", &m, true, allow_jg, root, bin, &home).unwrap();
@@ -2711,7 +2750,7 @@ mod tests {
                 assert_eq!(with, without, "{k}");
             }
         }
-        assert!(jg_hook::harness::ask_allow_args("nosuch").is_empty());
+        assert!(jg_hook::harness::ask_allow_args("nosuch", root, true).is_empty());
     }
 
     #[test]

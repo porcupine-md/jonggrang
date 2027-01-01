@@ -25,6 +25,10 @@ use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+/// Ask mode (`up --ask`) uses `--ask-for-approval untrusted`: Codex asks
+/// before every command outside its known-safe read-only set. Not
+/// `on-request`, where the model itself decides when to ask and
+/// `workspace-write` lets `mkdir` / `rm -rf` in the project run silently.
 fn launch_args(yolo: bool) -> &'static [&'static str] {
     if yolo {
         &[
@@ -36,7 +40,7 @@ fn launch_args(yolo: bool) -> &'static [&'static str] {
             "--sandbox",
             "workspace-write",
             "--ask-for-approval",
-            "on-request",
+            "untrusted",
             "--dangerously-bypass-hook-trust",
         ]
     }

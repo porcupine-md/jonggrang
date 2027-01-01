@@ -12,19 +12,46 @@ use jg_proto::{HookDecision, HookEvent, HookInput, Result, Tool};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+/// `up --ask` runs Claude in its `default` permission mode, never
+/// `acceptEdits`: current Claude Code's `acceptEdits` also auto-approves
+/// filesystem Bash commands (`mkdir`, `touch`, `rm -rf`, `mv` …) in the
+/// working directory, so an `--ask` agent ran them without a prompt.
 fn launch_args(yolo: bool) -> &'static [&'static str] {
     if yolo {
         &["--dangerously-skip-permissions"]
     } else {
-        &["--permission-mode", "acceptEdits"]
+        &["--permission-mode", "default"]
     }
 }
 
-/// `up --ask`: allow every tool of our MCP server without a prompt, for
-/// this run only (`mcp__jonggrang` is Claude's server-wide rule). Bash,
-/// Edit, other servers … still ask.
-pub(super) fn ask_allow_args() -> Vec<String> {
-    vec!["--allowedTools".into(), "mcp__jonggrang".into()]
+/// `up --ask` allow rules, for this run only (nothing is written to any
+/// settings file), as one `--allowedTools` flag (it is variadic):
+/// - `mcp__jonggrang` (Claude's server-wide rule: every tool of our MCP
+///   server) when `allow_jonggrang` (`ask.allow_jonggrang_tools`);
+/// - `Edit(/<root>/**)`: file edits inside the project stay silent, as
+///   `acceptEdits` kept them (`//` = an absolute path; Edit rules cover
+///   Write, MultiEdit and NotebookEdit too). Claude still asks before
+///   edits outside the project and in its protected paths (`.claude/`,
+///   `.git/` …); jonggrang's lease hook still denies files outside the
+///   task's lease.
+///
+/// Bash, other MCP servers, web fetches … still ask (Claude's own
+/// read-only commands such as `ls`, `cat`, `date` excepted).
+pub(super) fn ask_allow_args(root: &Path, allow_jonggrang: bool) -> Vec<String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut args = vec!["--allowedTools".to_string()];
+    if allow_jonggrang {
+        args.push("mcp__jonggrang".into());
+    }
+    args.push(edit_rule(&root));
+    args
+}
+
+/// Claude permission rule allowing edits anywhere under `root` (absolute).
+pub fn edit_rule(root: &Path) -> String {
+    let r = root.display().to_string();
+    let r = r.trim_end_matches('/');
+    format!("Edit(/{r}/**)")
 }
 
 pub const SPEC: Spec = Spec {

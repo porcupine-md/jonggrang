@@ -47,7 +47,7 @@ fn codex_is_an_available_mcp_harness() {
     );
     assert!(
         ask.windows(2)
-            .any(|w| w == ["--ask-for-approval", "on-request"]),
+            .any(|w| w == ["--ask-for-approval", "untrusted"]),
         "{ask:?}"
     );
     // Our hooks must run without an interactive `/hooks` review either way.

@@ -77,25 +77,52 @@ look at. See [Interactive terminal](operator-mcp.md#interactive-terminal).
 By default agents run in full automation (Claude Code with
 `--dangerously-skip-permissions`): the checks above are what stands
 between them and your machine. `jonggrang up --ask` adds the harness's own
-permission prompts on top (Claude Code in `acceptEdits` mode).
+permission prompts on top. jonggrang's hook never answers "allowed" to a
+tool call, so it cannot skip one of those prompts: it only denies a call
+(leases, secrets, bash guard) or says nothing and lets the harness decide.
 
-With `--ask` you are still asked before:
+Claude Code runs with `--permission-mode default`. It never uses
+`acceptEdits` any more, because current Claude Code's `acceptEdits` also
+approves filesystem commands (`mkdir`, `touch`, `rm -rf`, `mv`, `cp` …) in
+the working directory without asking. With `--ask` Claude asks before:
 
-- every Bash command,
-- every tool of another MCP server,
+- every Bash command, `rm -rf` included. Claude's own short list of
+  read-only commands (`ls`, `cat`, `pwd`, `date` …) runs without a prompt,
+  and so does `jonggrang skill` (the one rule `jonggrang` adds);
+- every file edit outside the project, and edits to Claude's protected
+  paths inside it (`.claude/`, `.git/` …);
+- every tool of another MCP server;
 - every other tool the harness asks about (web fetches …).
 
-File edits inside the project run without asking (`acceptEdits`), as
-before. You are not asked before jonggrang's own MCP tools (`task_next`,
+File edits inside the project run without asking: the launch passes
+`--allowedTools Edit(/<project root>/**)` for that run (`//` is Claude's
+absolute-path form, and Edit rules also cover Write, MultiEdit and
+NotebookEdit). jonggrang's lease hook still denies any file outside the
+task's lease, and the gate still decides what is committed. Bash has no
+allow rule at all, so a shell command can't slip through an edit rule.
+
+You are not asked before jonggrang's own MCP tools (`task_next`,
 `task_done`, `link_send`, `mem_search` …): jonggrang already controls
 every one of them. Leases decide which files a task may touch, the gate
 decides what is committed, the ledger decides which role may run which
 tool, and a reviewer approves the result when the team has one. A prompt
 there would only add answers (one per tool per agent, a dozen for a small
-team) and no safety. The allow rule is passed on the launch command line
-for that run (Claude Code: `--allowedTools mcp__jonggrang`) and never
-written to your harness settings. `ask.allow_jonggrang_tools: false` in
-`jonggrang.yaml` brings those prompts back ([Config](config.md#ask-mode)).
+team) and no safety. The allow rules go on the launch command line for
+that run only (Claude Code: `--allowedTools mcp__jonggrang Edit(…)`) and are
+never written to your harness settings. Rules in your own settings
+(`~/.claude/settings.json`, the project's `.claude/settings.json`) still
+apply: an `allow` rule there skips the prompt it matches. `ask.allow_jonggrang_tools: false` in
+`jonggrang.yaml` brings the jonggrang tool prompts back
+([Config](config.md#ask-mode)).
+
+Other harnesses under `--ask`:
+
+| Harness | Mode | What asks |
+|---|---|---|
+| Codex | `--sandbox workspace-write --ask-for-approval untrusted` | every command outside Codex's known-safe read-only set (not `on-request`, where the model decides when to ask) |
+| omp | `--approval-mode always-ask-cached` | every tool call it gates; an answer is remembered for the session (`-cached`) |
+| Gemini, Qwen, Copilot, Kimi, Crush, Kilo, Antigravity, Qoder | the harness's own default (no skip flag) | whatever that default asks about, usually shell commands and edits |
+| Pi, opencode | no permission prompts of their own | nothing: `--ask` adds no prompt, and jonggrang's hooks are the only check |
 
 ## How it is enforced
 

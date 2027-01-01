@@ -46,7 +46,12 @@ above 1.0 only with an explicit budget the agent has outgrown.
 ## Ask mode
 
 `jonggrang up --ask` starts agents that ask you before they act, instead of
-in full automation. The `ask:` block says what they still ask about:
+in full automation: Claude Code in its `default` permission mode asks before
+every Bash command (its own read-only ones such as `ls` excepted), edits
+outside the project and other MCP servers' tools; edits inside the project
+run without a prompt. What each harness asks:
+[Security: `--ask` mode](security.md#--ask-mode). The `ask:` block says what
+they still ask about:
 
 ```yaml
 ask:
@@ -62,7 +67,7 @@ harness settings):
 
 | Harness | How |
 |---|---|
-| Claude Code | `--allowedTools mcp__jonggrang` on the launch command line: every tool of the `jonggrang` MCP server, nothing else |
+| Claude Code | `--allowedTools mcp__jonggrang` on the launch command line: every tool of the `jonggrang` MCP server, nothing else (the same flag always carries `Edit(/<project root>/**)`, with or without this key) |
 | Pi, opencode | Nothing needed: they do not ask before MCP or extension tools |
 | Codex and the others | Nothing yet: they still ask for jonggrang's tools in `--ask` mode |
 

@@ -363,15 +363,16 @@ pub fn env_allow(kind: &str) -> &'static [&'static str] {
     get(kind).map_or(&[], |s| s.env_allow)
 }
 
-/// Launch args that pre-allow jonggrang's own MCP tools for harness `kind`
-/// in ask mode (`up --ask`, `ask.allow_jonggrang_tools`), so the agent is
-/// not asked once per jonggrang tool: those calls are already policed by
-/// jonggrang (leases, gate, reviewer). Per run only, never written to the
-/// user's settings. Empty for a harness with no such switch (or that never
-/// asks about MCP tools).
-pub fn ask_allow_args(kind: &str) -> Vec<String> {
+/// Launch args for harness `kind` in ask mode (`up --ask`), per run only,
+/// never written to the user's settings. Claude: `allow_jonggrang`
+/// (`ask.allow_jonggrang_tools`) pre-allows jonggrang's own MCP tools, so
+/// the agent is not asked once per jonggrang tool (those calls are already
+/// policed by jonggrang: leases, gate, reviewer), and file edits under
+/// `root` stay silent ([`claude::ask_allow_args`]). Empty for a harness
+/// with no such switch (or that never asks about MCP tools).
+pub fn ask_allow_args(kind: &str, root: &Path, allow_jonggrang: bool) -> Vec<String> {
     match kind {
-        "claude" => claude::ask_allow_args(),
+        "claude" => claude::ask_allow_args(root, allow_jonggrang),
         _ => vec![],
     }
 }
@@ -746,6 +747,71 @@ pub(crate) fn field(v: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `up --ask` relies on the harness's own prompt: a PreToolUse allow
+    /// from our hook must never answer "allowed" (which would skip that
+    /// prompt), only deny or say nothing. [`render_json`] (Pi, opencode,
+    /// omp, kilo) is jonggrang's own plugin protocol, not the harness's:
+    /// those plugins act only on `block`, so its `"allow"` grants nothing.
+    /// `up --ask` Claude: `default` mode (never `acceptEdits`, which lets
+    /// `mkdir` / `rm -rf` run silently), edits allowed under the root only,
+    /// no Bash rule.
+    #[test]
+    fn claude_ask_mode_args() {
+        let s = require("claude").unwrap();
+        assert_eq!((s.launch_args)(false), ["--permission-mode", "default"]);
+        let root = Path::new("/nonexistent/jg ask/proj/");
+        assert_eq!(
+            ask_allow_args("claude", root, true),
+            [
+                "--allowedTools",
+                "mcp__jonggrang",
+                "Edit(//nonexistent/jg ask/proj/**)"
+            ]
+        );
+        assert_eq!(
+            ask_allow_args("claude", root, false),
+            ["--allowedTools", "Edit(//nonexistent/jg ask/proj/**)"]
+        );
+        for k in KINDS {
+            let a = ask_allow_args(k, root, true);
+            assert!(!a.iter().any(|x| x.starts_with("Bash")), "{k}: {a:?}");
+            assert!(
+                !(get(k).unwrap().launch_args)(false).contains(&"acceptEdits"),
+                "{k}"
+            );
+        }
+    }
+
+    #[test]
+    fn pre_tool_allow_never_grants_permission() {
+        for s in ALL.iter().filter(|s| s.available) {
+            for context in [None, Some("note".to_string())] {
+                let d = HookDecision::Allow { context };
+                let o = (s.render)(HookEvent::PreTool, &d);
+                if o.stdout == render_json(&d).stdout {
+                    continue;
+                }
+                let low = o.stdout.to_lowercase();
+                for grant in [
+                    "\"allow\"",
+                    "\"approve\"",
+                    "\"approved\"",
+                    "\"accept\"",
+                    "\"yes\"",
+                ] {
+                    assert!(!low.contains(grant), "{}: {}", s.name, o.stdout);
+                }
+            }
+            let o = (s.render)(
+                HookEvent::PreTool,
+                &HookDecision::Block {
+                    reason: "leased".into(),
+                },
+            );
+            assert!(!o.stdout.to_lowercase().contains("\"allow\""), "{}", s.name);
+        }
+    }
 
     #[test]
     fn kinds_are_the_available_specs() {

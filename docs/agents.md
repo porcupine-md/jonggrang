@@ -158,10 +158,15 @@ Without call ids every tool hook answers a pending prompt, as before.
 ### What `--ask` agents still ask about
 
 An agent started by `jonggrang up --ask` shows a permission prompt (a
-`needs_input` of kind `permission`) for Bash commands, other MCP servers'
-tools and anything else its harness asks about, but not for jonggrang's own
-MCP tools: those are pre-allowed for the run (`ask.allow_jonggrang_tools`,
-default `true`; [Config](config.md#ask-mode), why it is safe:
+`needs_input` of kind `permission`) for every Bash command (Claude Code:
+`rm -rf` included, its own read-only commands such as `ls` or `date` and
+`jonggrang skill` excepted), edits outside the project, other MCP servers'
+tools and anything else its harness asks about. Claude runs in its
+`default` permission mode, not `acceptEdits`, which would approve `mkdir`
+or `rm -rf` in the project without asking. Edits inside the project and
+jonggrang's own MCP tools are pre-allowed for the run
+(`ask.allow_jonggrang_tools`, default `true`; [Config](config.md#ask-mode);
+why it is safe and what each harness asks:
 [Security](security.md#--ask-mode)). Agents in full automation (the
 default) show no permission prompts at all.
 
