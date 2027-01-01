@@ -9,7 +9,7 @@ device, drive projects, boards, reviews and candi through the
 
 | SDK | Language | Transports | Platforms | Full API | Status | Install and build |
 |---|---|---|---|---|---|---|
-| [`jonggrang-sdk`](../crates/jonggrang-sdk) ([quick start](#rust-quick-start)) | Rust | iroh, lite | Linux, macOS, Windows; Linux on RISC-V and ARM ([platforms](#platforms)) | yes, plus the terminal stream | available | git dependency |
+| [`jonggrang-sdk`](../crates/jonggrang-sdk) ([quick start](#rust-quick-start)) | Rust | iroh, lite, stdio (local child) | Linux, macOS, Windows; Linux on RISC-V and ARM ([platforms](#platforms)) | yes, plus the terminal stream | available | git dependency |
 | [`jonggrang-sdk-core`](../crates/jonggrang-sdk-core) ([below](#core-crate-no_std)) | Rust, `no_std` | lite | microcontrollers (RP2350 experimental) | protocol types and the lite handshake | available | git dependency |
 | [`sdk/c`](../sdk/c) ([below](#c-sdk-esp32-and-posix)) | C99 | lite | ESP32 (ESP-IDF, Arduino), POSIX, small MCUs | yes (`jg_op_<tool>`) | available | `make -C sdk/c`; ESP-IDF component; Arduino library |
 | [`sdk/esp32-iroh`](../sdk/esp32-iroh) ([platforms](#platforms)) | Rust firmware | iroh | ESP32-C6 (RISC-V) and ESP32-S3 (Xtensa); std ESP-IDF; not the C3 | board and events (the SDK under it has every tool) | builds; its host test and the e2e run it on a PC; not yet run on hardware | `cargo run --release` with espup's `esp` toolchain |
@@ -166,6 +166,57 @@ while let Some(ev) = events.next().await {
   }
   # Ok(()) }
   ```
+
+- **`Operator::pane_stream(pane_id)`** (or `pane_stream_with(opts)`)
+  watches a pane through the operator connection itself (`pane/subscribe`,
+  [Pane streams](operator-mcp.md#pane-streams-panesubscribe)): the same
+  `PaneStream` and `PaneEvent`s, built from `pane/output` notifications;
+  dropping it sends `pane/unsubscribe`. It needs a server that advertises
+  `capabilities.experimental["jonggrang/pane"]`
+  (`Operator::streams_panes()`; otherwise `Error::Refused`). It is the
+  way to watch a pane over the [stdio transport](#stdio-transport).
+
+### Stdio transport
+
+A client on the host itself needs no tunnel, pairing or network: it can
+run the operator server as a child process and speak to it on stdin and
+stdout (`jonggrang mcp --operator`, [Operator MCP](operator-mcp.md)). The
+child runs as your user, in the mode and scope you give it.
+
+```rust,no_run
+# async fn demo() -> jonggrang_sdk::Result<()> {
+use jonggrang_sdk::{EventFilter, Mode, OperatorCommand};
+
+let op = OperatorCommand::new()        // `jonggrang` on PATH; .binary(path) for another
+    .mode(Mode::ReadOnly)              // --mode (default: the server's, control)
+    .project("/home/me/code/app")      // --project, repeatable
+    .spawn()
+    .await?;
+println!("{:#}", op.team_status().await?);
+let mut events = op.events(EventFilter::default()); // push, as over the tunnel
+let mut pane = op.pane_stream("w1:p2").await?;      // pane/output notifications
+# let _ = (&mut events, &mut pane);
+op.close().await; // kills the child
+# Ok(()) }
+```
+
+- **`Operator::stdio(cmd)`** takes any `std::process::Command` that speaks
+  the operator protocol on stdio (`stdio_named(cmd, client_name)` sets
+  `clientInfo.name`). **`OperatorCommand`** builds the usual one:
+  `binary`, `mode`, `project`, `session`, `arg`, `env`, `current_dir`,
+  `client_name`, or `args([...])` to replace the whole argument list
+  (e.g. `ssh box jonggrang mcp --operator`); `command()` returns the
+  `std::process::Command`, `spawn()` opens it.
+- The child's stdin, stdout and stderr are pipes. Replies may come back
+  out of order (the server answers calls concurrently); the SDK matches
+  them by id, as over the tunnel. `Operator::events` uses push
+  (`events/subscribe`), and `Operator::pane_stream` watches panes.
+- `Operator::close` (or dropping the last handle) kills the child. If the
+  child exits on its own, pending and later calls fail with
+  `Error::Closed` naming its exit status and the last lines of its
+  stderr. A binary that cannot start is `Error::Unreachable`.
+- Feature `stdio` (in the default set). It spawns processes, so it is
+  not part of `mobile` or the embedded feature sets.
 
 ### Lite transport
 
@@ -492,11 +543,15 @@ cargo run -p jonggrang-sdk --example lite -- pair <addr> <host-id> <code>  # pai
 cargo run -p jonggrang-sdk --example lite -- <machine> [project]     # team_status over lite
 cargo run -p jonggrang-sdk --example native -- <machine> <project> info   # grant, push, host_info
 cargo run -p jonggrang-sdk --example native -- <machine> <project> stream <pane> <match> [text]  # pane stream
+cargo run -p jonggrang-sdk --example native -- stdio <project> info  # a local `jonggrang mcp --operator` child
 ```
 
 `native` makes the calls a desktop client makes (`info`, `call TOOL
 [JSON]`, `raw METHOD [JSON]`, `stream`, `push KINDS WANT…`). The
-`native-client-api` e2e scenario drives it.
+`native-client-api` e2e scenario drives it. The machine `stdio` uses the
+[stdio transport](#stdio-transport) instead of a paired machine:
+`$JONGGRANG_BIN` (default `jonggrang` on PATH) in mode `$NATIVE_MODE`
+(default the server's), with pane streams over the operator connection.
 
 ## Platforms
 
@@ -506,7 +561,7 @@ every target below, with no C cross compiler.
 
 | Platform | Transport | Crate and features | Status |
 |---|---|---|---|
-| Desktop and server: Linux, macOS and Windows on x86_64, macOS on Apple silicon | iroh, lite | `jonggrang-sdk` (defaults: `tls-auto`, `desktop`, `mdns`) | tested in CI |
+| Desktop and server: Linux, macOS and Windows on x86_64, macOS on Apple silicon | iroh, lite | `jonggrang-sdk` (defaults: `tls-auto`, `desktop`, `mdns`, `stdio`) | tested in CI |
 | Linux on RISC-V (`riscv64gc`) and ARM (`aarch64`, `armv7`) | iroh, lite | `jonggrang-sdk` (defaults; `tls-auto` uses the pure-Rust provider there), or `default-features = false, features = ["tls-rustcrypto", "mdns"]` on a small board | `cargo check` in CI |
 | Android (`aarch64-linux-android`, `x86_64-linux-android`) and iOS (`aarch64-apple-ios`, `aarch64-apple-ios-sim`) | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["mobile"]` ([below](#mobile-android-and-ios)) | builds in CI (Android with the NDK, iOS on macOS); not yet run on a device |
 | ESP32 with ESP-IDF (std), through iroh | iroh, lite | `jonggrang-sdk`, `default-features = false, features = ["tls-rustcrypto"]`; firmware example [`sdk/esp32-iroh`](../sdk/esp32-iroh) | builds for ESP32-C6 and ESP32-S3, not yet run on hardware |
@@ -520,6 +575,7 @@ The features of `jonggrang-sdk`:
 | `tls-auto` (default) | iroh transport. Uses ring as the TLS crypto provider on x86, x86_64, Apple, Windows and Android, as iroh's defaults do, and the pure-Rust provider on other targets. |
 | `desktop` (default) | iroh's port mapping (UPnP, NAT-PMP), metrics and fast Apple datapath. Leave it out on small devices. |
 | `mdns` (default) | local network discovery: find the host on the LAN by its endpoint id, no internet needed ([below](#local-network-discovery-mdns)). Pure Rust; not part of `tls-rustcrypto`, so embedded builds add it explicitly. |
+| `stdio` (default) | the [stdio transport](#stdio-transport): `Operator::stdio` and `OperatorCommand`, a local `jonggrang mcp --operator` child. Spawns processes, so not for mobile or embedded builds. |
 | `mobile` | `tls-auto` and `mdns` without `desktop`: for Android and iOS apps ([below](#mobile-android-and-ios)). |
 | `tls-rustcrypto` | iroh transport with the pure-Rust provider (RustCrypto, plus QUIC packet protection on AES-128-GCM) on every target. Needs no C compiler, so it suits ESP-IDF. `jonggrang_sdk::rustcrypto_provider()` returns the provider. |
 | `tls-ring` | iroh transport with ring on every target. Needs a C compiler for the target. |
