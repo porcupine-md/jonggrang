@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 680" width="960" height="680" role="img" aria-labelledby="t d">
   <title id="t">jonggrang SDK family</title>
-  <desc id="d">All SDKs speak client protocol 1 and generate their typed methods from docs/api/jonggrang-api.json. Over iroh (available): the Rust jonggrang-sdk on desktops and servers, the same SDK on Linux RISC-V and ARM with pure-Rust TLS, and the ESP32 firmware sdk/esp32-iroh for ESP32-C6 (RISC-V) and ESP32-S3 (Xtensa) on std ESP-IDF; TypeScript over iroh in wasm is planned. Over the lite transport (TCP or WebSocket, available): the TypeScript SDK for browsers, Node, Bun and Deno, the Python SDK, the C SDK for ESP32 (ESP-IDF, Arduino), POSIX and no-std microcontrollers, and the Rust SDK's lite client. One host daemon, jonggrang tunnel up, serves both. jonggrang-sdk-core holds the shared protocol types for the Rust SDK and the host.</desc>
+  <desc id="d">All SDKs speak client protocol 1 and generate their typed methods from docs/api/jonggrang-api.json. Over iroh (available): the Rust jonggrang-sdk on desktops and servers, the same SDK on Linux RISC-V and ARM with pure-Rust TLS, and the ESP32 firmware sdk/esp32-iroh for ESP32-C6 (RISC-V) and ESP32-S3 (Xtensa) on std ESP-IDF; TypeScript has no iroh client: iroh does not run in the browser, so it uses lite. Over the lite transport (TCP or WebSocket, available): the TypeScript SDK for browsers, Node, Bun and Deno, the Python SDK, the C SDK for ESP32 (ESP-IDF, Arduino), POSIX and no-std microcontrollers, and the Rust SDK's lite client. One host daemon, jonggrang tunnel up, serves both. jonggrang-sdk-core holds the shared protocol types for the Rust SDK and the host.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker>
     <style>
@@ -14,7 +14,7 @@
   </defs>
   <rect x="0" y="0" width="960" height="680" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
   <text x="24" y="34" class="h">SDK family and transports</text>
-  <text x="24" y="54" class="s">Solid border: available. Dashed: planned. All speak client protocol 1; typed methods come from docs/api/jonggrang-api.json.</text>
+  <text x="24" y="54" class="s">Solid border: available. Dashed: not available. All speak client protocol 1; typed methods come from docs/api/jonggrang-api.json.</text>
 
   <!-- transports and host -->
   <rect x="380" y="140" width="200" height="100" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
@@ -47,7 +47,7 @@
   <text x="38" y="237" class="s">C6 (RISC-V), S3 (Xtensa); ESP-IDF, Rust firmware</text>
   <rect x="24" y="256" width="300" height="52" rx="9" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="6 4"/>
   <text x="38" y="278" class="h">TypeScript over iroh (wasm)</text>
-  <text x="38" y="297" class="s">later: plugs into connectWith(transport)</text>
+  <text x="38" y="297" class="s">TypeScript: lite; iroh not in the browser</text>
   <path class="msg" d="M324 102L378 175" marker-end="url(#a)"/>
   <path class="msg" d="M324 162L378 185" marker-end="url(#a)"/>
   <path class="msg" d="M324 222L378 200" marker-end="url(#a)"/>

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 800" width="1100" height="800" role="img" aria-labelledby="t d">
-  <title id="t">Planned peer pairing: one code, both directions</title>
-  <desc id="d">Planned design, not built. A's user runs peer invite with a mode and a project and gets a ticket and a one-time code. The code goes to B's user out of band. B's user runs peer add with the ticket and the code. B's daemon dials A and sends the code and B's name. A's user is asked to approve B as a peer, in the invited mode and scope, and says yes. A replies with ok and the mode B has on A. B sends its own host id, addresses and name over the same stream. B's user is asked what A may do on B, mode and projects, and answers. B sends that grant to A. Both sides write one row for the other in peers.json, holding the mode in each direction.</desc>
+  <title id="t">Peer pairing: one code, both directions</title>
+  <desc id="d">A's user runs peer invite with a mode and a project and gets a ticket and a one-time code. The code goes to B's user out of band. B's user runs peer add with the ticket and the code. B's daemon dials A and sends the code and B's name. A's user is asked to approve B as a peer, in the invited mode and scope, and says yes. A replies with ok and the mode B has on A. B sends its own host id, addresses and name over the same stream. B's user is asked what A may do on B, mode and projects, and answers. B sends that grant to A. Both sides write one row for the other in peers.json, holding the mode in each direction.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker>
     <style>
@@ -15,7 +15,7 @@
     </style>
   </defs>
   <rect x="0" y="0" width="1100" height="800" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text x="24" y="34" class="h">Peer pairing (planned: none of this exists yet)</text>
+  <text x="24" y="34" class="h">Peer pairing: one code, both directions</text>
 
   <rect x="35" y="50" width="170" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/>
   <text x="120" y="72" class="h" text-anchor="middle">A's user</text>

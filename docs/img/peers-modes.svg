@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 640" width="1100" height="640" role="img" aria-labelledby="t d">
-  <title id="t">Planned peer modes, scope and revoke, per direction</title>
-  <desc id="d">Planned design, not built. Each side grants the other a mode and a project scope, stored on the granting side, so the two directions are independent. Mode read-only lets the peer read the boards in scope and message agents in scope. Mode control also lets it offer tasks (phase 2), each accepted by a human or the local lead before it runs. Full is not offered to peers: shell, exec, ssh, term and port forwarding stay tunnel-device features. Scope: projects, none until named at approval. Revoke: peer remove on either side ends both directions at once; peer mode and peer scope change only what the other side may do here. In no mode can a peer run a command or shell, type into a pane, attach, read files, read or write memory, edit leases, approve reviews, add agents, change this side's peer settings, or reach a project outside its scope.</desc>
+  <title id="t">Peer modes, scope and revoke, per direction</title>
+  <desc id="d">Each side grants the other a mode and a project scope, stored on the granting side, so the two directions are independent. Mode read-only lets the peer read the boards in scope and message agents in scope. Mode control also lets it offer tasks, each accepted by a human or the local lead before it runs. Full is not offered to peers: shell, exec, ssh, term and port forwarding stay tunnel-device features. Scope: projects, none until named at approval. Revoke: peer remove on either side ends both directions at once; peer mode and peer scope change only what the other side may do here. In no mode can a peer run a command or shell, type into a pane, attach, read files, read or write memory, edit leases, approve reviews, add agents, change this side's peer settings, or reach a project outside its scope.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
     <style>
@@ -16,7 +16,7 @@
     </style>
   </defs>
   <rect x="0" y="0" width="1100" height="640" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text x="550" y="30" class="h" text-anchor="middle">Peer modes (planned): each side decides what the other may do here</text>
+  <text x="550" y="30" class="h" text-anchor="middle">Peer modes: each side decides what the other may do here</text>
 
   <!-- direction strip -->
   <rect x="20" y="50" width="200" height="110" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
@@ -52,7 +52,7 @@
   <text x="380" y="320" class="yes" text-anchor="middle">yes</text>
   <text x="480" y="320" class="yes" text-anchor="middle">yes</text>
   <line x1="36" y1="334" x2="540" y2="334" class="g"/>
-  <text x="36" y="356" class="s">offer tasks to this board (phase 2)</text>
+  <text x="36" y="356" class="s">offer tasks to this board</text>
   <text x="36" y="374" class="s">each needs a human or lead yes here</text>
   <text x="380" y="356" class="no" text-anchor="middle">no</text>
   <text x="480" y="356" class="yes" text-anchor="middle">yes</text>

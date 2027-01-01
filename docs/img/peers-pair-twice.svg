@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 480" width="1100" height="480" role="img" aria-labelledby="t d">
-  <title id="t">Two-way control today: two independent tunnel pairings</title>
-  <desc id="d">Works today. To control in both directions, server A and server B pair twice. Pairing 1: B is the host (tunnel up, tunnel pair) and A joins as a device, so A can drive B; code, mode, scope, log and revoke for it live on B. Pairing 2: A is the host and B joins, so B can drive A; its code, mode, scope, log and revoke live on A. Nothing ties the two together: revoking one leaves the other, and neither carries agent messages or delegated tasks.</desc>
+  <title id="t">Two-way control with the tunnel alone: two independent pairings</title>
+  <desc id="d">With the tunnel alone, to control in both directions, server A and server B pair twice. Pairing 1: B is the host (tunnel up, tunnel pair) and A joins as a device, so A can drive B; code, mode, scope, log and revoke for it live on B. Pairing 2: A is the host and B joins, so B can drive A; its code, mode, scope, log and revoke live on A. Nothing ties the two together: revoking one leaves the other, and neither carries agent messages or delegated tasks.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
     <style>
@@ -13,7 +13,7 @@
     </style>
   </defs>
   <rect x="0" y="0" width="1100" height="480" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text x="550" y="30" class="h" text-anchor="middle">Two-way today = two separate one-way pairings</text>
+  <text x="550" y="30" class="h" text-anchor="middle">Tunnel alone: two-way = two separate one-way pairings</text>
 
   <!-- servers -->
   <rect x="20" y="56" width="230" height="330" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
@@ -61,5 +61,5 @@
   <text x="550" y="234" class="s" text-anchor="middle">revoke one, the other keeps working</text>
 
   <text x="550" y="420" class="s" text-anchor="middle">Each arrow is operator control (the operator MCP tools in that pairing's mode).</text>
-  <text x="550" y="440" class="s" text-anchor="middle">Neither pairing carries agent messages or delegated tasks: that is what planned peers add.</text>
+  <text x="550" y="440" class="s" text-anchor="middle">Neither pairing carries agent messages or delegated tasks: that is what peers add.</text>
 </svg>

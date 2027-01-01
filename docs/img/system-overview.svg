@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 610" width="1100" height="610" role="img" aria-labelledby="t d">
   <title id="t">jonggrang system overview</title>
-  <desc id="d">On the host, one jonggrang binary plays every role. candi, the embedded terminal workspace, runs harness agents (Claude Code, Pi, Codex and others) and the board in panes. Each agent's hooks call jonggrang hook (normalize, policies, render) and its tools call jonggrang mcp (the team tools). Both, and the board, read and write the project's SQLite ledger in .jonggrang/state.db; tasks commit to the one shared git checkout, with project memory committed in .jonggrang/memory. The viewer shows files, git and issues; the board talks to the forge through gh or glab for issues, CI reactions and the bot. The tunnel daemon (jonggrang tunnel up) checks the device allowlist and mode and serves operator streams through the operator MCP server (53 tools) and term streams through jonggrang attach. Remote clients reach it over iroh (QUIC with relay fallback) or the lite transport (TCP or WebSocket with Noise IK): the jonggrang CLI on a laptop, the Rust jonggrang-sdk, the TypeScript, Python and C SDKs, ESP32 and RISC-V or ARM boards, and outside MCP agents.</desc>
+  <desc id="d">On the host, one jonggrang binary plays every role. candi, the embedded terminal workspace, runs harness agents (Claude Code, Pi, Codex and others) and the board in panes. Each agent's hooks call jonggrang hook (normalize, policies, render) and its tools call jonggrang mcp (the team tools). Both, and the board, read and write the project's SQLite ledger in .jonggrang/state.db; tasks commit to the one shared git checkout, with project memory committed in .jonggrang/memory. The viewer shows files, git and issues; the board talks to the forge through gh or glab for issues, CI reactions and the bot. The tunnel daemon (jonggrang tunnel up) checks the device allowlist and mode and serves operator streams through the operator MCP server (the operator API tools) and term streams through jonggrang attach. Remote clients reach it over iroh (QUIC with relay fallback) or the lite transport (TCP or WebSocket with Noise IK): the jonggrang CLI on a laptop, the Rust jonggrang-sdk, the TypeScript, Python and C SDKs, ESP32 and RISC-V or ARM boards, and outside MCP agents.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
     <style>
@@ -47,7 +47,7 @@
   <text x="396" y="206" class="m">stdio JSON-RPC, per agent</text>
   <rect x="380" y="230" width="280" height="62" rx="10" fill="#fef3c7" stroke="#d97706"/>
   <text x="396" y="254" class="h">jonggrang mcp --operator</text>
-  <text x="396" y="274" class="s">53 tools · modes · confirm in candi</text>
+  <text x="396" y="274" class="s">API tools · modes · confirm in candi</text>
 
   <path class="l" d="M340 140H378" marker-end="url(#a)"/>
   <text x="344" y="134" class="m">hooks</text>

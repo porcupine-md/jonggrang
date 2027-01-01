@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 520" width="1100" height="520" role="img" aria-labelledby="t d">
-  <title id="t">jonggrang peers overview (planned)</title>
-  <desc id="d">Planned design. Server A and server B each run a jonggrang tunnel daemon with a team, a ledger and a link bus. They are joined by one peer link: iroh first (mDNS on the LAN, direct QUIC, relay fallback), or lite (TCP plus Noise, optional WebSocket) to a configured LAN or VPN address. Over the peer stream flow agent messages (name@peer, store and forward, acks), and in phase 2 delegated tasks, task_wait results (commit, learnings) and board status. Both directions are authenticated by public keys and encrypted end to end; each side keeps its own mode and project scope for the other.</desc>
+  <title id="t">jonggrang peers overview</title>
+  <desc id="d">Server A and server B each run a jonggrang tunnel daemon with a team, a ledger and a link bus. They are joined by one peer link: iroh first (mDNS on the LAN, direct QUIC, relay fallback), or lite (TCP plus Noise, optional WebSocket) to a configured LAN or VPN address. Over the peer stream flow agent messages (name@peer, store and forward, acks), delegated tasks, task_wait results (commit, learnings) and board status. Both directions are authenticated by public keys and encrypted end to end; each side keeps its own mode and project scope for the other.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
     <style>
@@ -14,7 +14,7 @@
     </style>
   </defs>
   <rect x="0" y="0" width="1100" height="520" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text x="550" y="30" class="h" text-anchor="middle">jonggrang peers (planned: none of this exists yet)</text>
+  <text x="550" y="30" class="h" text-anchor="middle">jonggrang peers: one pairing, both directions</text>
 
   <!-- server A -->
   <rect x="20" y="50" width="300" height="400" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.6"/>
@@ -32,7 +32,7 @@
   <text x="56" y="338" class="s">B's mode + project scope here</text>
   <text x="56" y="356" class="s">log · revoke · rate limits</text>
   <text x="40" y="400" class="s">devices (laptop, phone, SDK)</text>
-  <text x="40" y="418" class="s">keep using the tunnel as today</text>
+  <text x="40" y="418" class="s">keep using the tunnel as before</text>
   <line x1="170" y1="180" x2="170" y2="192" class="l"/>
   <line x1="170" y1="262" x2="170" y2="274" class="l"/>
 
@@ -71,8 +71,8 @@
   <!-- what flows -->
   <rect x="360" y="340" width="380" height="110" rx="10" fill="#ffffff" stroke="#64748b"/>
   <text x="376" y="362" class="k">What flows (both ways)</text>
-  <text x="376" y="382" class="s">phase 1: messages name@peer, store and forward, acks</text>
-  <text x="376" y="402" class="s">phase 2: delegated tasks, task_wait results</text>
+  <text x="376" y="382" class="s">messages name@peer, store and forward, acks</text>
+  <text x="376" y="402" class="s">delegated tasks (task_add @peer), task_wait results</text>
   <text x="376" y="420" class="s">(commit, learnings), board status (status --peers)</text>
   <text x="376" y="440" class="s">never: shell, exec, term, files, memory writes</text>
 
