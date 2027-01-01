@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 450" width="1100" height="450" role="img" aria-labelledby="t d">
-  <title id="t">Planned peer transports: iroh by default, lite only when configured</title>
-  <desc id="d">Planned design, not built. When B dials its peer A, it tries in order: 1, iroh on the local network, found by mDNS, direct; 2, iroh direct across networks, using the saved addresses and DNS lookup with hole punching; 3, iroh through a relay when no direct path works, where the relay sees only ciphertext; 4, lite, plain TCP with a Noise handshake, optionally WebSocket, only when the peer was added with a lite address such as a VPN or Tailscale IP. iroh is the default. peer add --lite makes lite the first choice for that peer; --transport iroh or lite pins one and turns the fallback off. Every transport authenticates both ends by their keys and encrypts end to end.</desc>
+  <title id="t">Peer transports: iroh by default, lite only when configured</title>
+  <desc id="d">When B dials its peer A, it tries in order: 1, iroh on the local network, found by mDNS, direct; 2, iroh direct across networks, using the saved addresses and DNS lookup with hole punching; 3, iroh through a relay when no direct path works, where the relay sees only ciphertext; 4, lite, plain TCP with a Noise handshake, optionally WebSocket, only when the peer was added with a lite address such as a VPN or Tailscale IP. iroh is the default, with lite as a fallback only when a lite address is known. A peer paired with peer add --lite ADDR --host ID is pinned to lite (transport: lite in peers.json) and dials only lite. Every transport authenticates both ends by their keys and encrypts end to end.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
     <style>
@@ -13,7 +13,7 @@
     </style>
   </defs>
   <rect x="0" y="0" width="1100" height="450" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text x="550" y="30" class="h" text-anchor="middle">How a peer link picks its transport (planned): iroh first, lite only when configured</text>
+  <text x="550" y="30" class="h" text-anchor="middle">How a peer link picks its transport: iroh first, lite only when configured</text>
 
   <!-- iroh band -->
   <rect x="20" y="52" width="790" height="26" rx="6" fill="#dcfce7" stroke="#16a34a"/>
@@ -66,10 +66,10 @@
 
   <!-- knobs -->
   <rect x="20" y="316" width="1060" height="114" rx="12" fill="#ffffff" stroke="#64748b"/>
-  <text x="36" y="340" class="k">Change the order for one peer</text>
-  <text x="36" y="362" class="m">peer add --lite 100.64.0.5:7394 …</text>
-  <text x="330" y="362" class="s">lite becomes that peer's first choice (e.g. a Tailscale IP)</text>
-  <text x="36" y="384" class="m">--transport iroh|lite</text>
-  <text x="330" y="384" class="s">pins one transport and turns the fallback off</text>
+  <text x="36" y="340" class="k">How you pair decides the order</text>
+  <text x="36" y="362" class="m">peer add &lt;ticket|uri&gt;</text>
+  <text x="330" y="362" class="s">iroh (the default); lite only as a fallback when a lite address is known</text>
+  <text x="36" y="384" class="m">peer add --lite 100.64.0.5 --host ID</text>
+  <text x="330" y="384" class="s">pins that peer to lite (transport: lite in peers.json): it dials only lite, e.g. a Tailscale IP</text>
   <text x="36" y="410" class="s">Every step authenticates both ends by their ed25519 keys and encrypts end to end; peer list shows the transport each live link uses.</text>
 </svg>
