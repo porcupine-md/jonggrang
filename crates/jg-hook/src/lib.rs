@@ -29,6 +29,7 @@ mod render;
 pub mod resume;
 pub mod review_guard;
 pub mod security;
+pub mod transcript;
 pub mod usage;
 
 pub use bashwatch::TOUCH_SLACK_MS;
