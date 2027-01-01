@@ -7,6 +7,36 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.53.1] - 2027-01-02
+
+Two fixes: the operator's interactive terminal accepts Enter and other
+whitespace-only input, and the board no longer nudges an idle worker
+toward a task that `task_next` would refuse.
+
+### Fixed
+
+- Operator `pane_write` with `encoding: "utf8"` refused a lone `"\r"`
+  (Enter), `" "`, `"\t"` or any other whitespace-only `data` with
+  "missing required argument `data`", because the argument was trimmed
+  before the check. `data` is now passed byte-exact, never trimmed, in
+  both `utf8` and `base64`; only a missing or empty string is refused.
+  Operator `pane_send` and `pane_keys` already kept whitespace.
+  See [Operator MCP](docs/operator-mcp.md).
+- The board's "There is a ready task for you: call task_next" nudge used
+  its own copy of the claim rules, so it fired for tasks that only
+  waited on a lease held by another task (or that the worker could not
+  take), and `task_next` then answered that no task was ready. The nudge
+  and `task_next` now share one readiness rule (deps done, role, harness
+  kind and profile match, paths not leased by another task, not reserved
+  or handed off away from the worker, no pending fresh restart). A
+  worker is nudged again only when its set of claimable tasks changes,
+  and two workers are no longer nudged in the same round toward tasks
+  whose paths overlap. See [Teams](docs/teams.md#nudges).
+
+### Known issues
+
+- macOS binaries are not signed yet.
+
 ## [0.53.0] - 2027-01-01
 
 `--ask` now really asks: Claude workers no longer run filesystem Bash
@@ -2169,6 +2199,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.53.1]: https://github.com/porcupine-md/jonggrang/compare/v0.53.0...v0.53.1
 [0.53.0]: https://github.com/porcupine-md/jonggrang/compare/v0.52.0...v0.53.0
 [0.52.0]: https://github.com/porcupine-md/jonggrang/compare/v0.51.0...v0.52.0
 [0.51.0]: https://github.com/porcupine-md/jonggrang/compare/v0.50.0...v0.51.0

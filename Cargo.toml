@@ -6,7 +6,7 @@ members = ["crates/*"]
 exclude = ["candi"]
 
 [workspace.package]
-version = "0.53.0"
+version = "0.53.1"
 edition = "2021"
 license = "MIT"
 
@@ -19,7 +19,7 @@ jg-runtime = { path = "crates/jg-runtime" }
 jg-mcp = { path = "crates/jg-mcp" }
 # Published with jonggrang-sdk: the version must equal [workspace.package]
 # version (bump both together, docs/release.md).
-jonggrang-sdk-core = { path = "crates/jonggrang-sdk-core", version = "0.53.0" }
+jonggrang-sdk-core = { path = "crates/jonggrang-sdk-core", version = "0.53.1" }
 candi = { path = "candi" }
 anyhow = "1"
 thiserror = "2"
