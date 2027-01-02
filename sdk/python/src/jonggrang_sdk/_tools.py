@@ -1659,7 +1659,8 @@ class AsyncTools:
 
         Returns: The `jonggrang branch … --json` document: list (an array of branch
         teams; `base` is the branch one was started from, or null), show (one row),
-        create (name, branch, path, session) or close (closed, branch, path, pushed).
+        create (name, branch, base, path, session) or close (closed, branch, path,
+        pushed).
 
         Modes: read-only, control, full.
         Confirm in control mode: conditional.
@@ -3977,7 +3978,8 @@ class SyncTools:
 
         Returns: The `jonggrang branch … --json` document: list (an array of branch
         teams; `base` is the branch one was started from, or null), show (one row),
-        create (name, branch, path, session) or close (closed, branch, path, pushed).
+        create (name, branch, base, path, session) or close (closed, branch, path,
+        pushed).
 
         Modes: read-only, control, full.
         Confirm in control mode: conditional.

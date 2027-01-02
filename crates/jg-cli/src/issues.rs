@@ -632,6 +632,11 @@ fn pr(root: &Path, n: u64, dry_run: bool, json: bool) -> anyhow::Result<ActionRe
             url: None,
         });
     }
+    if let Some(b) = &base {
+        if !crate::clone::on_origin(&c.path, b) {
+            bail!("the base branch {b} is not on origin: push it first (git push origin {b})");
+        }
+    }
     let push = Command::new("git")
         .args(["push", "-u", "origin", &c.branch])
         .current_dir(&c.path)

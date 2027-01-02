@@ -2090,7 +2090,7 @@ Branch teams of a project (`jonggrang branch … --json`): list, show one (name)
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 | `push` | boolean |  | close: push the branch to origin first (true) or drop its changes (false). |
 
-**Result** (json): The `jonggrang branch … --json` document: list (an array of branch teams; `base` is the branch one was started from, or null), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).
+**Result** (json): The `jonggrang branch … --json` document: list (an array of branch teams; `base` is the branch one was started from, or null), show (one row), create (name, branch, base, path, session) or close (closed, branch, path, pushed).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"branch"}}

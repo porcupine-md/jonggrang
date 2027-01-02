@@ -369,6 +369,10 @@ fn team_set(op: &Operator, args: &Map<String, Value>) -> Result<Vec<String>, Str
 
 fn branch(op: &Operator, root: &Path, args: &Map<String, Value>) -> ToolOut {
     let action = branch_action(args)?;
+    let base = opt_str(args, "base")?.filter(|b| !b.trim().is_empty());
+    if base.is_some() && action != "create" {
+        return Err(format!("base is only for create, not for {action}"));
+    }
     let name = opt_str(args, "name")?.filter(|n| !n.trim().is_empty());
     let need = |what: &str| {
         name.clone()
@@ -408,7 +412,7 @@ fn branch(op: &Operator, root: &Path, args: &Map<String, Value>) -> ToolOut {
                 "--session",
                 &session,
             ]);
-            if let Some(b) = opt_str(args, "base")?.filter(|b| !b.trim().is_empty()) {
+            if let Some(b) = base {
                 if b.starts_with('-') {
                     return Err("base must not start with -".into());
                 }

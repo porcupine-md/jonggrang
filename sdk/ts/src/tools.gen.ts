@@ -2964,7 +2964,7 @@ export abstract class ToolMethods {
    * Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session; a new branch starts from `base`), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.
    *
    * Tool `branch`; modes: read-only, control, full; in control mode it waits for a confirm in candi (conditional: action is close (closes a branch team and deletes its worktree)).
-   * @returns The `jonggrang branch … --json` document: list (an array of branch teams; `base` is the branch one was started from, or null), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).
+   * @returns The `jonggrang branch … --json` document: list (an array of branch teams; `base` is the branch one was started from, or null), show (one row), create (name, branch, base, path, session) or close (closed, branch, path, pushed).
    */
   branch(args?: BranchArgs, opts?: CallOptions): Promise<JsonValue> {
     return this.callTool("branch", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<JsonValue>;

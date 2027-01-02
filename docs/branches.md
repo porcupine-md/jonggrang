@@ -58,12 +58,18 @@ branch:
 The base is origin's branch after the fetch, else a local branch of that
 name. Commits on your local `develop` that are not pushed are not in it. A
 base that exists in neither place is an error. So is `--base` for a branch
-that already exists: it is checked out as it is.
+that already exists. Without `--base`, an existing branch is checked out as
+it is.
+
+jonggrang 0.54.1 and older refuse a `jonggrang.yaml` with `branch:`. Update
+every machine that uses the file first (`jonggrang update`).
 
 [Issue pickup](issues.md#pickup) and the [bot](bot.md#pickup) use the same
-base. Their pull request goes into the branch the work started from.
-jonggrang forgets that branch when you close the branch team: if you open
-the branch again, its pull request goes into `branch.base`, else the default
+base. Their pull request goes into the branch the work started from, so that
+branch must be on origin by then. jonggrang keeps its name in the
+repository's git config (`branch.<name>.jonggrang-base`). Closing the branch
+team does not change it; deleting the branch removes it. For a branch you
+made yourself the pull request goes into `branch.base`, else the default
 branch.
 
 ## Names and folders
