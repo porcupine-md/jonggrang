@@ -25,7 +25,10 @@ crate::cli::projection::cli_params! {
     pub struct PaneSplitParams => PaneSplitProjection {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub workspace_id: Option<String> => Field::new(None::<String>),
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        // `pane_id` is what every other pane method calls its target; without
+        // the alias an unknown `pane_id` was ignored and the split fell back
+        // to the focused pane, in whichever tab was focused.
+        #[serde(default, alias = "pane_id", skip_serializing_if = "Option::is_none")]
         pub target_pane_id: Option<String> => binding::target(true),
         pub direction: SplitDirection => Field::new(SplitDirection::Right).input(binding::split_direction()),
         #[serde(default, skip_serializing_if = "Option::is_none")]

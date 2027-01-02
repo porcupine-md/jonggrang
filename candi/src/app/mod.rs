@@ -2529,6 +2529,64 @@ mod tests {
         }
     }
 
+    /// Raw-socket callers name the split target `pane_id`, like every other
+    /// pane method. That used to be ignored, so the split fell back to the
+    /// focused pane and landed in the focused tab.
+    #[tokio::test]
+    async fn pane_split_by_pane_id_stays_in_the_background_tab() {
+        let _guard = config_env_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let original_shell = std::env::var_os("SHELL");
+        std::env::set_var("SHELL", exiting_test_command());
+
+        let mut app = test_app();
+        let mut workspace = Workspace::test_new("api-pane-split-by-pane-id-background-tab");
+        let background_tab = workspace.test_add_tab(Some("worker"));
+        workspace.switch_tab(0);
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+
+        let target_pane = app.state.workspaces[0].tabs[background_tab].root_pane;
+        let target_pane_id = app.pane_info(0, target_pane).unwrap().pane_id;
+        let target_tab_id = app.public_tab_id(0, background_tab).unwrap();
+        let focused_before = app.state.workspaces[0].focused_pane_id();
+
+        let request: crate::api::schema::Request = serde_json::from_value(serde_json::json!({
+            "id": "req_pane_split_by_pane_id",
+            "method": "pane.split",
+            "params": {"pane_id": target_pane_id, "direction": "right"},
+        }))
+        .unwrap();
+        let response = app.handle_api_request(request);
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+
+        assert_eq!(response["result"]["type"], "pane_info", "{response}");
+        assert_eq!(response["result"]["pane"]["tab_id"], target_tab_id);
+        assert_eq!(response["result"]["pane"]["focused"], false);
+        assert_eq!(
+            app.state.workspaces[0].tabs[background_tab]
+                .layout
+                .pane_ids()
+                .len(),
+            2
+        );
+        assert_eq!(app.state.workspaces[0].tabs[0].layout.pane_ids().len(), 1);
+        assert_eq!(app.state.workspaces[0].active_tab, 0);
+        assert_eq!(app.state.workspaces[0].focused_pane_id(), focused_before);
+
+        let runtimes: Vec<_> = app.terminal_runtimes.drain().collect();
+        for (_terminal_id, runtime) in runtimes {
+            runtime.shutdown();
+        }
+        match original_shell {
+            Some(value) => std::env::set_var("SHELL", value),
+            None => std::env::remove_var("SHELL"),
+        }
+    }
+
     #[tokio::test]
     async fn pane_split_request_applies_ratio() {
         let _guard = config_env_lock()

@@ -130,7 +130,24 @@ impl Fake {
             }
             "tab.create" | "pane.split" => {
                 let ws = params["workspace_id"].as_str().unwrap_or("w1").to_string();
-                let pane = json!({"pane_id": format!("{ws}:p9"), "workspace_id": ws, "tab_id": format!("{ws}:t9")});
+                // Like candi: a split lands in its target pane's tab (the
+                // focused pane's without a target); a new tab is t9.
+                let tab = if method == "tab.create" {
+                    format!("{ws}:t9")
+                } else {
+                    let panes = self.panes.borrow();
+                    let target = match params["target_pane_id"].as_str() {
+                        Some(id) => panes.iter().find(|p| p["pane_id"] == id),
+                        None => panes
+                            .iter()
+                            .find(|p| p["workspace_id"] == ws.as_str() && p["focused"] == true),
+                    };
+                    target.map_or(format!("{ws}:t1"), |p| {
+                        p["tab_id"].as_str().unwrap().to_string()
+                    })
+                };
+                let pane =
+                    json!({"pane_id": format!("{ws}:p9"), "workspace_id": ws, "tab_id": tab});
                 self.calls.borrow_mut().push((method.into(), params));
                 Ok(if method == "tab.create" {
                     json!({"type": "tab_created", "tab": {"tab_id": format!("{ws}:t9")}, "root_pane": pane})
@@ -413,6 +430,43 @@ fn control_refuses_risky_candi_actions_full_allows() {
         op.call(tool, &args(a)).unwrap();
     }
     assert!(fake.methods().ends_with(&["workspace.close".to_string()]));
+}
+
+/// pane_split on a pane in a background tab: candi gets that pane as
+/// `target_pane_id` (never the focused pane) and no focus, and the new
+/// pane is in the background tab, with or without a `name`.
+#[test]
+fn pane_split_in_a_background_tab_targets_that_pane_and_keeps_focus() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let fake = Fake::new();
+    let cli = Cli::new(vec![]);
+    let (c, r) = (
+        |m: &str, p: Value| fake.call(m, p),
+        |a: &[String]| cli.run(a),
+    );
+    let op = Operator::new(cfg(Mode::Control, vec![alpha]), &r).with_candi(&c);
+    for extra in [json!({}), json!({"name": "tests"})] {
+        let mut a = json!({"pane": "w1:p2"});
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = op.call("pane_split", &args(a)).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["pane"]["tab_id"], "w1:t2", "{out}");
+    }
+    let calls = fake.calls.borrow().clone();
+    let splits: Vec<&Value> = calls
+        .iter()
+        .filter(|(m, _)| m == "pane.split")
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(splits.len(), 2);
+    for p in splits {
+        assert_eq!(p["target_pane_id"], "w1:p2", "{p}");
+        assert_eq!(p["focus"], false, "{p}");
+    }
+    assert!(!fake.methods().iter().any(|m| m.ends_with(".focus")));
 }
 
 #[test]

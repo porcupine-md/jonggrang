@@ -680,6 +680,14 @@ the operator (control mode and up):
    sizing that pane from its own layout until the pane closes.
 5. `pane_close {pane}` closes it.
 
+**Splitting.** `pane_split` puts the new pane in the split pane's own
+tab, whichever tab is focused, and leaves focus where it was. Through
+`candi_call` (or candi's socket), `pane.split` takes the pane to split as
+`target_pane_id`, or as `pane_id` like every other pane method; with
+neither, it splits the focused pane of `workspace_id` (else of the active
+workspace). Candi before jonggrang 0.53.2 ignored `pane_id` there, so
+such a split landed beside the focused pane, in the focused tab.
+
 **Pane names.** `tab_create`, `pane_split` and `pane_open_shell` take an
 optional `name` (at most 64 characters, no control characters): the
 operator sets it as the new pane's candi label with candi's `pane.rename`
