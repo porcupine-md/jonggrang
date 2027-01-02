@@ -307,6 +307,56 @@ pub fn run(p: &Project, cmd: TaskCmd, json: bool) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
+        TaskCmd::Handoff { note, to, who } => {
+            let me = agent_required(p, who.agent)?;
+            let cur = l
+                .current_task(&me)?
+                .with_context(|| format!("{me} has no current task"))?;
+            let note = match note.filter(|n| !n.trim().is_empty()) {
+                Some(n) => n,
+                None => l
+                    .task_note(&cur.id)?
+                    .map(|n| n.text)
+                    .filter(|n| !n.trim().is_empty())
+                    .with_context(|| {
+                        format!(
+                            "task {} has no checkpoint note to reuse: pass --note",
+                            cur.id
+                        )
+                    })?,
+            };
+            let done = l.handoff_task(&me, &note, to.as_deref())?;
+            if let Some(a) = &done.to {
+                p.inbox.send(
+                    &me,
+                    &a.id,
+                    &format!(
+                        "{} handed you task {} without finishing it. Touched files stayed with \
+                         the task; you get its leases when you claim it. Note: {}\nCall \
+                         task_next — you are offered it first.",
+                        done.from_name,
+                        done.task.id,
+                        note.trim()
+                    ),
+                )?;
+            }
+            if json {
+                print_json(&named(l, &done.task));
+            } else {
+                let whom = done
+                    .to
+                    .as_ref()
+                    .map(|a| format!("to {}", a.name))
+                    .unwrap_or_else(|| "back to the queue".into());
+                println!(
+                    "{} {} handed off {whom}  {}",
+                    yellow("⇄"),
+                    bold(&done.task.id),
+                    dim("(leases released; restart fresh before the next claim)")
+                );
+            }
+            Ok(0)
+        }
         TaskCmd::Wait {
             on,
             path,

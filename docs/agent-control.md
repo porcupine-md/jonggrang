@@ -61,7 +61,8 @@ Legend: ✓ yes, — no.
 | `task retry` | ✓ | — | `task_retry` | |
 | `task cancel` | ✓ | `task_cancel` (lead) | `task_cancel` | |
 | `task revert` | ✓ | — | `task_revert` | confirm in control mode |
-| (none) | | `task_split`, `task_handoff`, `task_note` | — | MCP only: an agent's own task |
+| `task handoff` | ✓ | `task_handoff` | — | an agent's own task; releases its leases |
+| (none) | | `task_split`, `task_note` | — | MCP only: an agent's own task |
 | `lease list` | ✓ | `lease_list` | — | |
 | `lease release` | ✓ | `lease_release` | — | |
 | (none) | | `lease_extend`, `lease_request`, `lease_requests` | — | MCP only: an agent's own leases |

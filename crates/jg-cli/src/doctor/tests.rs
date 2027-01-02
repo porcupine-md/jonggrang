@@ -181,8 +181,9 @@ fn doctor_stuck_lease_fix_per_status() {
     let cancel = "jonggrang task cancel t1 --reason \"stuck lease\"";
     let want = |s: Option<TaskStatus>| -> String {
         match s {
-            Some(TaskStatus::Review | TaskStatus::Blocked) => "jonggrang task retry t1".into(),
-            Some(TaskStatus::Queued) => cancel.into(),
+            Some(TaskStatus::Review | TaskStatus::Blocked | TaskStatus::Queued) => {
+                "jonggrang task retry t1".into()
+            }
             Some(TaskStatus::Claimed | TaskStatus::Running | TaskStatus::Waiting) => {
                 format!("jonggrang agent restart worker-1  (or: {cancel})")
             }
@@ -195,9 +196,7 @@ fn doctor_stuck_lease_fix_per_status() {
         assert_eq!(stuck_fix("t1", s, "worker-1"), want(s), "{s:?}");
     }
     // Every printed command names a real subcommand with its required flags.
-    for s in [TaskStatus::Queued, TaskStatus::Running] {
-        assert!(stuck_fix("t1", Some(s), "w").contains("--reason"));
-    }
+    assert!(stuck_fix("t1", Some(TaskStatus::Running), "w").contains("--reason"));
 }
 
 /// `[board.keys]` / `[viewer.keys]`: a conflict and an unknown action are

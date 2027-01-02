@@ -16,8 +16,14 @@ A real claude worker is asked to edit a file another task leases: the hook block
 - An edit to a path nobody leases adds that path to the agent's own lease
   (auto-extend). Unplanned files are still tracked.
 - Leases are released when the task is done, goes to review, is blocked,
-  retried or cancelled. A task in review or blocked keeps a parked lease
-  (see below).
+  retried, handed off, put back in the queue (agent stopped, forgotten or
+  gone) or cancelled. A task in review or blocked, or handed off, keeps a
+  parked lease (see below).
+- A queued task never holds a lease. Claiming it ignores any lease rows of
+  its own, and the board releases leases a queued task still holds (an older
+  jonggrang left them on a handoff) every round and logs it
+  (`lease.healed`, `released stale lease … of queued task …`).
+  `jonggrang task retry <task>` on such a queued task does the same at once.
 - `jonggrang lease list` shows who holds what.
 - Symlinks are checked twice: as written and as their real target.
 - Two tasks may not hold overlapping globs. Overlap is decided segment by
@@ -26,9 +32,10 @@ A real claude worker is asked to edit a file another task leases: the hook block
 
 ### Parked leases
 
-A task whose gate fails goes to review, and a blocked task stops. Its
-edits are not committed yet. They stay in the shared checkout. So the task
-keeps a parked lease on those files.
+A task whose gate fails goes to review, a blocked task stops, and a
+handed-off task goes back in the queue. Its edits are not committed yet.
+They stay in the shared checkout. So the task keeps a parked lease on those
+files.
 
 - A parked lease covers only the files the task touched that still differ
   from HEAD, not the task's whole globs. A file another task leases now is
@@ -372,7 +379,12 @@ the split's reply and the lead's board line say it
 adds its parts to release-1 as well. One the assignee cannot finish goes back with
 `task_handoff {note, to?}`: the next assignee (or `to`) sees the note in
 `task_next`. A handoff queues the same task again and creates no successor,
-so its dependents need no change. Both are for the task's own assignee; the
+so its dependents need no change. It releases every lease of the task in the
+same transaction (event `lease.released`, `why: "handoff"`); the files it
+touched that are still uncommitted stay [parked](#parked-leases) for it, so
+no other task takes them. The next claimer, the fresh-restarted giver
+included, leases the task's paths again. `jonggrang task handoff --note …
+[--to AGENT]` is the CLI twin, run as the agent. Both are for the task's own assignee; the
 lead hears about them (`✂ t3 split …`, `⇄ t3 handed off …`).
 
 ### Restart fresh before claiming again
@@ -388,9 +400,11 @@ gave up and getting stuck on it again.
 
 The board's watchdog restarts such an agent fresh as soon as it holds no
 task (event `agent.refreshed`; see [Watchdog](teams.md#watchdog)). A fresh
-launch (`agent restart`, or the board's restart) clears the block. A task
-handed off with no `to` goes to another free agent of its role first; the
-agent that handed it off gets it back only when no one else could take it.
+launch (`agent restart`, or the board's restart) clears the block and
+starts with no context reading. A task handed off with no `to` is offered
+to another free agent of its role first: the agent that handed it off sees
+it after its other claimable tasks, and takes it back when it has nothing
+else to claim, rather than leave it queued.
 With the watchdog off (`watchdog: {enabled: false}`) nothing would restart
 the agent, so there is no such refusal.
 

@@ -597,7 +597,8 @@ An agent that holds no task but handed its last one off (`task_handoff`),
 or a worker with no task whose context is at `context_handoff` %, is
 restarted fresh at once (event `agent.refreshed`; at most once per
 `stuck_minutes / 2`), not left as "recovered". Until then its `task_next`
-is refused, so it cannot reclaim the task it just gave up; see
+is refused, so it cannot reclaim the task it just gave up (the handoff
+released the task's leases already, so any other agent may claim it); see
 [Restart fresh before claiming again](guards.md#restart-fresh-before-claiming-again).
 
 The agent's board row shows `stuck: <reason>` until it recovers. The event

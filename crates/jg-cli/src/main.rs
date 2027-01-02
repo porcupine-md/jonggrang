@@ -607,6 +607,21 @@ pub enum TaskCmd {
         #[command(flatten)]
         who: AgentArg,
     },
+    /// Give the agent's current task up without finishing it (the CLI twin
+    /// of task_handoff): it goes back in the queue with the note, its leases
+    /// are released at once (uncommitted files it touched stay parked for
+    /// it), and the agent may claim nothing until it is restarted fresh.
+    Handoff {
+        /// What is done, what is left (shown to the next assignee). Default:
+        /// the task's latest checkpoint note (task_note).
+        #[arg(long, allow_hyphen_values = true)]
+        note: Option<String>,
+        /// Offer the task to this agent first.
+        #[arg(long, value_name = "AGENT")]
+        to: Option<String>,
+        #[command(flatten)]
+        who: AgentArg,
+    },
     /// Wait for another task (`--on tN`) and/or a path leased by another
     /// task (`--path P`): the current task becomes `waiting`, keeps its
     /// leases, and the board wakes the agent when the wait ends.
@@ -623,7 +638,9 @@ pub enum TaskCmd {
         #[command(flatten)]
         who: AgentArg,
     },
-    /// Put a review/blocked task back in the queue.
+    /// Put a review/blocked task back in the queue. On a queued task that
+    /// still holds leases (left by an older jonggrang's handoff), release
+    /// them so it can be claimed.
     Retry { id: String },
     /// Drop a task that is no longer needed (lead or human only): its
     /// leases are released, its agent goes idle and is told, and queued

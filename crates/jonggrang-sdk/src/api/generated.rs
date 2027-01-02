@@ -1842,7 +1842,7 @@ impl Tool for PingArgs {
     }
 }
 
-/// The arguments of `task_retry` (planning): Put a task in review or blocked back in the queue (`jonggrang task retry --json`).
+/// The arguments of `task_retry` (planning): Put a task in review or blocked back in the queue; on a queued task that still holds leases, release them so it can be claimed (`jonggrang task retry --json`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TaskRetryArgs {
@@ -6671,7 +6671,7 @@ impl<'a> Tools<'a> {
 
     // --- planning: The lead's planning commands; each returns the matching `jonggrang <command> --json` document unchanged. ---
 
-    /// `task_retry`: Put a task in review or blocked back in the queue (`jonggrang task retry --json`).
+    /// `task_retry`: Put a task in review or blocked back in the queue; on a queued task that still holds leases, release them so it can be claimed (`jonggrang task retry --json`).
     ///
     /// Modes: control, full. Optional: `project`.
     pub fn task_retry(&self, task: impl Into<String>) -> Call<'a, TaskRetryArgs> {

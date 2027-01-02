@@ -1,0 +1,57 @@
+# task_handoff → the board's fresh restart → task_next claims the task.
+# worker-1 runs the fake harness idle (E2E_FAKE_IDLE), so the scenario
+# drives it through the CLI as that agent: it claims `hm`, hands it off
+# (`task handoff`, the CLI twin of task_handoff), and the task's lease is
+# released at once. Its next claim is refused until the board's watchdog
+# restarts it with a fresh session; then it takes its own task back (no
+# other worker is there) and holds the lease again.
+name: handoff-fresh-restart
+description: handoff releases the leases; after the board's fresh restart task_next claims the task
+timeout: 180
+covers:
+  - "crates/jg-core/src/{handoff,fresh,taskpick,leases_park,lib}.rs"
+  - "crates/jg-cli/src/{task,watchdog,engine}.rs"
+  - "crates/jg-cli/src/agentcmd/**"
+  - "crates/jg-mcp/src/tools_handoff.rs"
+  - "e2e/53-handoff-fresh-restart.yaml"
+env:
+  E2E_FAKE_IDLE: "1"
+files:
+  src/a.txt: "a\n"
+steps:
+  - run: jonggrang up --no-start --no-interactive --agents claude --lead claude --reviewer none --workers claude --no-files --no-git
+  - run: jonggrang task add --id hm --title "Hand me off" --paths 'src/**' --accept true
+  - run: jonggrang up --no-files --no-git --settle-secs 1
+    timeout: 60
+  - agent: {name: worker-1, role: worker}
+  - name: worker-1 claims hm
+    run: jonggrang task next
+    as: worker-1
+    expect: 'claimed hm'
+  - lease: {glob: 'src/**', task: hm}
+  - name: and hands it off
+    run: jonggrang task handoff --note "half done; finish the rest"
+    as: worker-1
+    expect: 'hm handed off back to the queue'
+  - name: the queued task holds no lease any more
+    lease: {glob: 'src/**', held: false}
+  - task: {id: hm, status: queued}
+  - name: the same session may not claim again
+    run: jonggrang task next
+    as: worker-1
+    exit: any
+    expect: 'restart first'
+  - name: the board restarts worker-1 with a fresh session
+    wait: jonggrang events --json
+    expect: '"kind":\s*"agent.refreshed"'
+    timeout: 90
+  - name: the fresh session claims its own handed-off task
+    wait: jonggrang task next
+    as: worker-1
+    expect: 'claimed hm'
+    timeout: 30
+  - task: {id: hm, status: claimed, assignee: worker-1}
+  - lease: {glob: 'src/**', task: hm}
+  - name: the handoff note reached the claimer
+    run: jonggrang task get hm
+    expect: 'half done'

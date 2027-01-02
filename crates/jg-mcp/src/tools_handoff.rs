@@ -42,7 +42,7 @@ pub(crate) fn defs() -> Vec<Value> {
         ),
         tool(
             "task_handoff",
-            "Give your current task up without finishing it. Uncommitted edits stay in the checkout; the touched-file list and leases stay with the task. note is stored and shown by task_next to the next assignee; omit it to reuse your latest checkpoint note (task_note). If to is set, that agent is offered the task first; otherwise another free agent is. Afterwards you may not claim a task until you are restarted with a fresh session: end your turn.",
+            "Give your current task up without finishing it. Uncommitted edits stay in the checkout and the touched-file list stays with the task; its leases are released at once (the uncommitted files it touched stay parked for it, so no other task takes them). note is stored and shown by task_next to the next assignee; omit it to reuse your latest checkpoint note (task_note). If to is set, that agent is offered the task first; otherwise another free agent is. Afterwards you may not claim a task until you are restarted with a fresh session: end your turn.",
             json!({
                 "note": {"type": "string", "description": "What the next assignee needs to know (left as the task note; task_next shows it). Omit to reuse the task's latest checkpoint note (task_note)."},
                 "to": {"type": "string", "description": "Agent id, name or alias who should get the task first. Omit to put it back on the queue for anyone."}
@@ -160,17 +160,17 @@ fn task_handoff(srv: &Server, args: &Map<String, Value>) -> ToolOut {
     let done = l.handoff_task(me, &note, to.as_deref()).map_err(fmt_err)?;
     if let Some(a) = &done.to {
         let body = format!(
-            "{} handed you task {} without finishing it. Leases and touched files stayed with the task. Note: {}\nCall task_next — you are offered it first.",
+            "{} handed you task {} without finishing it. Touched files stayed with the task; you get its leases when you claim it. Note: {}\nCall task_next — you are offered it first.",
             done.from_name, done.task.id, note.trim()
         );
         tell(srv, me, &a.id, &body)?;
         return Ok(format!(
-            "handed task {} to {} (they get it first on task_next). Note stored; leases and touched files stayed with the task. {RESTART}",
+            "handed task {} to {} (they get it first on task_next). Note stored; its leases were released (uncommitted touched files stay parked for the task). {RESTART}",
             done.task.id, a.name
         ));
     }
     Ok(format!(
-        "handed task {} back to the queue. Note stored (task_next shows it to the next assignee); leases and touched files stayed with the task. Uncommitted edits were left in the checkout. {RESTART}",
+        "handed task {} back to the queue. Note stored (task_next shows it to the next assignee); its leases were released and the uncommitted files it touched stay parked for the task. Uncommitted edits were left in the checkout. {RESTART}",
         done.task.id
     ))
 }

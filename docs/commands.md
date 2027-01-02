@@ -34,7 +34,7 @@
 
 | Command | What |
 |---|---|
-| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `wait`, `retry`, `cancel`, `revert`. See [Cancel a task](#cancel-a-task) and [Undo a done task](#undo-a-done-task) |
+| `jonggrang task …` | `import`, `add`, `list`, `get`, `next`, `current`, `done`, `block`, `handoff`, `wait`, `retry`, `cancel`, `revert`. See [Hand a task off](#hand-a-task-off), [Cancel a task](#cancel-a-task) and [Undo a done task](#undo-a-done-task) |
 | `jonggrang task get id@peer` | a task delegated to a [peer](peers.md#delegation)'s board (the proxy): its status here and there, the id there, the gate, the result; as MCP `task_get` |
 | `jonggrang task import FILE` | add the tasks of a plan YAML file. Ids already on the board are skipped. `--dry-run` lists them |
 | `jonggrang task import --github [QUERY]` | add a task for each GitHub issue that matches QUERY (default `is:open label:jonggrang`) and has none yet. `--dry-run`, `--limit N`. See [GitHub issues](github.md) |
@@ -180,7 +180,7 @@ What frees a stuck lease:
 | Task status | Fix |
 |---|---|
 | review, blocked | `jonggrang task retry <task>` |
-| queued | `jonggrang task cancel <task> --reason "stuck lease"` |
+| queued | `jonggrang task retry <task>` (the board also releases them by itself each round) |
 | claimed, running, waiting, holder gone | `jonggrang agent restart <holder>`, or cancel the task as above |
 | done, approval, cancelled, or the task is gone | `jonggrang lease release --task <task>` |
 
@@ -210,6 +210,26 @@ jonggrang lease release --task t7 --force     # t7 is still running
 
 Each freed task gets a `lease.freed` event. Open lease requests for the
 freed paths are closed.
+
+### Hand a task off
+
+```bash
+jonggrang task handoff --note "parser done; emit path left"   # as the agent (JG_AGENT)
+jonggrang task handoff --to worker-2                           # reuse the latest task note
+```
+
+The CLI twin of MCP `task_handoff`. The agent's current task goes back in
+the queue with the note (default: its latest checkpoint note). Every lease
+of the task is released at once; the files it touched that are still
+uncommitted stay [parked](guards.md#parked-leases) for it. `--to` offers
+the task to that agent first (and tells it). The agent may claim nothing
+until it is restarted with a fresh session, which the board's watchdog
+does ([guards](guards.md#restart-fresh-before-claiming-again)).
+
+`jonggrang task retry <task>` puts a review or blocked task back in the
+queue. On a queued task that still holds leases (an older jonggrang kept
+them on a handoff), it releases them so the task can be claimed; on a
+queued task with none it is refused.
 
 ### Cancel a task
 

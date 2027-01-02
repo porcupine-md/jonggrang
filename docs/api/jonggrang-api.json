@@ -2325,7 +2325,7 @@
         "confirm": {
           "control": "never"
         },
-        "description": "Put a task in review or blocked back in the queue (`jonggrang task retry --json`).",
+        "description": "Put a task in review or blocked back in the queue; on a queued task that still holds leases, release them so it can be claimed (`jonggrang task retry --json`).",
         "errors": [],
         "group": "planning",
         "inputSchema": {

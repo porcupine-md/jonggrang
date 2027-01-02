@@ -41,7 +41,7 @@ pub fn defs() -> Vec<ToolSpec> {
     vec![
         spec("task_retry", false, tool(
             "task_retry",
-            "Put a task in review or blocked back in the queue (`jonggrang task retry --json`).",
+            "Put a task in review or blocked back in the queue; on a queued task that still holds leases, release them so it can be claimed (`jonggrang task retry --json`).",
             with_project(json!({"task": s("Task id.")})), &["task"])),
         spec("task_revert", false, tool(
             "task_revert",

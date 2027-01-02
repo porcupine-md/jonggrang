@@ -3,24 +3,28 @@
 //! `split_task` narrows the assignee's current lease to `keep_paths` (refusing
 //! when a touched file would fall outside) and queues the given parts.
 //! `handoff_task` gives the task up without finishing it: the working tree and
-//! the touched-file list stay, the lease rows stay with the task, and the note
-//! is stored so `next_task` shows it. A split also adds every new part to
+//! the touched-file list stay, its leases are released in the same
+//! transaction (a queued task holds none), the files it touched that are still
+//! uncommitted get parked rows (`leases_park`, which never block the task
+//! itself), and the note is stored so `next_task` shows it. A split also adds every new part to
 //! the deps of each open task that depended on the split task
 //! ([`tx_propagate_deps`]); a handoff creates no successor task (the same
 //! task is queued again), so its dependents need no change. A named recipient is stored as the queued
 //! task's assignee, which `review::reserved_for_other` already treats as a
 //! reservation, so that agent is offered the task first.
 use crate::{
-    glob, now, tx_current, tx_emit, tx_exists, tx_find_agent, tx_get_agent, tx_get_task,
-    tx_insert_task, tx_leases, tx_next_id, tx_set, tx_shown, validate_new_task, Ctx, SqliteLedger,
+    glob, leases_park, now, tx_current, tx_emit, tx_exists, tx_find_agent, tx_get_agent,
+    tx_get_task, tx_insert_task, tx_leases, tx_next_id, tx_set, tx_shown, validate_new_task, Ctx,
+    SqliteLedger,
 };
 use jg_proto::*;
 use rusqlite::{params, Connection, Transaction};
 use serde_json::json;
+use std::path::Path;
 
-/// No extra tables: a handoff note lives on `tasks.note`, a named recipient
-/// on `tasks.assignee` while the task is queued, and the leases stay in
-/// `leases` (not released).
+/// No extra tables: a handoff note lives on `tasks.note` and a named
+/// recipient on `tasks.assignee` while the task is queued. Its leases are
+/// released; uncommitted touched files are parked.
 pub(crate) fn migrate(_conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
@@ -70,17 +74,71 @@ impl SqliteLedger {
     }
 
     /// Give `who`'s current task up without finishing it. Uncommitted edits
-    /// and the touched-file list are left alone; lease rows stay with the
-    /// task. `note` is stored on the task (shown by `next_task`). `to`, when
-    /// set, reserves the task for that agent.
+    /// and the touched-file list are left alone. Every lease of the task is
+    /// released atomically; the touched files that are still uncommitted are
+    /// parked so no other task claims them meanwhile. `note` is stored on the
+    /// task (shown by `next_task`). `to`, when set, reserves the task for
+    /// that agent.
     pub fn handoff_task(&self, who: &str, note: &str, to: Option<&str>) -> Result<HandoffResult> {
-        self.write(|tx| tx_handoff(tx, who, note, to))
+        let root = self.root.clone();
+        self.write(|tx| tx_handoff(tx, &root, who, note, to))
+    }
+}
+
+/// Delete the held (not parked) lease rows of queued tasks (`only`: just
+/// that task), which a queued task must never have, and emit one
+/// `lease.healed` event per task with `why`. Returns `(task, glob, holder)`
+/// of each row freed.
+pub(crate) fn tx_heal_queued(
+    tx: &Transaction,
+    only: Option<&str>,
+    why: &str,
+) -> Result<Vec<(String, String, String)>> {
+    let stale: Vec<Lease> = tx_leases(
+        tx,
+        "WHERE holder <> ?1 AND task_id IN (SELECT id FROM tasks WHERE status = 'queued')",
+        &[&leases_park::PARKED],
+    )?
+    .into_iter()
+    .filter(|l| only.is_none_or(|t| l.task_id == t))
+    .collect();
+    let mut tasks: Vec<&str> = stale.iter().map(|l| l.task_id.as_str()).collect();
+    tasks.sort_unstable();
+    tasks.dedup();
+    for t in &tasks {
+        leases_park::tx_release_unparked(tx, t)?;
+        let rows: Vec<serde_json::Value> = stale
+            .iter()
+            .filter(|l| l.task_id == *t)
+            .map(|l| json!({ "glob": l.glob, "holder": l.holder }))
+            .collect();
+        tx_emit(
+            tx,
+            "lease.healed",
+            Some(t),
+            None,
+            &json!({ "leases": rows, "why": why }),
+        )?;
+    }
+    Ok(stale
+        .into_iter()
+        .map(|l| (l.task_id, l.glob, l.holder))
+        .collect())
+}
+
+impl SqliteLedger {
+    /// Self-heal: release the leases queued tasks still hold (no claim holds
+    /// a queued task, so no agent may own its paths). The board calls this
+    /// every round; each freed task gets a `lease.healed` event. Returns
+    /// `(task, glob, holder)` of each lease freed.
+    pub fn heal_queued_leases(&self) -> Result<Vec<(String, String, String)>> {
+        self.write(|tx| tx_heal_queued(tx, None, "queued task held leases"))
     }
 }
 
 /// True when some lease of another task overlaps `paths`. A task's own lease
-/// rows do not block a claim: a handoff keeps them so the paths stay taken
-/// until the next assignee claims the task.
+/// rows never block its claim (its parked rows, or stale rows an older
+/// jonggrang left on a handed-off task).
 pub fn claim_blocked(task_id: &str, paths: &[String], leases: &[Lease]) -> bool {
     paths.iter().any(|g| {
         leases
@@ -90,8 +148,8 @@ pub fn claim_blocked(task_id: &str, paths: &[String], leases: &[Lease]) -> bool 
 }
 
 /// Point the task's existing lease rows at `holder` and insert any path glob
-/// that is not already leased (a handoff leaves the rows in place; a normal
-/// claim inserts them).
+/// that is not already leased (a claim inserts them; rows still there, such
+/// as stale ones from an old ledger, are taken over).
 pub(crate) fn tx_rebind_leases(
     tx: &Transaction,
     task_id: &str,
@@ -291,7 +349,13 @@ pub(crate) fn tx_propagate_deps(
     Ok(out)
 }
 
-fn tx_handoff(tx: &Transaction, who: &str, note: &str, to: Option<&str>) -> Result<HandoffResult> {
+fn tx_handoff(
+    tx: &Transaction,
+    root: &Path,
+    who: &str,
+    note: &str,
+    to: Option<&str>,
+) -> Result<HandoffResult> {
     let me = tx_get_agent(tx, who)?;
     let cur = current_of(tx, &me)?;
     let note = note.trim();
@@ -330,15 +394,25 @@ fn tx_handoff(tx: &Transaction, who: &str, note: &str, to: Option<&str>) -> Resu
         }
     };
     let prefer = target.as_ref().map(|a| a.id.as_str());
-    // Queued, but leases are not released (tx_set does not touch them).
-    // A named recipient stays in assignee so next_task offers it to them first.
+    let released: Vec<String> = tx_leases(tx, "WHERE task_id = ?1", &[&cur.id])?
+        .into_iter()
+        .filter(|l| !leases_park::is_parked(l))
+        .map(|l| l.glob)
+        .collect();
+    // Queued: tx_set releases every lease of the task. A named recipient
+    // stays in assignee so next_task offers it to them first.
     tx_set(tx, &cur.id, TaskStatus::Queued, prefer, Some(note))?;
-    if let Some(id) = prefer {
-        tx.execute(
-            "UPDATE leases SET holder = ?2 WHERE task_id = ?1",
-            params![cur.id, id],
-        )
-        .ctx("rebind lease")?;
+    // Uncommitted edits stay in the checkout: park those files so another
+    // task cannot claim them and sweep them into its commit.
+    let parked = leases_park::tx_park(tx, root, &cur.id, Some(&me.id))?;
+    if !released.is_empty() {
+        tx_emit(
+            tx,
+            "lease.released",
+            Some(&cur.id),
+            Some(&me.id),
+            &json!({ "globs": released, "why": "handoff", "parked": parked }),
+        )?;
     }
     // The giver restarts fresh before it claims again, and the task goes to
     // another free agent first (fresh.rs).

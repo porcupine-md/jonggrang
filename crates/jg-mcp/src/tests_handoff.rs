@@ -147,7 +147,7 @@ fn split_refuses_a_touched_file_outside_keep_paths() {
 }
 
 #[test]
-fn handoff_keeps_leases_and_note_for_the_next_assignee() {
+fn handoff_releases_leases_and_keeps_note_for_the_next_assignee() {
     let (d, l) = setup();
     let i = FakeInbox::default();
     let f = d.path().join("src/keep.rs");
@@ -173,7 +173,14 @@ fn handoff_keeps_leases_and_note_for_the_next_assignee() {
         Some("parser is half done; finish the emit path")
     );
     assert_eq!(l.touched("t1").unwrap().len(), 1);
-    assert_eq!(l.leases().unwrap().len(), 1, "leases stay with the task");
+    assert!(
+        l.leases()
+            .unwrap()
+            .iter()
+            .all(|x| x.holder == jg_core::leases_park::PARKED),
+        "a queued task holds no lease (only parked files): {:?}",
+        l.leases().unwrap()
+    );
     assert!(l.current_task("w1").unwrap().is_none());
 
     let (next, err) = call("task_next", json!({}), &who("w2"), &l, &i);
@@ -183,7 +190,11 @@ fn handoff_keeps_leases_and_note_for_the_next_assignee() {
         next.contains("parser is half done"),
         "task_next must show the handoff note: {next}"
     );
-    assert_eq!(l.leases().unwrap()[0].holder, "a2");
+    let held = l.leases().unwrap();
+    assert!(
+        !held.is_empty() && held.iter().all(|x| x.holder == "a2"),
+        "{held:?}"
+    );
     assert_eq!(l.touched("t1").unwrap()[0].path, "src/keep.rs");
 }
 

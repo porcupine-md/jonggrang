@@ -182,7 +182,8 @@ is no merge step.
   deadlock banner, wakes the newest waiter and tells the lead.
 - **Split, handoff, notes** (`handoff.rs`, `task.rs`): `task_split` keeps
   what the assignee finishes and queues the rest; `task_handoff` puts the
-  task back with a note; `task_note` stores a checkpoint for the next
+  task back with a note and releases its leases (a queued task never holds
+  one; uncommitted touched files are parked); `task_note` stores a checkpoint for the next
   holder.
 - **Cancel** (`cancel.rs`): lead only; `cancelled` is terminal and blocks
   dependents.

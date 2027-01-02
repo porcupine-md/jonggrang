@@ -4,10 +4,13 @@
 //!
 //! A task is claimable by an agent when its deps are done (`tx_ready`), its
 //! role, agent kind and profile match the agent, no other task's lease
-//! overlaps its paths (its own lease rows do not block: a handoff keeps
-//! them), it is not reserved for another agent still on the team (handoff,
-//! rejected review), and it is not routed away from the agent that handed it
-//! off. An agent that must be restarted fresh may claim nothing.
+//! overlaps its paths (its own lease rows never block it: parked files, or
+//! stale rows an old ledger left on a handed-off task), and it is not
+//! reserved for another agent still on the team (handoff, rejected review).
+//! A task the agent itself handed off comes last while another free agent
+//! could take it, but it is never withheld: a freshly restarted agent with
+//! nothing else to do takes its own task back. An agent that must be
+//! restarted fresh may claim nothing.
 
 use crate::SqliteLedger;
 use crate::{fresh, handoff, review, tx_agent_model, tx_get_agent, tx_leases, tx_ready};
@@ -22,7 +25,9 @@ pub fn fits(t: &Task, info: &AgentInfo, profile: Option<&str>) -> bool {
 }
 
 /// The ready tasks `info` may claim now, best first: tasks reserved for it
-/// (a handoff, a rejected review) before the rest, otherwise in ready order.
+/// (a handoff, a rejected review) before the rest, tasks it handed off
+/// itself (while another free agent could take them) after the rest,
+/// otherwise in ready order.
 pub(crate) fn tx_claimable_for(tx: &Transaction, info: &AgentInfo) -> Result<Vec<Task>> {
     if fresh::tx_refusal(tx, info)?.is_some() {
         return Ok(Vec::new());
@@ -34,15 +39,16 @@ pub(crate) fn tx_claimable_for(tx: &Transaction, info: &AgentInfo) -> Result<Vec
         if !fits(&t, info, profile.as_deref())
             || handoff::claim_blocked(&t.id, &t.paths, &leases)
             || review::reserved_for_other(tx, &t, &info.id)?
-            || fresh::tx_avoid(tx, &t, info)?
         {
             continue;
         }
-        out.push(t);
+        let avoid = fresh::tx_avoid(tx, &t, info)?;
+        out.push((avoid, t));
     }
-    // Stable: reserved-for-me first, ready order otherwise.
-    out.sort_by_key(|t| t.assignee.as_deref() != Some(info.id.as_str()));
-    Ok(out)
+    // Stable: reserved-for-me first, then the rest, my own handed-off tasks
+    // last; ready order within each.
+    out.sort_by_key(|(avoid, t)| (t.assignee.as_deref() != Some(info.id.as_str()), *avoid));
+    Ok(out.into_iter().map(|(_, t)| t).collect())
 }
 
 impl SqliteLedger {

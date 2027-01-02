@@ -459,6 +459,10 @@ fn relaunch_here(
     p.ledger.register_agent(AgentInfo {
         pane_id: Some(pane.to_string()),
         status: "starting".into(),
+        // A fresh session starts empty: the old session's context use would
+        // make next_task refuse it ("context at the limit") until its first
+        // heartbeat. A resumed session keeps it.
+        context_used: if resume { info.context_used } else { None },
         last_seen: now(),
         ..info.clone()
     })?;

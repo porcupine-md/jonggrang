@@ -2847,7 +2847,7 @@ export abstract class ToolMethods {
   }
 
   /**
-   * Put a task in review or blocked back in the queue (`jonggrang task retry --json`).
+   * Put a task in review or blocked back in the queue; on a queued task that still holds leases, release them so it can be claimed (`jonggrang task retry --json`).
    *
    * Tool `task_retry`; modes: control, full.
    * @returns The `jonggrang task retry --json` document: the task, queued again, as task_get shows it.

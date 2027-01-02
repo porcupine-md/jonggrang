@@ -311,6 +311,7 @@ impl Engine {
         let (mut live, panes) = live_view(h.as_ref(), &agents);
 
         self.reclaim(p, &agents, &panes, &live)?;
+        self.heal_leases(p);
         self.wake(p, &agents)?;
         self.notify_lead(p, &agents)?;
         for line in crate::github::sync(p) {
@@ -394,6 +395,22 @@ impl Engine {
         if let crate::clean::AutoStep::Done(o) = step {
             self.note(o.line());
             let _ = p.ledger.emit("disk.pruned", None, None, json!(o));
+        }
+    }
+
+    /// Self-heal: a queued task holds no lease (no live claim holds it), so
+    /// release any it still has, such as a handoff left by an older
+    /// jonggrang, and log each one.
+    fn heal_leases(&mut self, p: &Project) {
+        match p.ledger.heal_queued_leases() {
+            Ok(freed) => {
+                for (task, glob, holder) in freed {
+                    self.note(format!(
+                        "released stale lease `{glob}` of queued task {task} (held by {holder})"
+                    ));
+                }
+            }
+            Err(e) => self.note_failure("heal-leases", format!("lease self-heal failed: {e}")),
         }
     }
 

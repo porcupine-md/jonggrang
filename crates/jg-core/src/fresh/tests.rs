@@ -136,3 +136,109 @@ fn a_named_recipient_needs_no_preference_record() {
     assert!(l.fresh_mark("a1").unwrap().is_some());
     assert_eq!(l.next_task("w2").unwrap().unwrap().id, "t1");
 }
+
+fn held(l: &SqliteLedger, t: &str) -> Vec<String> {
+    l.leases()
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.task_id == t && !crate::leases_park::is_parked(x))
+        .map(|x| x.holder)
+        .collect()
+}
+
+/// Put a stale held lease back on queued t1, as an older jonggrang's
+/// handoff left it.
+fn stale_lease(l: &SqliteLedger, holder: &str) {
+    l.write(|tx| {
+        tx.execute(
+            "INSERT INTO leases (task_id, glob, holder, acquired_at) VALUES ('t1', 'src/**', ?1, 0)",
+            [holder],
+        )
+        .ctx("stale")?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn handoff_releases_every_lease_of_the_task() {
+    let (_d, l) = setup(true);
+    assert_eq!(held(&l, "t1"), vec!["a1"]);
+    l.handoff_task("w1", "over", None).unwrap();
+    assert!(held(&l, "t1").is_empty(), "a queued task holds no lease");
+    // Named recipient: no lease either, only the reservation.
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, "t1");
+    assert_eq!(held(&l, "t1"), vec!["a2"]);
+    l.register_agent(agent("a3", "w3", Role::Worker, "idle"))
+        .unwrap();
+    l.handoff_task("w2", "yours", Some("w3")).unwrap();
+    assert!(held(&l, "t1").is_empty());
+    assert_eq!(l.next_task("w3").unwrap().unwrap().id, "t1");
+    assert_eq!(held(&l, "t1"), vec!["a3"]);
+}
+
+#[test]
+fn a_queued_task_with_its_own_stale_leases_is_claimable() {
+    let (_d, l) = setup(true);
+    l.handoff_task("w1", "over", None).unwrap();
+    stale_lease(&l, "a1");
+    assert_eq!(l.claimable_for("w2").unwrap()[0].id, "t1");
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, "t1");
+    assert_eq!(held(&l, "t1"), vec!["a2"]);
+}
+
+#[test]
+fn a_restarted_agent_reclaims_its_task_when_nothing_else_is_there() {
+    // w2 is idle and "free" but does not take it (busy elsewhere, another
+    // profile…): the giver's fresh session must not be left with nothing.
+    let (_d, l) = setup(true);
+    l.heartbeat("w1", Some("working"), Some(0.95)).unwrap();
+    l.handoff_task("w1", "over", None).unwrap();
+    l.register_agent(agent("a1", "w1", Role::Worker, "starting"))
+        .unwrap();
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, "t1");
+    assert_eq!(held(&l, "t1"), vec!["a1"]);
+}
+
+#[test]
+fn every_requeue_releases_held_leases() {
+    let (_d, l) = setup(true);
+    // Agent stop / forget / gone go through set_status(Queued).
+    l.set_status("t1", TaskStatus::Queued, Some("assignee w1 gone"))
+        .unwrap();
+    assert!(held(&l, "t1").is_empty());
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, "t1");
+}
+
+#[test]
+fn retry_repairs_a_queued_task_with_stale_leases() {
+    let (_d, l) = setup(true);
+    l.handoff_task("w1", "over", None).unwrap();
+    // Nothing to repair: still refused, with a reason.
+    match l.retry("t1") {
+        Err(Error::Refused(m)) => assert!(m.contains("holds no leases"), "{m}"),
+        o => panic!("{o:?}"),
+    }
+    stale_lease(&l, "a1");
+    let t = l.retry("t1").unwrap();
+    assert_eq!(t.status, TaskStatus::Queued);
+    assert!(held(&l, "t1").is_empty());
+    let ev = l.events_since(0).unwrap();
+    assert!(ev.iter().any(|e| e.kind == "lease.healed"
+        && e.data["why"] == "task retry"
+        && e.data["leases"][0]["holder"] == "a1"));
+}
+
+#[test]
+fn heal_releases_leases_of_queued_tasks_only() {
+    let (_d, l) = setup(true);
+    l.add_task(task("t2", "docs/**")).unwrap();
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, "t2");
+    l.handoff_task("w1", "over", None).unwrap();
+    stale_lease(&l, "a1");
+    let freed = l.heal_queued_leases().unwrap();
+    assert_eq!(freed, vec![("t1".into(), "src/**".into(), "a1".into())]);
+    assert!(held(&l, "t1").is_empty());
+    assert_eq!(held(&l, "t2"), vec!["a2"], "a claimed task keeps its lease");
+    assert!(l.heal_queued_leases().unwrap().is_empty());
+}

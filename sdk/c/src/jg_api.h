@@ -280,7 +280,7 @@ int jg_op_review_reject(jg_client *c, const jg_review_reject_args *a, const char
 
 /* --- planning: The lead's planning commands; each returns the matching `jonggrang <command> --json` document unchanged. --- */
 
-/* task_retry: Put a task in review or blocked back in the queue (`jonggrang task retry --json`). Modes: control, full. */
+/* task_retry: Put a task in review or blocked back in the queue; on a queued task that still holds leases, release them so it can be claimed (`jonggrang task retry --json`). Modes: control, full. */
 typedef struct {
     const char *task; /* Task id. Required. */
     const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */

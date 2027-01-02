@@ -176,3 +176,31 @@ fn clean_review_parks_nothing_and_lead_can_free_parked() {
     assert_eq!(freed.len(), 1);
     assert!(parked(&l).is_empty());
 }
+
+/// A handoff releases the task's leases at once but parks the touched files
+/// that are still uncommitted: another task cannot take src/a.txt, the next
+/// claimer of t1 gets everything back.
+#[test]
+fn handoff_releases_leases_and_parks_uncommitted_files() {
+    let (d, l) = setup();
+    l.add_task(nt("t1", &["src/**"], "true")).unwrap();
+    assert_eq!(l.next_task("w1").unwrap().unwrap().id, "t1");
+    std::fs::write(d.path().join("src/a.txt"), "a edited\n").unwrap();
+    l.record_base("t1", "src/a.txt", Some("a\n".into()))
+        .unwrap();
+    l.handoff_task("w1", "half done", None).unwrap();
+    let all = l.leases().unwrap();
+    assert!(all.iter().all(|x| x.holder == PARKED_HOLDER), "{all:?}");
+    assert_eq!(parked(&l), vec![("t1".into(), "src/a.txt".into())]);
+    l.add_task(nt("t2", &["src/a.txt"], "true")).unwrap();
+    // w1 must restart fresh first; w2 gets t1 (t2 is blocked by the park).
+    assert_eq!(l.next_task("w2").unwrap().unwrap().id, "t1");
+    assert!(parked(&l).is_empty());
+    let held: Vec<_> = l
+        .leases()
+        .unwrap()
+        .into_iter()
+        .map(|x| (x.task_id, x.holder))
+        .collect();
+    assert_eq!(held, vec![("t1".into(), "w2".into())]);
+}

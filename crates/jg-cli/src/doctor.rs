@@ -530,8 +530,11 @@ pub fn lease_checks(tasks: &[Task], leases: &[Lease], agents: &[AgentInfo]) -> V
 pub fn stuck_fix(task: &str, status: Option<TaskStatus>, holder: &str) -> String {
     let cancel = format!("jonggrang task cancel {task} --reason \"stuck lease\"");
     match status {
-        Some(TaskStatus::Review | TaskStatus::Blocked) => format!("jonggrang task retry {task}"),
-        Some(TaskStatus::Queued) => cancel,
+        // retry releases a queued task's stale leases (the board's
+        // self-heal does too, each round).
+        Some(TaskStatus::Review | TaskStatus::Blocked | TaskStatus::Queued) => {
+            format!("jonggrang task retry {task}")
+        }
         Some(TaskStatus::Claimed | TaskStatus::Running | TaskStatus::Waiting) => {
             format!("jonggrang agent restart {holder}  (or: {cancel})")
         }

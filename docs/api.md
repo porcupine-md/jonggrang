@@ -1721,7 +1721,7 @@ The lead's planning commands; each returns the matching `jonggrang <command> --j
 
 ### `task_retry`
 
-Put a task in review or blocked back in the queue (`jonggrang task retry --json`).
+Put a task in review or blocked back in the queue; on a queued task that still holds leases, release them so it can be claimed (`jonggrang task retry --json`).
 
 - **Modes**: `control`, `full`
 - **Confirm in control mode**: never

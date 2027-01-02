@@ -13,8 +13,10 @@
 //! - A fresh launch (`register_agent` with status `starting`) clears the
 //!   mark. The board's watchdog restarts such an agent as soon as it holds
 //!   no task.
-//! - A handed-off task is not given back to the agent that handed it off
-//!   while another free agent could take it ([`tx_avoid`]).
+//! - A handed-off task is offered to the agent that handed it off only
+//!   after its other claimable tasks while another free agent could take it
+//!   ([`tx_avoid`]); with nothing else to claim, the fresh session takes it
+//!   back rather than leave it queued.
 //!
 //! The limit is kept in meta under [`LIMIT_KEY`] by the watchdog each round
 //! (`0` = watchdog off: no refusal at all, since nothing would restart the
@@ -130,8 +132,9 @@ fn free(tx: &Transaction, a: &AgentInfo, limit: Option<f32>) -> Result<bool> {
     Ok(tx_get(tx, &mark_key(&a.id))?.is_none() && a.context_used.is_none_or(|c| c < limit))
 }
 
-/// Should `me` leave queued task `t` alone: `me` handed it off and another
-/// free agent of its role (and harness, when routed) could take it.
+/// Should `me` rank queued task `t` last: `me` handed it off and another
+/// free agent of its role (and harness, when routed) could take it. Only an
+/// ordering hint for `taskpick`: it never keeps `me` from claiming `t`.
 pub(crate) fn tx_avoid(tx: &Transaction, t: &Task, me: &AgentInfo) -> Result<bool> {
     if tx_get(tx, &handed_key(&t.id))?.as_deref() != Some(me.id.as_str()) {
         return Ok(false);

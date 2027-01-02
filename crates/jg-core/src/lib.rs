@@ -438,6 +438,12 @@ pub(crate) fn tx_set(
         params![id, status.as_str(), assignee, note, now()],
     )
     .ctx("update task")?;
+    // A queued task holds no lease: whoever claims it next takes its paths
+    // fresh. Only parked rows (uncommitted files it touched) stay, and they
+    // never block the task itself.
+    if status == TaskStatus::Queued {
+        leases_park::tx_release_unparked(tx, id)?;
+    }
     if status != TaskStatus::Waiting {
         tx.execute("DELETE FROM waits WHERE task_id = ?1", [id])
             .ctx("clear wait")?;
@@ -1753,9 +1759,21 @@ impl Ledger for SqliteLedger {
     fn retry(&self, id: &str) -> Result<Task> {
         self.write(|tx| {
             let t = tx_get_task(tx, id)?;
+            // Queued already: repair it when it still holds leases (an older
+            // jonggrang kept them on a handoff), so it can be claimed.
+            if t.status == TaskStatus::Queued {
+                let freed = handoff::tx_heal_queued(tx, Some(id), "task retry")?;
+                if freed.is_empty() {
+                    return Err(Error::Refused(format!(
+                        "task {id} is queued and holds no leases: nothing to retry"
+                    )));
+                }
+                return tx_get_task(tx, id);
+            }
             if !matches!(t.status, TaskStatus::Review | TaskStatus::Blocked) {
                 return Err(Error::Refused(format!(
-                    "task {id} is {}: only review/blocked tasks can be retried",
+                    "task {id} is {}: only review/blocked tasks can be retried \
+                     (or a queued one that still holds leases)",
                     t.status.as_str()
                 )));
             }

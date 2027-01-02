@@ -3438,8 +3438,8 @@ class AsyncTools:
         return await self._tool('task_list', {'project': project, 'status': status}, True, True)
 
     async def task_retry(self, task: str, *, project: Optional[str] = None) -> Any:
-        """Put a task in review or blocked back in the queue (`jonggrang task retry
-        --json`).
+        """Put a task in review or blocked back in the queue; on a queued task that still
+        holds leases, release them so it can be claimed (`jonggrang task retry --json`).
 
         Args:
             project: Project name (as projects_list shows it) or root path. Optional
@@ -5752,8 +5752,8 @@ class SyncTools:
         return self._run(self._op.task_list(project=project, status=status))
 
     def task_retry(self, task: str, *, project: Optional[str] = None) -> Any:
-        """Put a task in review or blocked back in the queue (`jonggrang task retry
-        --json`).
+        """Put a task in review or blocked back in the queue; on a queued task that still
+        holds leases, release them so it can be claimed (`jonggrang task retry --json`).
 
         Args:
             project: Project name (as projects_list shows it) or root path. Optional
