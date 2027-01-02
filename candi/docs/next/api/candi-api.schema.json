@@ -1386,6 +1386,10 @@
                 "null"
               ]
             },
+            "scroll_history": {
+              "description": "Let candi scroll an idle full-screen agent (wheel events) to collect\nhistory beyond its screen. Off by default: the scrolling is visible\nto every viewer and makes the agent repaint.",
+              "type": "boolean"
+            },
             "source": {
               "$ref": "#/schemas/request/$defs/ReadSource"
             },
@@ -3028,6 +3032,10 @@
             },
             "pane_id": {
               "type": "string"
+            },
+            "scroll_history": {
+              "description": "Let candi scroll an idle full-screen agent (wheel events) to collect\nhistory beyond its screen. Off by default: the scrolling is visible\nto every viewer and makes the agent repaint.",
+              "type": "boolean"
             },
             "source": {
               "$ref": "#/schemas/request/$defs/ReadSource"

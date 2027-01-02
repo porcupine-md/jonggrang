@@ -18,6 +18,12 @@ cli_params! {
             .input(bindings::format()).input(bindings::ansi()),
         #[serde(default = "super::common::default_true")]
         pub strip_ansi: bool => Field::new(true),
+        /// Let candi scroll an idle full-screen agent (wheel events) to collect
+        /// history beyond its screen. Off by default: the scrolling is visible
+        /// to every viewer and makes the agent repaint.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub scroll_history: bool => Field::new(false)
+            .input(crate::cli::projection::boolean("scroll-history", true)),
     }
 }
 

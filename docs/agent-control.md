@@ -345,6 +345,22 @@ To show a team without resizing it:
   when the synchronized update ends (with a timeout), so a clear and its
   reprint are never shown apart.
 
+### Reading history never scrolls an agent
+
+A full-screen harness (pi, Claude Code) keeps its history inside its own
+alternate screen, so candi has no scrollback for it. `pane.read` and
+`agent.read` return only what candi holds: for such an agent, a `recent`
+read of more lines than the screen gives the screen.
+
+candi can also collect that history by scrolling the agent: it sends
+mouse-wheel events to the idle harness, reads each screen, then scrolls it
+back. Every viewer sees this as the pane scrolling up and back down, and the
+harness repaints dozens of frames. Reads do this only when they ask for it
+with `"scroll_history": true` (CLI: `jonggrang runtime pane read
+--scroll-history`, `agent read --scroll-history`). Operator tools
+(`pane_read`, the pane stream) and jonggrang itself never ask for it, so a
+connected app that polls `pane_read` leaves the TUI and the agents still.
+
 ### Program status (OSC 7501)
 
 Programs in a pane can report their status with OSC 7501

@@ -2673,7 +2673,9 @@ class AsyncTools:
         Returns: The pane's last `lines` lines of output with scrollback, after skipping
         the newest `offset` lines (or only the visible screen with `screen: true`),
         plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines
-        than asked: the top of the history.
+        than asked: the top of the history. It only reads what candi holds: a full-
+        screen agent (pi, Claude Code) shows its screen, and the read never scrolls the
+        agent or changes any view.
 
         Modes: read-only, control, full.
         Errors: no pane <id> in this operator's scope (see pane_list); session <name> is
@@ -4985,7 +4987,9 @@ class SyncTools:
         Returns: The pane's last `lines` lines of output with scrollback, after skipping
         the newest `offset` lines (or only the visible screen with `screen: true`),
         plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines
-        than asked: the top of the history.
+        than asked: the top of the history. It only reads what candi holds: a full-
+        screen agent (pi, Claude Code) shows its screen, and the read never scrolls the
+        agent or changes any view.
 
         Modes: read-only, control, full.
         Errors: no pane <id> in this operator's scope (see pane_list); session <name> is

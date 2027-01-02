@@ -4675,6 +4675,54 @@ fn connect_pending_terminal_client_with_control_rx(
 }
 
 #[test]
+fn plain_reads_never_scroll_an_idle_full_screen_agent() {
+    with_terminal_session_test_server(
+        |server, terminal_id, _terminal_id_string, public_pane_id| {
+            let terminal = server
+                .app
+                .state
+                .terminals
+                .get_mut(&terminal_id)
+                .expect("terminal");
+            terminal.detected_agent = Some(crate::detect::Agent::Pi);
+            terminal.state = crate::detect::AgentState::Idle;
+            server.app.terminal_runtimes.insert(
+                terminal_id,
+                crate::terminal::TerminalRuntime::test_with_screen_bytes(
+                    80,
+                    24,
+                    b"\x1b[?1049h\x1b[?1000h\x1b[?1006hidle prompt",
+                ),
+            );
+            // What the operator's pane_read sends: recent text, more lines
+            // than the screen, no opt-in. It must not start a wheel harvest.
+            let plain: api::schema::Request = serde_json::from_value(serde_json::json!({
+                "id": "read",
+                "method": "pane.read",
+                "params": {"pane_id": public_pane_id, "source": "recent",
+                           "lines": 296, "format": "text", "strip_ansi": true}
+            }))
+            .expect("pane.read request");
+            assert!(server.alt_screen_read_spec(&plain).is_none());
+            let agent_plain: api::schema::Request = serde_json::from_value(serde_json::json!({
+                "id": "read",
+                "method": "agent.read",
+                "params": {"target": public_pane_id, "source": "recent", "lines": 296}
+            }))
+            .expect("agent.read request");
+            assert!(server.alt_screen_read_spec(&agent_plain).is_none());
+
+            let mut opted_in = plain;
+            let api::schema::Method::PaneRead(params) = &mut opted_in.method else {
+                unreachable!();
+            };
+            params.scroll_history = true;
+            assert!(server.alt_screen_read_spec(&opted_in).is_some());
+        },
+    );
+}
+
+#[test]
 fn explicit_agent_history_read_requires_idle_on_alternate_screen() {
     with_terminal_session_test_server(
         |server, terminal_id, _terminal_id_string, public_pane_id| {
@@ -4702,6 +4750,7 @@ fn explicit_agent_history_read_requires_idle_on_alternate_screen() {
                     lines: Some(200),
                     format: api::schema::ReadFormat::Text,
                     strip_ansi: true,
+                    scroll_history: true,
                 }),
             };
 

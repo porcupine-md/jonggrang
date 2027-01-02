@@ -527,6 +527,12 @@
         "local_only": "tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel."
       },
       {
+        "api": "pane_read; pane stream",
+        "docs": "agent-control.md#reading-history-never-scrolls-an-agent",
+        "feature": "Reading pane history never scrolls an agent (candi `scroll_history` opt-in)",
+        "local_only": "candi's wheel-scroll history harvest is a local CLI opt-in (`pane read --scroll-history`): it moves the agent for every viewer, so operator reads never ask for it."
+      },
+      {
         "api": "term stream (protocol.md: the host always attaches with --follow-size); pane stream and pane_read never resize",
         "docs": "sessions.md#a-second-view-follow-size",
         "feature": "A second view that never resizes panes (`attach --follow-size`)",
@@ -3740,7 +3746,7 @@
         "name": "pane_read",
         "result": {
           "content": "text",
-          "description": "The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.",
+          "description": "The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history. It only reads what candi holds: a full-screen agent (pi, Claude Code) shows its screen, and the read never scrolls the agent or changes any view.",
           "example": "$ cargo test\n   Compiling app v0.1.0\ntest result: ok. 12 passed"
         }
       },

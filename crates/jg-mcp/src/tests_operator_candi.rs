@@ -1767,3 +1767,37 @@ mod cross_session {
         }
     }
 }
+
+/// pane_read must never ask candi to scroll the harness for history
+/// (`scroll_history`): that drives an idle full-screen agent with wheel
+/// events, and every viewer (the TUI, pane streams) sees it jump.
+#[test]
+fn pane_read_never_asks_candi_to_scroll_the_harness() {
+    let d = tempfile::tempdir().unwrap();
+    let alpha = project(d.path(), "alpha", "w1");
+    let cli = Cli::new(vec![alpha.clone()]);
+    let fake = Fake::new();
+    let reads: RefCell<Vec<Value>> = RefCell::new(vec![]);
+    let c = |m: &str, p: Value| {
+        if m == "pane.read" {
+            reads.borrow_mut().push(p);
+            return Ok(json!({"read": {"text": "x"}}));
+        }
+        fake.call(m, p)
+    };
+    let r = |a: &[String]| cli.run(a);
+    let op = Operator::new(cfg(Mode::Full, vec![alpha.clone()]), &r).with_candi(&c);
+    for a in [
+        json!({"pane": "w1:p1"}),
+        json!({"pane": "w1:p1", "lines": 400}),
+        json!({"pane": "w1:p1", "screen": true}),
+        json!({"pane": "w1:p1", "lines": 200, "offset": 10, "ansi": true}),
+    ] {
+        op.call("pane_read", &args(a)).unwrap();
+    }
+    let reads = reads.borrow();
+    assert_eq!(reads.len(), 4);
+    for p in reads.iter() {
+        assert!(p.get("scroll_history").is_none(), "{p}");
+    }
+}

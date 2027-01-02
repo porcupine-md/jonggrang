@@ -2758,6 +2758,9 @@ impl HeadlessServer {
         let Method::AgentRead(params) = &request.method else {
             return None;
         };
+        if !params.scroll_history {
+            return None;
+        }
         let requested = params.lines?;
         if params.format != ReadFormat::Text
             || !matches!(
@@ -2800,18 +2803,24 @@ impl HeadlessServer {
         use api::schema::{Method, ReadFormat, ReadIntent, ReadSource};
 
         let (target, source, lines, format) = match &request.method {
-            Method::AgentRead(params) => (
+            // Harvesting scrolls the agent for every viewer (the TUI, pane
+            // streams): only on an explicit opt-in, never for a plain read.
+            Method::AgentRead(params) if params.scroll_history => (
                 self.app.resolve_agent_target(&params.target).ok()?,
                 params.source,
                 params.lines,
                 params.format,
             ),
-            Method::PaneRead(params) if params.intent == ReadIntent::Interactive => (
-                self.app.resolve_terminal_target(&params.pane_id).ok()?,
-                params.source,
-                params.lines,
-                params.format,
-            ),
+            Method::PaneRead(params)
+                if params.scroll_history && params.intent == ReadIntent::Interactive =>
+            {
+                (
+                    self.app.resolve_terminal_target(&params.pane_id).ok()?,
+                    params.source,
+                    params.lines,
+                    params.format,
+                )
+            }
             _ => return None,
         };
         if format != ReadFormat::Text

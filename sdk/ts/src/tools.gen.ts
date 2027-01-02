@@ -3100,7 +3100,7 @@ export abstract class ToolMethods {
    * Read a pane: its recent output with scrollback (default) or only the screen, as plain text or with ANSI escapes. Page back through the history with offset.
    *
    * Tool `pane_read`; modes: read-only, control, full.
-   * @returns The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history.
+   * @returns The pane's last `lines` lines of output with scrollback, after skipping the newest `offset` lines (or only the visible screen with `screen: true`), plain text or with ANSI escapes (`ansi: true`), at most 256 KiB. Fewer lines than asked: the top of the history. It only reads what candi holds: a full-screen agent (pi, Claude Code) shows its screen, and the read never scrolls the agent or changes any view.
    */
   paneRead(args: PaneReadArgs, opts?: CallOptions): Promise<string> {
     return this.callTool("pane_read", (args ?? {}) as unknown as Record<string, unknown>, opts) as Promise<string>;

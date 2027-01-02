@@ -3148,6 +3148,7 @@ mod tests {
                 lines: Some(2),
                 format: crate::api::schema::ReadFormat::Text,
                 strip_ansi: true,
+                scroll_history: false,
                 intent: crate::api::schema::ReadIntent::Interactive,
             },
         );
