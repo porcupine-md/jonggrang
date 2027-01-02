@@ -4,9 +4,10 @@
 //! (`feat/login-page`, `fix/x`, `login`): that is the worktree's branch,
 //! verbatim. It must pass `git check-ref-format --branch` and must not be
 //! checked out in another worktree. An existing branch (local, or on origin
-//! after the fetch) is checked out; a new one starts from the latest main
-//! branch (origin's HEAD branch after the fetch; without a remote, local
-//! `main` / `master`). Without a branch a short name is generated.
+//! after the fetch) is checked out; a new one starts from `--base`, else
+//! `branch: {base: …}` in jonggrang.yaml, else the latest main branch
+//! (origin's HEAD branch after the fetch; without a remote, local `main` /
+//! `master`). Without a branch a short name is generated.
 //!
 //! Only the derived names use the branch's slug ([`slug`]: `feat/login-page`
 //! → `feat-login-page`, with a `-2`, `-3` … suffix on a collision): the
@@ -53,6 +54,11 @@ pub struct CloneArgs {
     /// branch is checked out. Its slug (`feat-login-page`) names the folder
     /// `<repo>.clones/<slug>` and the workspace. Default: a generated name.
     pub branch: Option<String>,
+    /// Branch a new branch starts from (origin's, else a local one), and
+    /// the target of its pull request. Default: `branch: {base: …}` in
+    /// jonggrang.yaml, else the remote's default branch.
+    #[arg(long, value_name = "BRANCH")]
+    pub base: Option<String>,
     /// Create the worktree (and its .jonggrang/) but start no team.
     #[arg(long)]
     pub no_team: bool,
@@ -94,6 +100,8 @@ pub struct Clone {
     pub name: String,
     /// The git branch, as the user wrote it.
     pub branch: String,
+    /// The branch it was started from, when jonggrang made the branch.
+    pub base: Option<String>,
     pub path: PathBuf,
     /// Session and workspace its team was started in (runtime.json).
     pub session: Option<String>,
@@ -256,12 +264,12 @@ fn has_origin(repo: &Path) -> bool {
     git(repo, &["remote"]).is_ok_and(|r| r.lines().any(|r| r.trim() == "origin"))
 }
 
-/// The ref a new branch starts from. With an `origin` remote: fetch it, then
-/// `origin/<its HEAD branch>` (asked from the remote, so a missing local
-/// `origin/HEAD` does not matter). Without one: local `main`, else `master`.
-pub fn fetch_base(repo: &Path) -> anyhow::Result<String> {
+/// The ref a new branch starts from when no base is chosen. With an
+/// `origin` remote: `origin/<its HEAD branch>` (asked from the remote, so a
+/// missing local `origin/HEAD` does not matter). Without one: local `main`,
+/// else `master`.
+fn default_base(repo: &Path) -> anyhow::Result<String> {
     if has_origin(repo) {
-        git(repo, &["fetch", "--quiet", "origin"]).context("git fetch")?;
         let sym = git(repo, &["ls-remote", "--symref", "origin", "HEAD"])?;
         let head = sym.lines().find_map(|l| {
             l.strip_prefix("ref: refs/heads/")
@@ -284,6 +292,58 @@ pub fn fetch_base(repo: &Path) -> anyhow::Result<String> {
         }
     }
     bail!("no origin remote and no local main or master branch to start the branch from")
+}
+
+/// The ref of the chosen base branch `name` (`develop` or `origin/develop`):
+/// origin's, else the local one.
+fn named_base(repo: &Path, name: &str) -> anyhow::Result<String> {
+    let short = base_branch(name);
+    check_branch(repo, short)?;
+    if ref_exists(repo, &format!("refs/remotes/origin/{short}")) && on_origin(repo, short) {
+        return Ok(format!("origin/{short}"));
+    }
+    if branch_exists(repo, short) {
+        return Ok(short.to_string());
+    }
+    bail!("no base branch {name}: it is neither on origin nor a local branch")
+}
+
+/// Whether origin has `branch` now. Asked from the remote: a fetch keeps the
+/// tracking ref of a branch deleted there.
+pub fn on_origin(repo: &Path, branch: &str) -> bool {
+    let full = format!("refs/heads/{branch}");
+    has_origin(repo) && git_ok(repo, &["ls-remote", "--exit-code", "origin", &full])
+}
+
+/// The branch name of a base ref: `origin/develop` → `develop`.
+fn base_branch(from: &str) -> &str {
+    from.strip_prefix("origin/").unwrap_or(from)
+}
+
+/// `branch: {base: …}` of the repository's team config.
+fn configured_base(repo: &Path) -> anyhow::Result<Option<String>> {
+    Ok(crate::team::Team::load_or_default(repo)?.branch.base)
+}
+
+/// Git config key of the branch `branch` was started from. It outlives the
+/// worktree, and `git branch -d` removes it with the branch.
+fn base_key(branch: &str) -> String {
+    format!("branch.{branch}.jonggrang-base")
+}
+
+fn recorded_base(repo: &Path, branch: &str) -> Option<String> {
+    git(repo, &["config", "--get", &base_key(branch)])
+        .ok()
+        .filter(|b| !b.is_empty())
+}
+
+/// The branch a pull request of `branch` goes into: the one it was started
+/// from, else `branch: {base: …}`. `None`: the forge's default branch.
+pub fn review_base(repo: &Path, branch: &str) -> Option<String> {
+    recorded_base(repo, branch).or_else(|| {
+        let b = configured_base(repo).ok().flatten()?;
+        Some(base_branch(&b).to_string())
+    })
 }
 
 // ───────────────────────────── worktrees and the record ─────────────────────────────
@@ -421,13 +481,20 @@ fn free_slug(repo: &Path, base: &str) -> anyhow::Result<String> {
 
 /// Fetch and add the worktree for `branch` (generated when `None`): an
 /// existing local branch is checked out, one only on origin is checked out
-/// tracking it, else a new branch starts from [`fetch_base`]. Records the
-/// clone. Returns it and what it started from.
-pub fn create(repo: &Path, branch: Option<&str>) -> anyhow::Result<(Clone, String)> {
+/// tracking it, else a new branch starts from `base`, the configured base or
+/// [`default_base`], in that order. Records the clone. Returns it and what
+/// it started from.
+pub fn create(
+    repo: &Path,
+    branch: Option<&str>,
+    base: Option<&str>,
+) -> anyhow::Result<(Clone, String)> {
     if let Some(b) = branch {
         check_branch(repo, b)?;
     }
-    let base = fetch_base(repo)?;
+    if has_origin(repo) {
+        git(repo, &["fetch", "--quiet", "origin"]).context("git fetch")?;
+    }
     let branch = match branch {
         Some(b) => b.to_string(),
         None => {
@@ -451,24 +518,33 @@ pub fn create(repo: &Path, branch: Option<&str>) -> anyhow::Result<(Clone, Strin
             p.display()
         );
     }
+    let remote = format!("origin/{branch}");
+    let local = branch_exists(repo, &branch);
+    let tracked = has_origin(repo) && ref_exists(repo, &format!("refs/remotes/{remote}"));
+    let start = if local || tracked {
+        if base.is_some() {
+            bail!("branch {branch} already exists: --base only applies to a new branch (pick another name, or delete that branch first)");
+        }
+        None
+    } else {
+        Some(match (base, configured_base(repo)) {
+            (Some(b), _) => named_base(repo, b)?,
+            (None, Ok(Some(b))) => named_base(repo, &b)
+                .with_context(|| format!("branch: {{base: {b}}} in the team config"))?,
+            (None, Ok(None)) => default_base(repo)?,
+            (None, Err(e)) => return Err(e),
+        })
+    };
     let name = free_slug(repo, &slug(&branch))?;
     let dir = clones_dir(repo);
     let path = dir.join(&name);
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let p = path.to_string_lossy().into_owned();
-    let remote = format!("origin/{branch}");
-    let from = if branch_exists(repo, &branch) {
-        git(repo, &["worktree", "add", "--quiet", &p, &branch])?;
-        format!("existing branch {branch}")
-    } else if has_origin(repo) && ref_exists(repo, &format!("refs/remotes/{remote}")) {
-        git(
-            repo,
-            &[
-                "worktree", "add", "--quiet", "--track", "-b", &branch, &p, &remote,
-            ],
-        )?;
-        remote
-    } else {
+    let base = match &start {
+        Some(s) => Some(base_branch(s).to_string()),
+        None => recorded_base(repo, &branch),
+    };
+    let from = if let Some(start) = start {
         git(
             repo,
             &[
@@ -479,10 +555,22 @@ pub fn create(repo: &Path, branch: Option<&str>) -> anyhow::Result<(Clone, Strin
                 "-b",
                 &branch,
                 &p,
-                &base,
+                &start,
             ],
         )?;
-        base
+        git(repo, &["config", &base_key(&branch), base_branch(&start)])?;
+        start
+    } else if local {
+        git(repo, &["worktree", "add", "--quiet", &p, &branch])?;
+        format!("existing branch {branch}")
+    } else {
+        git(
+            repo,
+            &[
+                "worktree", "add", "--quiet", "--track", "-b", &branch, &p, &remote,
+            ],
+        )?;
+        remote
     };
     add_record(
         repo,
@@ -497,6 +585,7 @@ pub fn create(repo: &Path, branch: Option<&str>) -> anyhow::Result<(Clone, Strin
         Clone {
             name,
             branch,
+            base,
             path,
             session: None,
             workspace: None,
@@ -520,9 +609,11 @@ pub fn list(repo: &Path) -> anyhow::Result<Vec<Clone>> {
                         .map(|r| r.branch.clone())
                 })
                 .unwrap_or_default();
+            let base = recorded_base(repo, &branch);
             Some(Clone {
                 name,
                 branch,
+                base,
                 session: crate::runtime::recorded_session(&p).flatten(),
                 workspace: crate::runtime::recorded_workspace(&p),
                 path: p,
@@ -595,7 +686,7 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
         None => {}
     }
     let repo = main_repo(root)?;
-    let (c, from) = create(&repo, a.branch.as_deref())?;
+    let (c, from) = create(&repo, a.branch.as_deref(), a.base.as_deref())?;
     if !json {
         eprintln!(
             "{} branch {} from {} in {}",
@@ -604,6 +695,11 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
             from,
             c.path.display()
         );
+    }
+    if a.base.is_none() {
+        if let Some(w) = other_base_warning(root, &repo, &c, &from) {
+            eprintln!("{} {w}", yellow("!"));
+        }
     }
     // No example jonggrang.yaml: the branch team uses the parent's config
     // (`inherited_config`), so `up` never asks "project or global?".
@@ -655,6 +751,20 @@ pub fn run(root: &Path, a: CloneArgs, json: bool) -> anyhow::Result<i32> {
     Ok(code)
 }
 
+/// The warning for a new branch that took the default base while the user is
+/// on another branch. None when `branch: {base: …}` chose the base.
+fn other_base_warning(root: &Path, repo: &Path, c: &Clone, from: &str) -> Option<String> {
+    let base = c.base.as_deref().filter(|b| *b == base_branch(from))?;
+    let here = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
+    if here == base || configured_base(repo).ok().flatten().is_some() {
+        return None;
+    }
+    Some(format!(
+        "{} starts from {from}, not from your current branch {here} (to start from it: --base {here})",
+        c.branch
+    ))
+}
+
 /// The `--config` the branch team's `up` gets: the parent's choice, so a
 /// branch never asks "project or global?". The parent's choice is the
 /// config its running team recorded (runtime.json `team_config`), else its
@@ -689,7 +799,7 @@ fn inherited_config(repo: &Path, worktree: &Path, global: Option<PathBuf>) -> Op
 }
 
 fn clone_json(c: &Clone, alive: bool) -> serde_json::Value {
-    json!({"name": c.name, "branch": c.branch, "path": c.path, "session": c.session,
+    json!({"name": c.name, "branch": c.branch, "base": c.base, "path": c.path, "session": c.session,
         "workspace": c.workspace, "alive": alive})
 }
 
@@ -1037,8 +1147,8 @@ mod tests {
     fn a_clone_is_a_workspace_in_the_parent_session() {
         let (_t, repo) = repo();
         assert_eq!(clone_of(&repo), None);
-        let (a, _) = create(&repo, Some("feat")).unwrap();
-        let (b, _) = create(&repo, Some("two")).unwrap();
+        let (a, _) = create(&repo, Some("feat"), None).unwrap();
+        let (b, _) = create(&repo, Some("two"), None).unwrap();
         assert_eq!(clone_of(&a.path), Some((repo.clone(), "feat".into())));
         // The parent's team runs in session `main`.
         record(&repo, json!({"session": "main", "workspace": "w1"}));
@@ -1073,7 +1183,7 @@ mod tests {
     #[test]
     fn up_in_a_clone_reuses_its_live_workspace() {
         let (_t, repo) = repo();
-        let (a, _) = create(&repo, Some("feat")).unwrap();
+        let (a, _) = create(&repo, Some("feat"), None).unwrap();
         record(
             &a.path,
             json!({"session": "main", "workspace": "w3", "clone": "feat"}),
@@ -1102,7 +1212,7 @@ mod tests {
     #[test]
     fn a_branch_name_is_kept_and_slugged_for_the_folder() {
         let (_t, repo) = repo();
-        let (c, from) = create(&repo, Some("feat/login-page")).unwrap();
+        let (c, from) = create(&repo, Some("feat/login-page"), None).unwrap();
         assert_eq!(c.branch, "feat/login-page");
         assert_eq!(c.name, "feat-login-page");
         assert_eq!(from, "main");
@@ -1130,14 +1240,14 @@ mod tests {
             ("feat-login-page", "feat/login-page")
         );
         // The same slug from another branch: a suffix.
-        let (d, _) = create(&repo, Some("feat/Login_Page")).unwrap();
+        let (d, _) = create(&repo, Some("feat/Login_Page"), None).unwrap();
         assert_eq!(d.name, "feat-login-page-2");
         assert_eq!(d.branch, "feat/Login_Page");
         // Already checked out in a clone: refused.
-        let e = create(&repo, Some("feat/login-page")).unwrap_err();
+        let e = create(&repo, Some("feat/login-page"), None).unwrap_err();
         assert!(e.to_string().contains("already checked out"), "{e}");
         // The main worktree's branch too.
-        assert!(create(&repo, Some("main")).is_err());
+        assert!(create(&repo, Some("main"), None).is_err());
     }
 
     #[test]
@@ -1146,7 +1256,7 @@ mod tests {
         for bad in [
             "", "-x", "a b", "a..b", "feat/", "x.lock", "a~b", "@", "@{-1}",
         ] {
-            let e = create(&repo, Some(bad)).unwrap_err();
+            let e = create(&repo, Some(bad), None).unwrap_err();
             assert!(
                 e.to_string().contains("not a valid git branch name"),
                 "{bad:?}: {e}"
@@ -1165,7 +1275,7 @@ mod tests {
             &["commit", "--quiet", "--allow-empty", "-m", "on main"],
         );
         let tip = git(&repo, &["rev-parse", "fix/x"]).unwrap();
-        let (c, from) = create(&repo, Some("fix/x")).unwrap();
+        let (c, from) = create(&repo, Some("fix/x"), None).unwrap();
         assert_eq!(from, "existing branch fix/x");
         assert_eq!(c.name, "fix-x");
         assert_eq!(git(&c.path, &["rev-parse", "HEAD"]).unwrap(), tip);
@@ -1187,13 +1297,149 @@ mod tests {
                 &repo.to_string_lossy(),
             ],
         );
-        let (c, from) = create(&repo, Some("feat/remote")).unwrap();
+        let (c, from) = create(&repo, Some("feat/remote"), None).unwrap();
         assert_eq!(from, "origin/feat/remote");
         let up = git(&c.path, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap();
         assert_eq!(up, "origin/feat/remote");
         // A new branch starts from origin's HEAD branch.
-        let (_, from) = create(&repo, Some("feat/new")).unwrap();
+        let (_, from) = create(&repo, Some("feat/new"), None).unwrap();
         assert_eq!(from, "origin/main");
+    }
+
+    /// `repo` cloned from an upstream whose `develop` is one commit ahead of
+    /// its default branch `main`; `develop` is checked out.
+    fn git_flow_repo() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+        let (up, upstream) = repo();
+        sh(&upstream, &["switch", "--quiet", "-c", "develop"]);
+        sh(
+            &upstream,
+            &["commit", "--quiet", "--allow-empty", "-m", "on develop"],
+        );
+        sh(&upstream, &["switch", "--quiet", "main"]);
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().canonicalize().unwrap().join("app");
+        sh(
+            t.path(),
+            &[
+                "clone",
+                "--quiet",
+                &upstream.to_string_lossy(),
+                &repo.to_string_lossy(),
+            ],
+        );
+        sh(&repo, &["switch", "--quiet", "develop"]);
+        (up, t, repo)
+    }
+
+    fn rev(dir: &Path, r: &str) -> String {
+        git(dir, &["rev-parse", r]).unwrap()
+    }
+
+    #[test]
+    fn a_new_branch_starts_from_the_chosen_base() {
+        let (_up, _t, repo) = git_flow_repo();
+        for (branch, base) in [("fix/a", "develop"), ("fix/b", "origin/develop")] {
+            let (c, from) = create(&repo, Some(branch), Some(base)).unwrap();
+            assert_eq!(from, "origin/develop");
+            assert_eq!(rev(&c.path, "HEAD"), rev(&repo, "origin/develop"));
+            assert_eq!(c.base.as_deref(), Some("develop"));
+            assert_eq!(review_base(&repo, branch).as_deref(), Some("develop"));
+        }
+        // A base only in this repository.
+        sh(&repo, &["branch", "local-only"]);
+        for (branch, base) in [("fix/c", "local-only"), ("fix/d", "origin/local-only")] {
+            let (_, from) = create(&repo, Some(branch), Some(base)).unwrap();
+            assert_eq!(from, "local-only");
+        }
+    }
+
+    #[test]
+    fn a_reopened_branch_keeps_its_base() {
+        let (_up, _t, repo) = git_flow_repo();
+        let (c, _) = create(&repo, Some("fix/a"), Some("develop")).unwrap();
+        close(&repo, &c).unwrap();
+        let (c, from) = create(&repo, Some("fix/a"), None).unwrap();
+        assert_eq!(from, "existing branch fix/a");
+        assert_eq!(c.base.as_deref(), Some("develop"));
+        assert_eq!(review_base(&repo, "fix/a").as_deref(), Some("develop"));
+        assert_eq!(other_base_warning(&repo, &repo, &c, &from), None);
+        // Deleted and made again: nothing is left of the old base.
+        close(&repo, &c).unwrap();
+        sh(&repo, &["branch", "--quiet", "-D", "fix/a"]);
+        assert_eq!(review_base(&repo, "fix/a"), None);
+    }
+
+    #[test]
+    fn a_base_that_cannot_apply_is_refused() {
+        let (up, _t, repo) = git_flow_repo();
+        let e = create(&repo, Some("fix/x"), Some("nope")).unwrap_err();
+        assert!(e.to_string().contains("no base branch nope"), "{e}");
+        sh(&repo, &["branch", "fix/old"]);
+        let e = create(&repo, Some("fix/old"), Some("develop")).unwrap_err();
+        assert!(e.to_string().contains("already exists"), "{e}");
+        let e = create(&repo, Some("fix/x"), Some("HEAD")).unwrap_err();
+        assert!(e.to_string().contains("not a valid git branch name"), "{e}");
+        // Deleted on origin, while the tracking ref is still here.
+        sh(&repo, &["push", "--quiet", "origin", "main:gone"]);
+        sh(&repo, &["config", "fetch.prune", "false"]);
+        sh(&up.path().join("app"), &["branch", "--quiet", "-D", "gone"]);
+        assert!(ref_exists(&repo, "refs/remotes/origin/gone"));
+        let e = create(&repo, Some("fix/x"), Some("gone")).unwrap_err();
+        assert!(e.to_string().contains("no base branch gone"), "{e}");
+        assert!(!clones_dir(&repo).exists());
+    }
+
+    #[test]
+    fn the_team_file_sets_the_default_base() {
+        let (_up, _t, repo) = git_flow_repo();
+        std::fs::write(
+            crate::team::path(&repo),
+            "branch: {base: develop}\ntabs: [{name: team, board: right}]\nagents: [{name: lead, role: lead, harness: claude, tab: team}]\n",
+        )
+        .unwrap();
+        let (c, from) = create(&repo, Some("fix/a"), None).unwrap();
+        assert_eq!(from, "origin/develop");
+        assert_eq!(other_base_warning(&repo, &repo, &c, &from), None);
+        // --base wins, also for the pull request.
+        let (_, from) = create(&repo, Some("fix/b"), Some("main")).unwrap();
+        assert_eq!(from, "origin/main");
+        assert_eq!(review_base(&repo, "fix/b").as_deref(), Some("main"));
+        // An existing branch is checked out as it is; its pull request goes
+        // into the configured base.
+        sh(&repo, &["branch", "fix/old", "origin/main"]);
+        let (c, from) = create(&repo, Some("fix/old"), None).unwrap();
+        assert_eq!(from, "existing branch fix/old");
+        assert_eq!(rev(&c.path, "HEAD"), rev(&repo, "origin/main"));
+        assert_eq!(review_base(&repo, "fix/old").as_deref(), Some("develop"));
+        // A configured base that is missing: the error says where it is set.
+        let src = std::fs::read_to_string(crate::team::path(&repo)).unwrap();
+        std::fs::write(
+            crate::team::path(&repo),
+            src.replace("base: develop", "base: nope"),
+        )
+        .unwrap();
+        let e = format!("{:#}", create(&repo, Some("fix/c"), None).unwrap_err());
+        assert!(
+            e.contains("team config") && e.contains("no base branch nope"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_default_base_warns_on_another_branch() {
+        let (_up, _t, repo) = git_flow_repo();
+        let (c, from) = create(&repo, Some("fix/a"), None).unwrap();
+        assert_eq!(from, "origin/main");
+        let w = other_base_warning(&repo, &repo, &c, &from).unwrap();
+        assert!(
+            w.contains("from origin/main, not from your current branch develop")
+                && w.contains("--base develop"),
+            "{w}"
+        );
+        sh(&repo, &["switch", "--quiet", "main"]);
+        assert_eq!(other_base_warning(&repo, &repo, &c, &from), None);
+        sh(&repo, &["switch", "--quiet", "--detach"]);
+        assert_eq!(other_base_warning(&repo, &repo, &c, &from), None);
     }
 
     /// `close` finds a clone by branch or by slug, removes the worktree and
@@ -1201,8 +1447,8 @@ mod tests {
     #[test]
     fn close_by_branch_and_by_slug() {
         let (_t, repo) = repo();
-        let (a, _) = create(&repo, Some("feat/a")).unwrap();
-        let (b, _) = create(&repo, Some("feat/b")).unwrap();
+        let (a, _) = create(&repo, Some("feat/a"), None).unwrap();
+        let (b, _) = create(&repo, Some("feat/b"), None).unwrap();
         let fa = find(&repo, &repo, Some("feat/a")).unwrap();
         assert_eq!(fa.path, a.path);
         let fb = find(&repo, &repo, Some("feat-b")).unwrap();
@@ -1283,6 +1529,7 @@ mod tests {
         Clone {
             name: name.into(),
             branch: format!("clone/{name}"),
+            base: None,
             path: "/nowhere".into(),
             session: Some(session.into()),
             workspace: Some(ws.into()),

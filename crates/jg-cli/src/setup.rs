@@ -147,7 +147,7 @@ fn apply_init(root: &Path, kinds: &[String]) -> anyhow::Result<(bool, Vec<PathBu
 
 /// [`apply_init`]; `team_example` false leaves out the example team file
 /// (`up`'s wizard: Default writes no jonggrang.yaml, Customize writes its
-/// own).
+/// own). With a global team file it is left out too: it would win over it.
 fn apply_init_with(
     root: &Path,
     kinds: &[String],
@@ -163,7 +163,8 @@ fn apply_init_with(
     }
     // The team file (`up` reads it): a commented example, never overwritten.
     let team = crate::team::path(root);
-    if team_example && !team.exists() {
+    let global = crate::team::global_path().is_some_and(|g| g.is_file());
+    if team_example && !global && !team.exists() {
         std::fs::write(&team, crate::team::EXAMPLE.text())
             .with_context(|| format!("write {}", team.display()))?;
         written.push(team);

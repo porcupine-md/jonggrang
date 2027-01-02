@@ -65,7 +65,9 @@ jonggrang issues pickup 12
 
 1. It checks that the issue is open and not picked up yet.
 2. It makes a branch team for it with [`jonggrang branch`](branches.md),
-   named `issue-12-<short-title>`.
+   named `issue-12-<short-title>`. It starts from the
+   [base branch](branches.md#the-base-branch); `--base develop` picks
+   another one.
 3. It comments `Picked up by jonggrang on branch issue-12-…` on the issue
    and assigns the issue to you, from your gh or glab login.
 4. It sends the issue to the branch team's lead: `Issue #12 by @author:
@@ -95,7 +97,9 @@ jonggrang issues pr 12 --dry-run   # print the title and body only
 ```
 
 It works when every task of the branch team is done. It pushes the branch
-and opens a pull request (GitLab: a merge request) titled after the issue.
+and opens a pull request (GitLab: a merge request) titled after the issue,
+into the branch the work started from ([base
+branch](branches.md#the-base-branch)).
 The body has `Closes #12`, each task with its commit shas, and the gate
 each task passed. Then it comments the link on the issue.
 
@@ -107,7 +111,7 @@ It never merges. Review and merge the pull request yourself.
 |---|---|
 | `jonggrang issues list` | open issues, with `--limit N` (default 100) |
 | `jonggrang issues show N` | one issue with its comments |
-| `jonggrang issues pickup N` | pick it up (see above); `--no-team` |
+| `jonggrang issues pickup N` | pick it up (see above); `--base BRANCH`, `--no-team` |
 | `jonggrang issues pr N` | open the pull request; `--dry-run` |
 
 With `--json` they print what the tab reads. `pickup` and `pr` are for the

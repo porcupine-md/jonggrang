@@ -30,7 +30,47 @@ branch:
 |---|---|
 | exists locally | checks it out |
 | exists only on origin | checks it out, tracking origin |
-| is new | starts it from the latest main branch: origin's default branch after the fetch, or local `main` or `master` without a remote |
+| is new | starts it from the [base branch](#the-base-branch) |
+
+## The base branch
+
+A new branch starts from, in this order:
+
+1. `--base <branch>`: `jonggrang branch fix/x --base develop`
+2. `branch.base` in `jonggrang.yaml`
+3. origin's default branch, or local `main` or `master` without a remote
+
+It does not start from the branch you are on. When you are on another
+branch and neither 1 nor 2 chose the base, `branch` says so:
+
+```text
+✔ branch fix/x from origin/main in /work/app.clones/fix-x
+! fix/x starts from origin/main, not from your current branch develop (to start from it: --base develop)
+```
+
+Set it once when your team merges into another branch than the default one:
+
+```yaml
+branch:
+  base: develop
+```
+
+The base is origin's branch after the fetch, else a local branch of that
+name. Commits on your local `develop` that are not pushed are not in it. A
+base that exists in neither place is an error. So is `--base` for a branch
+that already exists. Without `--base`, an existing branch is checked out as
+it is.
+
+jonggrang 0.54.1 and older refuse a `jonggrang.yaml` with `branch:`. Update
+every machine that uses the file first (`jonggrang update`).
+
+[Issue pickup](issues.md#pickup) and the [bot](bot.md#pickup) use the same
+base. Their pull request goes into the branch the work started from, so that
+branch must be on origin by then. jonggrang keeps its name in the
+repository's git config (`branch.<name>.jonggrang-base`). Closing the branch
+team does not change it; deleting the branch removes it. For a branch you
+made yourself the pull request goes into `branch.base`, else the default
+branch.
 
 ## Names and folders
 

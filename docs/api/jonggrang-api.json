@@ -2874,7 +2874,7 @@
           "control": "conditional",
           "when": "action is close (closes a branch team and deletes its worktree)"
         },
-        "description": "Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.",
+        "description": "Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session; a new branch starts from `base`), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.",
         "errors": [
           "action must be list, show, create or close",
           "branch <action> needs name",
@@ -2892,6 +2892,10 @@
                 "create",
                 "close"
               ],
+              "type": "string"
+            },
+            "base": {
+              "description": "create: the branch a new branch starts from, and the target of its pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the remote's default branch.",
               "type": "string"
             },
             "name": {
@@ -2919,7 +2923,7 @@
         "read_only_note": "read-only mode allows only action list and show",
         "result": {
           "content": "json",
-          "description": "The `jonggrang branch … --json` document: list (an array of branch teams), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).",
+          "description": "The `jonggrang branch … --json` document: list (an array of branch teams; `base` is the branch one was started from, or null), show (one row), create (name, branch, base, path, session) or close (closed, branch, path, pushed).",
           "example": []
         }
       },

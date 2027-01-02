@@ -103,10 +103,11 @@ pub fn defs() -> Vec<ToolSpec> {
             with_project(json!({"action": {"type": "string", "enum": ["on", "off", "status"], "description": "Default status."}})), &[])),
         spec("branch", true, tool(
             "branch",
-            "Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.",
+            "Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session; a new branch starts from `base`), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.",
             with_project(json!({
                 "action": {"type": "string", "enum": ["list", "show", "create", "close"], "description": "Default list."},
                 "name": s("The branch or its slug (show, close), or the new branch (create)."),
+                "base": s("create: the branch a new branch starts from, and the target of its pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the remote's default branch."),
                 "push": b("close: push the branch to origin first (true) or drop its changes (false).")
             })), &[])),
         spec("report", true, tool(
@@ -368,6 +369,10 @@ fn team_set(op: &Operator, args: &Map<String, Value>) -> Result<Vec<String>, Str
 
 fn branch(op: &Operator, root: &Path, args: &Map<String, Value>) -> ToolOut {
     let action = branch_action(args)?;
+    let base = opt_str(args, "base")?.filter(|b| !b.trim().is_empty());
+    if base.is_some() && action != "create" {
+        return Err(format!("base is only for create, not for {action}"));
+    }
     let name = opt_str(args, "name")?.filter(|n| !n.trim().is_empty());
     let need = |what: &str| {
         name.clone()
@@ -400,19 +405,21 @@ fn branch(op: &Operator, root: &Path, args: &Map<String, Value>) -> ToolOut {
                 return Err("name must not start with -".into());
             }
             let session = op.cfg.session.clone();
-            cli_at(
-                op,
-                root,
-                v(&[
-                    "branch",
-                    "--json",
-                    "--no-interactive",
-                    "--session",
-                    &session,
-                    "--",
-                    &n,
-                ]),
-            )
+            let mut a = v(&[
+                "branch",
+                "--json",
+                "--no-interactive",
+                "--session",
+                &session,
+            ]);
+            if let Some(b) = base {
+                if b.starts_with('-') {
+                    return Err("base must not start with -".into());
+                }
+                a.extend(v(&["--base", &b]));
+            }
+            a.extend(v(&["--", &n]));
+            cli_at(op, root, a)
         }
         "close" => {
             let n = need("close")?;

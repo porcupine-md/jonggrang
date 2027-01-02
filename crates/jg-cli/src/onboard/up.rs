@@ -1470,7 +1470,8 @@ pub fn up(root: &Path, mut a: UpArgs, json: bool) -> anyhow::Result<i32> {
             };
             a.session = Some(s);
         }
-        crate::setup::auto_init_with(root, a.agents.as_deref(), true)?;
+        let example = a.config.is_none() && !a.dry_run;
+        crate::setup::auto_init_with(root, a.agents.as_deref(), example)?;
         let flags = team_flags(&a, a.no_start);
         if flags.changes_team() && !a.dry_run {
             let target = Target::project(root);

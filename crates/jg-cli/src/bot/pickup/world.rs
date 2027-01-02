@@ -126,7 +126,10 @@ impl World for Real {
         git(&mut c, "git push")
     }
 
-    fn base(&self, root: &Path) -> String {
+    fn base(&self, root: &Path, branch: &str) -> String {
+        if let Some(b) = crate::clone::review_base(&repo_of(root), branch) {
+            return b;
+        }
         Command::new("git")
             .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
             .current_dir(repo_of(root))

@@ -372,9 +372,10 @@ typedef struct {
 } jg_compact_args;
 int jg_op_compact(jg_client *c, const jg_compact_args *a, const char **text, size_t *len);
 
-/* branch: Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only. Modes: read-only, control, full. Control mode: the host user confirms it when action is close (closes a branch team and deletes its worktree). */
+/* branch: Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session; a new branch starts from `base`), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only. Modes: read-only, control, full. Control mode: the host user confirms it when action is close (closes a branch team and deletes its worktree). */
 typedef struct {
     const char *action; /* Default list. One of: list, show, create, close. */
+    const char *base; /* create: the branch a new branch starts from, and the target of its pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the remote's default branch. */
     const char *name; /* The branch or its slug (show, close), or the new branch (create). */
     const char *project; /* Project name (as projects_list shows it) or root path. Optional when only one project is in scope. */
     int push; /* close: push the branch to origin first (true) or drop its changes (false). 0: not sent, JG_TRUE, JG_FALSE. */

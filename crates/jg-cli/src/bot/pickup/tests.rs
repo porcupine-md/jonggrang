@@ -104,7 +104,7 @@ impl World for std::rc::Rc<W> {
         self.log.borrow_mut().push(format!("push {b}"));
         Ok(())
     }
-    fn base(&self, _: &Path) -> String {
+    fn base(&self, _: &Path, _: &str) -> String {
         "main".into()
     }
     fn picked_elsewhere(&self, _: &Path, _: u64) -> Option<String> {

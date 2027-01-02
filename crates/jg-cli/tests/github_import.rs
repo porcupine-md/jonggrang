@@ -72,6 +72,7 @@ impl World {
             .env("GH_ISSUES", self.issues())
             .env("GH_PERMS", self.perms())
             .env("JG_ROOT", root)
+            .env("XDG_CONFIG_HOME", self.bin().join("xdg"))
             .env("NO_COLOR", "1")
             .env("CANDI_SOCKET_PATH", root.join("no-candi.sock"))
             .env_remove("JG_AGENT")
