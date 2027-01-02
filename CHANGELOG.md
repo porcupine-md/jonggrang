@@ -7,6 +7,52 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.54.1] - 2027-01-02
+
+A fix for handed-off tasks: a task put back in the queue no longer keeps
+its leases, so any agent, including a freshly restarted one, can claim it
+again.
+
+### Added
+
+- `jonggrang task handoff [--note TEXT] [--to AGENT]`, the CLI
+  counterpart of MCP `task_handoff`, run as the agent. See
+  [Commands](docs/commands.md#hand-a-task-off).
+
+### Changed
+
+- `jonggrang task retry` on a queued task that still holds leases
+  releases them so the task can be claimed, instead of refusing. On a
+  queued task with no leases it is still refused.
+- The board releases leases still held by a queued task each round and
+  logs it as a `lease.healed` event, so a project upgraded from an older
+  release recovers on its own. `jonggrang doctor` suggests `task retry`
+  for such a task instead of cancelling it. See
+  [Guards](docs/guards.md).
+
+### Fixed
+
+- After `task_handoff` and the board's fresh restart of the worker, the
+  task showed as queued, but `task_next` answered "no task ready" for
+  every agent, and `jonggrang lease list` still showed its leases held by
+  the old worker. A queued task now never holds a lease: handoff, an
+  agent stopped, forgotten or marked gone, the watchdog and a review
+  rejection all release the task's leases in the same step. Files a
+  handed-off task changed and has not committed stay parked for it, so
+  no other task can take them over.
+- A worker restarted with a fresh session could not reclaim the task it
+  had just handed off while another worker merely looked free, even one
+  unable to take that task. It is now offered to other agents first and
+  goes back to its giver when the giver has nothing else to claim.
+- A freshly relaunched agent inherited the old session's context reading,
+  so `task_next` refused it until its first heartbeat. A fresh launch now
+  starts with no context reading.
+
+### Known issues
+
+- A CLI handoff outside a git repository parks no files.
+- macOS binaries are not signed yet.
+
 ## [0.54.0] - 2027-01-02
 
 Terminal views stay still: reading an agent's screen over the operator
@@ -2287,6 +2333,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.54.1]: https://github.com/porcupine-md/jonggrang/compare/v0.54.0...v0.54.1
 [0.54.0]: https://github.com/porcupine-md/jonggrang/compare/v0.53.1...v0.54.0
 [0.53.1]: https://github.com/porcupine-md/jonggrang/compare/v0.53.0...v0.53.1
 [0.53.0]: https://github.com/porcupine-md/jonggrang/compare/v0.52.0...v0.53.0
