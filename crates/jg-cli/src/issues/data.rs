@@ -239,24 +239,25 @@ pub fn assign_me(kind: Kind, root: &Path, n: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Open a pull (GitHub) or merge (GitLab) request from `branch`, run in
-/// the branch's worktree `dir`. Returns its URL. Never merges.
+/// Open a pull (GitHub) or merge (GitLab) request from `branch` into `base`
+/// (none: the project's default branch), run in the branch's worktree `dir`.
+/// Returns its URL. Never merges.
 pub fn open_review(
     kind: Kind,
     dir: &Path,
     branch: &str,
+    base: Option<&str>,
     title: &str,
     body: &str,
 ) -> anyhow::Result<String> {
     match kind {
         Kind::Github => {
-            let out = run(
-                &bin(kind),
-                dir,
-                &[
-                    "pr", "create", "--head", branch, "--title", title, "--body", body,
-                ],
-            )?;
+            let mut args = vec!["pr", "create", "--head", branch];
+            if let Some(b) = base {
+                args.extend(["--base", b]);
+            }
+            args.extend(["--title", title, "--body", body]);
+            let out = run(&bin(kind), dir, &args)?;
             out.lines()
                 .rev()
                 .map(str::trim)
@@ -265,11 +266,16 @@ pub fn open_review(
                 .context("gh pr create printed no URL")
         }
         Kind::Gitlab => {
-            let p = json(
-                &run(&bin(kind), dir, &["api", "projects/:id"])?,
-                "glab api project",
-            )?;
-            let target = p["default_branch"].as_str().unwrap_or("main").to_string();
+            let target = match base {
+                Some(b) => b.to_string(),
+                None => {
+                    let p = json(
+                        &run(&bin(kind), dir, &["api", "projects/:id"])?,
+                        "glab api project",
+                    )?;
+                    p["default_branch"].as_str().unwrap_or("main").to_string()
+                }
+            };
             let out = run(
                 &bin(kind),
                 dir,

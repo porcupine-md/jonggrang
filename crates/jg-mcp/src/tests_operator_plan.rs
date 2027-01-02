@@ -167,6 +167,21 @@ fn each_planning_tool_runs_its_cli_command_with_json() {
         ),
         (
             "branch",
+            json!({"action": "create", "name": "feat/c", "base": "develop"}),
+            s(&[
+                "branch",
+                "--json",
+                "--no-interactive",
+                "--session",
+                "scratch-op",
+                "--base",
+                "develop",
+                "--",
+                "feat/c",
+            ]),
+        ),
+        (
+            "branch",
             json!({"action": "close", "name": "feat-a", "push": false}),
             s(&[
                 "branch",

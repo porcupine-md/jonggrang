@@ -44,6 +44,9 @@ case "$1 $2" in
   "api projects/:id/issues?"*) cat "$d/gl-list.json" ;;
   "api projects/:id/issues/3/notes"*) cat "$d/gl-notes.json" ;;
   "api projects/:id/issues/3") cat "$d/gl-issue.json" ;;
+  "api projects/:id/issues/12") echo '{"iid":12,"title":"T","state":"opened","author":{"username":"maint"}}' ;;
+  "api projects/:id/issues/12/notes"*) echo '[]' ;;
+  "api -X") echo '{"web_url":"https://gitlab.com/o/r/-/merge_requests/9"}' ;;
   *) echo "fake glab: $*" >&2; exit 2 ;;
 esac
 "#;
@@ -480,7 +483,7 @@ fn pr_waits_for_done_tasks_then_pushes_and_opens_the_pull_request() {
     assert!(!git(&remote, &["branch", "--list", &branch]).is_empty());
     let calls = w.gh_calls();
     assert!(
-        calls.contains(&format!("pr | create | --head | {branch} | --title | Keep the password on a failed login | --body | Closes #12")),
+        calls.contains(&format!("pr | create | --head | {branch} | --base | main | --title | Keep the password on a failed login | --body | Closes #12")),
         "{calls}"
     );
     assert!(
@@ -488,4 +491,74 @@ fn pr_waits_for_done_tasks_then_pushes_and_opens_the_pull_request() {
         "{calls}"
     );
     assert!(!calls.contains("merge"), "{calls}");
+}
+
+/// `pickup --base`: the branch starts there and its pull request goes there.
+#[test]
+fn pickup_base_is_where_the_branch_starts_and_the_pull_request_goes() {
+    let w = world();
+    git(&w.repo, &["switch", "-q", "-c", "develop"]);
+    git(
+        &w.repo,
+        &["commit", "-q", "--allow-empty", "-m", "on develop"],
+    );
+    git(&w.repo, &["push", "-q", "-u", "origin", "develop"]);
+    let develop = git(&w.repo, &["rev-parse", "HEAD"]);
+    git(&w.repo, &["switch", "-q", "main"]);
+    let (ok_, v) = w.json(&["issues", "pickup", "12", "--base", "nope", "--no-team"]);
+    assert!(!ok_);
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("no base branch nope"),
+        "{v}"
+    );
+    let (ok_, v) = w.json(&["issues", "pickup", "12", "--base", "develop", "--no-team"]);
+    assert!(ok_, "{v}");
+    let branch = v["branch"].as_str().unwrap().to_string();
+    let message = v["message"].as_str().unwrap();
+    assert!(message.contains(&format!("{branch} from develop")), "{v}");
+    let wt = w.base.join("repo.clones").join(&branch);
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), develop);
+    let root = wt.to_str().unwrap();
+    let in_wt = |args: &[&str]| {
+        let mut a = vec!["--root", root];
+        a.extend_from_slice(args);
+        ok(&w.run_in(&wt, None, &a))
+    };
+    in_wt(&[
+        "task", "add", "--id", "t", "--title", "T", "--paths", "a.txt", "--accept", "true",
+    ]);
+    in_wt(&[
+        "agent", "register", "--name", "w1", "--role", "worker", "--kind", "claude",
+    ]);
+    in_wt(&["task", "next", "--agent", "w1"]);
+    std::fs::write(wt.join("a.txt"), "b\n").unwrap();
+    in_wt(&["task", "done", "t", "--agent", "w1"]);
+    let (ok_, v) = w.json(&["issues", "pr", "12", "--dry-run"]);
+    assert!(ok_, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().ends_with("into develop"),
+        "{v}"
+    );
+    let (ok_, v) = w.json(&["issues", "pr", "12"]);
+    assert!(ok_, "{v}");
+    let calls = w.gh_calls();
+    assert!(
+        calls.contains(&format!(
+            "pr | create | --head | {branch} | --base | develop |"
+        )),
+        "{calls}"
+    );
+    // GitLab: the same target, without asking for the default branch.
+    let yaml = w.repo.join("jonggrang.yaml");
+    let team = std::fs::read_to_string(&yaml).unwrap();
+    std::fs::write(&yaml, format!("{team}\nforge: gitlab\n")).unwrap();
+    let (ok_, v) = w.json(&["issues", "pr", "12"]);
+    assert!(ok_, "{v}");
+    assert_eq!(v["url"], "https://gitlab.com/o/r/-/merge_requests/9");
+    let calls = std::fs::read_to_string(w.fake.join("glab.log")).unwrap();
+    assert!(calls.contains("-f target_branch=develop"), "{calls}");
+    assert!(!calls.lines().any(|l| l == "api projects/:id"), "{calls}");
 }

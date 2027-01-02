@@ -26,7 +26,7 @@ TOOLS: Dict[str, Any] = {
     'autostart_status': (True, False, {}),
     'board_hide': (True, True, {'project': 'project'}),
     'board_show': (True, True, {'project': 'project'}),
-    'branch': (True, True, {'action': 'action', 'name': 'name', 'project': 'project', 'push': 'push'}),
+    'branch': (True, True, {'action': 'action', 'base': 'base', 'name': 'name', 'project': 'project', 'push': 'push'}),
     'candi_call': (True, True, {'method': 'method', 'params': 'params', 'project': 'project', 'session': 'session'}),
     'compact': (True, True, {'action': 'action', 'project': 'project'}),
     'diff': (False, True, {'max_bytes': 'max_bytes', 'project': 'project', 'task': 'task'}),
@@ -512,6 +512,7 @@ class _BranchParamsRequired(TypedDict):
 class BranchParams(_BranchParamsRequired, total=False):
     """Parameters of ``branch``."""
     action: Literal["list", "show", "create", "close"]
+    base: str
     name: str
     project: str
     push: bool
@@ -1638,14 +1639,18 @@ class AsyncTools:
         """
         return await self._tool('board_show', {'project': project}, True, True)
 
-    async def branch(self, *, action: Optional[Literal["list", "show", "create", "close"]] = None, name: Optional[str] = None, project: Optional[str] = None, push: Optional[bool] = None) -> Any:
+    async def branch(self, *, action: Optional[Literal["list", "show", "create", "close"]] = None, base: Optional[str] = None, name: Optional[str] = None, project: Optional[str] = None, push: Optional[bool] = None) -> Any:
         """Branch teams of a project (`jonggrang branch … --json`): list, show one (name),
         create (an isolated team on branch `name` in a worktree, started in the
-        operator's session), close (push or drop it, remove its worktree; needs `push`
-        and the user's confirm in control mode). Read-only mode: list and show only.
+        operator's session; a new branch starts from `base`), close (push or drop it,
+        remove its worktree; needs `push` and the user's confirm in control mode). Read-
+        only mode: list and show only.
 
         Args:
             action: Default list.
+            base: create: the branch a new branch starts from, and the target of its
+                pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the
+                remote's default branch.
             name: The branch or its slug (show, close), or the new branch (create).
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
@@ -1653,8 +1658,8 @@ class AsyncTools:
                 (false).
 
         Returns: The `jonggrang branch … --json` document: list (an array of branch
-        teams), show (one row), create (name, branch, path, session) or close (closed,
-        branch, path, pushed).
+        teams; `base` is the branch one was started from, or null), show (one row),
+        create (name, branch, path, session) or close (closed, branch, path, pushed).
 
         Modes: read-only, control, full.
         Confirm in control mode: conditional.
@@ -1662,7 +1667,7 @@ class AsyncTools:
         branch <action> refused: this operator server runs in read-only mode (list and
         show only)
         """
-        return await self._tool('branch', {'action': action, 'name': name, 'project': project, 'push': push}, True, True)
+        return await self._tool('branch', {'action': action, 'base': base, 'name': name, 'project': project, 'push': push}, True, True)
 
     async def candi_call(self, method: str, *, params: Optional[Dict[str, Any]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Raw candi socket API call (escape hatch for methods with no tool of their own).
@@ -3952,14 +3957,18 @@ class SyncTools:
         """
         return self._run(self._op.board_show(project=project))
 
-    def branch(self, *, action: Optional[Literal["list", "show", "create", "close"]] = None, name: Optional[str] = None, project: Optional[str] = None, push: Optional[bool] = None) -> Any:
+    def branch(self, *, action: Optional[Literal["list", "show", "create", "close"]] = None, base: Optional[str] = None, name: Optional[str] = None, project: Optional[str] = None, push: Optional[bool] = None) -> Any:
         """Branch teams of a project (`jonggrang branch … --json`): list, show one (name),
         create (an isolated team on branch `name` in a worktree, started in the
-        operator's session), close (push or drop it, remove its worktree; needs `push`
-        and the user's confirm in control mode). Read-only mode: list and show only.
+        operator's session; a new branch starts from `base`), close (push or drop it,
+        remove its worktree; needs `push` and the user's confirm in control mode). Read-
+        only mode: list and show only.
 
         Args:
             action: Default list.
+            base: create: the branch a new branch starts from, and the target of its
+                pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the
+                remote's default branch.
             name: The branch or its slug (show, close), or the new branch (create).
             project: Project name (as projects_list shows it) or root path. Optional
                 when only one project is in scope.
@@ -3967,8 +3976,8 @@ class SyncTools:
                 (false).
 
         Returns: The `jonggrang branch … --json` document: list (an array of branch
-        teams), show (one row), create (name, branch, path, session) or close (closed,
-        branch, path, pushed).
+        teams; `base` is the branch one was started from, or null), show (one row),
+        create (name, branch, path, session) or close (closed, branch, path, pushed).
 
         Modes: read-only, control, full.
         Confirm in control mode: conditional.
@@ -3976,7 +3985,7 @@ class SyncTools:
         branch <action> refused: this operator server runs in read-only mode (list and
         show only)
         """
-        return self._run(self._op.branch(action=action, name=name, project=project, push=push))
+        return self._run(self._op.branch(action=action, base=base, name=name, project=project, push=push))
 
     def candi_call(self, method: str, *, params: Optional[Dict[str, Any]] = None, project: Optional[str] = None, session: Optional[str] = None) -> Any:
         """Raw candi socket API call (escape hatch for methods with no tool of their own).

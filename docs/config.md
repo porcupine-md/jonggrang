@@ -10,6 +10,7 @@ documented on their feature's page are linked from here.
 | `peer_tasks` | `accept` | [Peers: delegation](peers.md#delegation) |
 | `peers.outbox_expiry` | `7d` | [below](#peers) |
 | `forge` | from the git remote | [Forges](forges.md) |
+| `branch.base` | the remote's default branch | [Branches](branches.md#the-base-branch) |
 | `notify` | | [Notifications](notifications.md) |
 | `bot` | | [Repository bot](bot.md) |
 | `context_budget` | each model's own window | [below](#context-budget) |

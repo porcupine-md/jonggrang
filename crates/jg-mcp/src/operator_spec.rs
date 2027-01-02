@@ -276,7 +276,7 @@ pub fn docs() -> Vec<ToolDoc> {
           r#"{"compact": false, "changed": false, "hid": []}"#,
           Never, &["action must be on, off or status"]),
         d("branch", "planning", "json",
-          "The `jonggrang branch … --json` document: list (an array of branch teams), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).",
+          "The `jonggrang branch … --json` document: list (an array of branch teams; `base` is the branch one was started from, or null), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).",
           "[]",
           When("action is close (closes a branch team and deletes its worktree)"),
           &["action must be list, show, create or close", "branch <action> needs name", "branch <action> refused: this operator server runs in read-only mode (list and show only)"]),

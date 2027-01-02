@@ -108,7 +108,7 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
 /// A picked-up issue `n` with PR `n + 100`, in a jonggrang worktree.
 fn entry(repo: &Path, n: u64) -> Entry {
     let branch = format!("issue-{n}-fix");
-    let (c, _) = crate::clone::create(repo, Some(&branch)).unwrap();
+    let (c, _) = crate::clone::create(repo, Some(&branch), None).unwrap();
     Entry {
         issue: n,
         title: "Fix".into(),

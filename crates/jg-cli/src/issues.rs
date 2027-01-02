@@ -55,6 +55,9 @@ pub enum IssuesCmd {
     Pickup {
         /// Issue number.
         number: u64,
+        /// Branch to start from (see `jonggrang branch --base`).
+        #[arg(long, value_name = "BRANCH")]
+        base: Option<String>,
         /// Make the branch worktree but start no team (the issue waits in
         /// the lead's inbox until `jonggrang up` there).
         #[arg(long)]
@@ -82,9 +85,12 @@ pub fn run(root: &Path, cmd: IssuesCmd, json: bool) -> anyhow::Result<i32> {
         IssuesCmd::Show { number } => show_cmd(root, number, json),
         IssuesCmd::Pickup {
             number,
+            base,
             no_team,
             settle_secs,
-        } => action(json, || pickup(root, number, no_team, settle_secs)),
+        } => action(json, || {
+            pickup(root, number, base.as_deref(), no_team, settle_secs)
+        }),
         IssuesCmd::Pr { number, dry_run } => action(json, || pr(root, number, dry_run, json)),
     }
 }
@@ -369,7 +375,13 @@ pub fn lead_goal(d: &Detail, trusted: bool) -> String {
 }
 
 /// `jonggrang issues pickup N`.
-fn pickup(root: &Path, n: u64, no_team: bool, settle: Option<u64>) -> anyhow::Result<ActionReply> {
+fn pickup(
+    root: &Path,
+    n: u64,
+    base: Option<&str>,
+    no_team: bool,
+    settle: Option<u64>,
+) -> anyhow::Result<ActionReply> {
     require_lead(root, "issues pickup")?;
     let kind = ready(root).map_err(|(_, fix)| anyhow::anyhow!(fix))?;
     let d = data::show(kind, root, n).with_context(|| format!("read issue #{n}"))?;
@@ -388,6 +400,9 @@ fn pickup(root: &Path, n: u64, no_team: bool, settle: Option<u64>) -> anyhow::Re
         .args(["branch", &branch, "--no-interactive"])
         .current_dir(&repo)
         .stdin(Stdio::null());
+    if let Some(b) = base {
+        cmd.args(["--base", b]);
+    }
     if no_team {
         cmd.arg("--no-team");
     }
@@ -403,9 +418,9 @@ fn pickup(root: &Path, n: u64, no_team: bool, settle: Option<u64>) -> anyhow::Re
             tail.into_iter().rev().collect::<Vec<_>>().join(" ")
         );
     }
-    let wt = branch_team(root, n)
-        .map(|c| c.path)
+    let team = branch_team(root, n)
         .with_context(|| format!("branch {branch} has no worktree after `jonggrang branch`"))?;
+    let wt = team.path;
     if let Ok(p) = crate::project::open_unchecked(&repo) {
         let _ = p.ledger.set_meta(&format!("{PICKED_KEY}{n}"), &branch);
     }
@@ -436,10 +451,11 @@ fn pickup(root: &Path, n: u64, no_team: bool, settle: Option<u64>) -> anyhow::Re
     if !no_team {
         focus(&wt);
     }
-    let mut message = format!("picked up #{n} on branch {branch}: its lead plans it");
+    let from = team.base.map(|b| format!(" from {b}")).unwrap_or_default();
+    let mut message = format!("picked up #{n} on branch {branch}{from}: its lead plans it");
     if no_team {
         message = format!(
-            "picked up #{n} on branch {branch}; start its team: cd {} && jonggrang up",
+            "picked up #{n} on branch {branch}{from}; start its team: cd {} && jonggrang up",
             wt.display()
         );
     }
@@ -599,13 +615,19 @@ fn pr(root: &Path, n: u64, dry_run: bool, json: bool) -> anyhow::Result<ActionRe
         Err((_, fix)) => bail!(fix),
     };
     let body = pr_body(n, &list);
+    let base = crate::clone::review_base(&repo_of(root), &c.branch);
     if dry_run {
         if !json {
             println!("{}\n\n{body}", bold(&title));
         }
         return Ok(ActionReply {
             ok: true,
-            message: format!("dry run: {} for #{n} from {}", kind.review_name(), c.branch),
+            message: format!(
+                "dry run: {} for #{n} from {} into {}",
+                kind.review_name(),
+                c.branch,
+                base.as_deref().unwrap_or("the default branch")
+            ),
             branch: Some(c.branch),
             url: None,
         });
@@ -623,7 +645,7 @@ fn pr(root: &Path, n: u64, dry_run: bool, json: bool) -> anyhow::Result<ActionRe
             String::from_utf8_lossy(&push.stderr).trim()
         );
     }
-    let url = data::open_review(kind, &c.path, &c.branch, &title, &body)?;
+    let url = data::open_review(kind, &c.path, &c.branch, base.as_deref(), &title, &body)?;
     let mut message = format!("{} for #{n}: {url}", kind.review_name());
     let issue_url = data::show(kind, root, n).map(|d| d.url).unwrap_or_default();
     let what = match kind {

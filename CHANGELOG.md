@@ -7,6 +7,21 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+### Added
+
+- `jonggrang branch --base BRANCH` and `branch: {base: …}` in
+  `jonggrang.yaml`: the branch a new branch starts from. `issues pickup`
+  (`--base` too), the bot and the operator tool `branch` use it. See
+  [Branches](docs/branches.md#the-base-branch).
+- `jonggrang branch list --json` shows each branch's `base`.
+
+### Changed
+
+- `jonggrang branch` warns when a new branch starts from the remote's
+  default branch while you are on another one.
+- `issues pr` and the bot open the pull request into the branch the work
+  started from, not always into the default branch.
+
 ## [0.54.1] - 2027-01-02
 
 A fix for handed-off tasks: a task put back in the queue no longer keeps

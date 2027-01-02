@@ -2077,7 +2077,7 @@ Errors besides the [common ones](#common-errors):
 
 ### `branch`
 
-Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.
+Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session; a new branch starts from `base`), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.
 
 - **Modes**: `read-only`, `control`, `full` (read-only mode allows only action list and show)
 - **Confirm in control mode**: conditional: action is close (closes a branch team and deletes its worktree)
@@ -2085,11 +2085,12 @@ Branch teams of a project (`jonggrang branch … --json`): list, show one (name)
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `action` | string: `list`, `show`, `create`, `close` |  | Default list. |
+| `base` | string |  | create: the branch a new branch starts from, and the target of its pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the remote's default branch. |
 | `name` | string |  | The branch or its slug (show, close), or the new branch (create). |
 | `project` | string |  | Project name (as projects_list shows it) or root path. Optional when only one project is in scope. |
 | `push` | boolean |  | close: push the branch to origin first (true) or drop its changes (false). |
 
-**Result** (json): The `jonggrang branch … --json` document: list (an array of branch teams), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).
+**Result** (json): The `jonggrang branch … --json` document: list (an array of branch teams; `base` is the branch one was started from, or null), show (one row), create (name, branch, path, session) or close (closed, branch, path, pushed).
 
 ```json
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"project":"app"},"name":"branch"}}

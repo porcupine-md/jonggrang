@@ -803,6 +803,7 @@ int jg_op_branch(jg_client *c, const jg_branch_args *a, const char **text, size_
     jg_jw_open(&w, '{');
     if (a) {
         jg_jw_kstr(&w, "action", a->action);
+        jg_jw_kstr(&w, "base", a->base);
         jg_jw_kstr(&w, "name", a->name);
         jg_jw_kstr(&w, "project", a->project);
         if (a->push) {

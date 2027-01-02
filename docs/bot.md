@@ -152,8 +152,9 @@ Each poll the bot watches its running teams:
 
 - **Every task done** (cancelled ones aside): it pushes the branch with
   the bot's own credentials (over HTTPS through the bot's gh or glab login,
-  never your SSH key), opens a pull/merge request against the default
-  branch with the issues tab's body and `Closes #N`, and comments its link
+  never your SSH key), opens a pull/merge request into the branch the work
+  started from ([base branch](branches.md#the-base-branch)) with the issues
+  tab's body and `Closes #N`, and comments its link
   on the issue.
 - **Stuck**: a task is blocked, or a task's gate failed and stayed failed
   for 30 minutes, or every task was cancelled. The bot comments the reason

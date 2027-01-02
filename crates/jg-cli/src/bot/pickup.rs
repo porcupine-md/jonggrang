@@ -155,7 +155,7 @@ pub trait World {
     /// Push `branch` from `dir` with the bot's login.
     fn push(&self, dir: &Path, branch: &str) -> anyhow::Result<()>;
     /// The branch pull requests go into.
-    fn base(&self, root: &Path) -> String;
+    fn base(&self, root: &Path, branch: &str) -> String;
     /// Was issue `n` picked up outside the bot (issues tab, task import)?
     fn picked_elsewhere(&self, root: &Path, n: u64) -> Option<String>;
     /// Does the team file trust every issue author's `accept:`/`paths:`
@@ -509,7 +509,7 @@ impl Pickup {
         self.world
             .push(dir, &e.branch)
             .with_context(|| format!("push {}", e.branch))?;
-        let base = self.world.base(ctx.root);
+        let base = self.world.base(ctx.root, &e.branch);
         let body = issues::pr_body(e.issue, done);
         let url = ctx
             .forge

@@ -409,6 +409,11 @@ pub struct Team {
     /// global file; left out while it is the default.
     #[serde(default, skip_serializing_if = "ProjectsConfig::is_default")]
     pub projects: ProjectsConfig,
+    /// The `branch:` block (`base`, where `jonggrang branch` and issue
+    /// pickup start a new branch; see `crate::clone`). Left out while it is
+    /// the default.
+    #[serde(default, skip_serializing_if = "BranchConfig::is_default")]
+    pub branch: BranchConfig,
     /// The `ask:` block: what `up --ask` still prompts for. Left out while
     /// it is the default.
     #[serde(default, skip_serializing_if = "AskConfig::is_default")]
@@ -448,6 +453,22 @@ pub struct ProjectsConfig {
     /// `~/workspaces`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_dir: Option<String>,
+}
+
+/// The `branch:` block of a team file (docs/branches.md#the-base-branch).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchConfig {
+    /// Branch a new branch starts from and its pull request goes into.
+    /// Unset: the remote's default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+impl BranchConfig {
+    pub fn is_default(&self) -> bool {
+        *self == BranchConfig::default()
+    }
 }
 
 impl ProjectsConfig {
@@ -698,6 +719,12 @@ const EXAMPLE_TEMPLATE: &str = "\
 #   issues without an `accept:` line (`task import --github`).
 # defaults:
 #   accept: cargo test
+#
+# branch: base is the branch `jonggrang branch` and `issues pickup` start a
+#   new branch from, and the target of its pull request. Default: the
+#   remote's default branch. `--base` overrides it.
+# branch:
+#   base: develop
 #
 # github: close_issues: true closes an imported issue when its task is
 #   done. Off by default: the issue only gets a comment.
@@ -1063,6 +1090,11 @@ impl Team {
         }
         if self.context_budget == 0 {
             bail!("{TEAM_FILE}: context_budget: must be a token count above 0");
+        }
+        if let Some(b) = &self.branch.base {
+            if b.trim().is_empty() || b.starts_with('-') {
+                bail!("{TEAM_FILE}: branch.base: {b:?} is not a branch name (e.g. develop)");
+            }
         }
         if self.tabs.is_empty() {
             bail!("{TEAM_FILE}: tabs: at least one tab is needed");

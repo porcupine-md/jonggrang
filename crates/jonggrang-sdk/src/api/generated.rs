@@ -2515,13 +2515,16 @@ impl Call<'_, CompactArgs> {
     }
 }
 
-/// The arguments of `branch` (planning): Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.
+/// The arguments of `branch` (planning): Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session; a new branch starts from `base`), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct BranchArgs {
     /// Default list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<BranchAction>,
+    /// create: the branch a new branch starts from, and the target of its pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the remote's default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// The branch or its slug (show, close), or the new branch (create).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -2543,6 +2546,11 @@ impl BranchArgs {
     /// Sets `action`: Default list.
     pub fn action(mut self, action: BranchAction) -> Self {
         self.action = Some(action);
+        self
+    }
+    /// Sets `base`: create: the branch a new branch starts from, and the target of its pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the remote's default branch.
+    pub fn base(mut self, base: impl Into<String>) -> Self {
+        self.base = Some(base.into());
         self
     }
     /// Sets `name`: The branch or its slug (show, close), or the new branch (create).
@@ -2577,6 +2585,10 @@ impl Call<'_, BranchArgs> {
     /// Sets `action`: Default list.
     pub fn action(self, action: BranchAction) -> Self {
         self.map(|p| p.action(action))
+    }
+    /// Sets `base`: create: the branch a new branch starts from, and the target of its pull request. Default: `branch: {base: …}` in jonggrang.yaml, else the remote's default branch.
+    pub fn base(self, base: impl Into<String>) -> Self {
+        self.map(|p| p.base(base))
     }
     /// Sets `name`: The branch or its slug (show, close), or the new branch (create).
     pub fn name(self, name: impl Into<String>) -> Self {
@@ -6748,9 +6760,9 @@ impl<'a> Tools<'a> {
         Call::new(self.op, CompactArgs::new())
     }
 
-    /// `branch`: Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.
+    /// `branch`: Branch teams of a project (`jonggrang branch … --json`): list, show one (name), create (an isolated team on branch `name` in a worktree, started in the operator's session; a new branch starts from `base`), close (push or drop it, remove its worktree; needs `push` and the user's confirm in control mode). Read-only mode: list and show only.
     ///
-    /// Modes: read-only, control, full. Control mode: the host user confirms it when action is close (closes a branch team and deletes its worktree). Optional: `action`, `name`, `project`, `push`.
+    /// Modes: read-only, control, full. Control mode: the host user confirms it when action is close (closes a branch team and deletes its worktree). Optional: `action`, `base`, `name`, `project`, `push`.
     pub fn branch(&self) -> Call<'a, BranchArgs> {
         Call::new(self.op, BranchArgs::new())
     }
@@ -7521,7 +7533,7 @@ pub static TOOLS: &[ToolInfo] = &[
         group: "planning",
         modes: &["read-only", "control", "full"],
         confirm: "conditional",
-        args: &["action", "name", "project", "push"],
+        args: &["action", "base", "name", "project", "push"],
         required: &[],
         output: "Value",
     },
