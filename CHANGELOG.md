@@ -7,6 +7,94 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 
 ## [Unreleased]
 
+## [0.54.0] - 2027-01-02
+
+Terminal views stay still: reading an agent's screen over the operator
+API no longer scrolls a full-screen agent, and a second viewer can
+follow the size of the main one instead of resizing its panes. Operator
+clients can title the tabs and panes they open, see how many permission
+prompts are stacked, learn why `jonggrang mcp --operator` failed to
+start, and get real login checks for every harness.
+
+### Added
+
+- `tab_create`, `pane_split` and `pane_open_shell` take an optional
+  `name`, which titles the new pane (and the new tab, for `tab_create`
+  and `pane_open_shell`). `pane_list` returns it as `name` and `title`.
+  A host whose candi cannot rename panes answers `unsupported:`; the
+  pane is still opened, untitled. See [Operator MCP](docs/operator-mcp.md).
+- The Rust SDK's `NeedsInput` carries `pending`, the number of stacked
+  permission prompts, and keeps unknown fields in an `extra` map (as
+  does `PromptOption`), so newer hosts' fields are not dropped. The
+  TypeScript and Python SDKs return it as part of `team_status`.
+- `harness_status` and `host_info` report `logged_in_source`
+  (`credential_file`, `env`, `none` or `unknown`) next to `logged_in`.
+  `logged_in` now comes from real local checks: Claude's credential
+  file, keychain or API-key variables; Codex's `auth.json` with a token
+  or its API-key variables; pi and opencode `auth.json` with at least one
+  provider, or provider key variables. pi and opencode no longer report
+  `unknown` when they can tell. Only presence is checked: no secret is
+  read out, logged or sent, and no network call is made. See
+  [Teams](docs/teams.md#login-status).
+- `jonggrang mcp --operator` startup failures are machine-readable.
+  Before exiting, the server prints a human line, a `hint:` line and one
+  JSON line `{"jonggrang_error": {"code", "message", "hint"}}` on stderr,
+  and exits with a distinct status per code, from 80 to 88 (`no_project`,
+  `not_found`, `not_running`, `version`, `mode`, `config`, `auth`,
+  `usage`, `internal`). The Rust SDK's stdio transport returns it as
+  `Error::Startup`. See
+  [Operator MCP](docs/operator-mcp.md#startup-failures).
+- `jonggrang attach --follow-size` opens a view that never takes a tab's
+  size away from another client; alone, it sizes the tab as before. The
+  tunnel's terminal stream always attaches this way. See
+  [Sessions](docs/sessions.md#a-second-view---follow-size).
+- `jonggrang runtime pane read --scroll-history` and `agent read
+  --scroll-history` (candi `pane.read` / `agent.read` with
+  `scroll_history: true`) pull a full-screen agent's history on purpose.
+
+### Changed
+
+- Reading a full-screen agent (`pane_read`, candi `pane.read` and
+  `agent.read`) returns only its screen by default. Before, asking for
+  more lines than the screen made candi scroll the idle agent up and back
+  down to harvest its history, which repainted the agent and made every
+  view of it jump, once per read. A client polling `pane_read`, such as
+  a desktop view, made the candi TUI jump continuously. Pass
+  `--scroll-history` (`scroll_history: true`) to get the old behaviour,
+  or use `agent_transcript` for the history. See
+  [Agent control](docs/agent-control.md#reading-history-never-scrolls-an-agent).
+- `pane_open_shell` for a project whose candi session has no workspace
+  now answers with code `not_running` instead of `internal`. Other
+  operator errors that describe a condition the user can fix now carry
+  their own code (`not_running`, `not_found`, `invalid_args`,
+  `conflict`, `refused` or `unsupported`) instead of `internal`.
+- `jonggrang mcp --operator` with a `--project` that does not exist, or
+  with a global team file that is not valid YAML, now stops with a
+  startup error instead of starting with an empty scope.
+
+### Fixed
+
+- A second client attached to a session at another size (for example a
+  desktop terminal view) flipped the tab's pane sizes on every keypress,
+  and each resize made every agent in the tab repaint its whole screen,
+  so the view jumped up and back down whenever a prompt or message
+  arrived. Clients attached with `--follow-size`, including the tunnel's
+  terminal stream, no longer take the tab's size.
+- candi `pane.split` given `pane_id` (the spelling every other pane
+  method uses) ignored it and split the focused pane, so a pane split in
+  a background tab landed in the focused tab. `pane_id` is now accepted
+  as an alias of `target_pane_id`; the new pane goes into the split
+  pane's own tab and focus is unchanged. The CLI and the operator
+  `pane_split` were not affected.
+
+### Known issues
+
+- The TypeScript and Python SDKs' stdio transports do not parse the
+  startup-failure JSON line yet.
+- Hosts still running an older candi keep jumping on `pane_read` until
+  they are updated to this release.
+- macOS binaries are not signed yet.
+
 ## [0.53.1] - 2027-01-02
 
 Two fixes: the operator's interactive terminal accepts Enter and other
@@ -2199,6 +2287,7 @@ The JavaScript/npm line (0.20.2 and older) is no longer developed.
 
 - macOS binaries are not signed yet.
 
+[0.54.0]: https://github.com/porcupine-md/jonggrang/compare/v0.53.1...v0.54.0
 [0.53.1]: https://github.com/porcupine-md/jonggrang/compare/v0.53.0...v0.53.1
 [0.53.0]: https://github.com/porcupine-md/jonggrang/compare/v0.52.0...v0.53.0
 [0.52.0]: https://github.com/porcupine-md/jonggrang/compare/v0.51.0...v0.52.0

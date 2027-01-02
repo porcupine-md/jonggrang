@@ -1,6 +1,6 @@
 {
   "name": "jonggrang-sdk",
-  "version": "0.53.1",
+  "version": "0.54.0",
   "description": "TypeScript client for jonggrang hosts: pairing and the operator API over the lite transport (TCP or WebSocket with Noise)",
   "license": "MIT",
   "type": "module",

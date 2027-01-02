@@ -17,7 +17,7 @@ from .errors import Closed, InvalidError, JonggrangError, ProtocolError, Refused
 from .protocol import MAX_LINE_BYTES, MCP_PROTOCOL_VERSIONS
 from .transport import ByteStream
 
-__version__ = "0.53.1"
+__version__ = "0.54.0"
 
 #: The notification an operator server sends when a call starts waiting for
 #: the host user's confirm (control mode).
