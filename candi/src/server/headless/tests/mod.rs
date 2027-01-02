@@ -974,6 +974,7 @@ async fn client_shell_attach_seeds_workspace() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 6,
             surface_cols: 80,
             surface_rows: 23,
@@ -1017,6 +1018,7 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
         surface_reuse: false,
         surface_delta: false,
         surface_scroll: false,
+        follow_size: false,
         writer,
     });
     let (_, initial) = client_shell_projection(&control_rx);
@@ -1066,6 +1068,7 @@ async fn client_shell_endpoint_request_uses_the_selected_connection() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id,
             surface_cols: 80,
             surface_rows: 23,
@@ -1185,6 +1188,7 @@ async fn client_shell_pairs_agent_view_set_replacement_and_clear_with_snapshots(
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 77,
             surface_cols: 80,
             surface_rows: 23,
@@ -1280,6 +1284,7 @@ async fn client_shell_receives_metadata_then_shell_free_pane_surface() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 7,
             surface_cols: 80,
             surface_rows: 23,
@@ -1440,6 +1445,7 @@ fn connect_test_shell(
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id,
             surface_cols,
             surface_rows,
@@ -2045,6 +2051,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 13,
             surface_cols: 80,
             surface_rows: 23,
@@ -2070,6 +2077,7 @@ async fn client_shell_config_diagnostics_follow_keybinding_ownership() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 14,
             surface_cols: 80,
             surface_rows: 23,
@@ -2626,6 +2634,146 @@ async fn public_close_reapplies_controller_geometry() {
     shutdown_test_runtimes(&mut server);
 }
 
+fn connect_follow_size_test_shell(
+    server: &mut HeadlessServer,
+    client_id: u64,
+    surface_cols: u16,
+    surface_rows: u16,
+) -> (
+    std::sync::mpsc::Receiver<Vec<u8>>,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+) {
+    let (writer, control, render) = test_client_writer();
+    assert!(
+        server.handle_server_event(ServerEvent::ClientShellConnected {
+            surface_reuse: false,
+            surface_delta: false,
+            surface_scroll: false,
+            follow_size: true,
+            client_id,
+            surface_cols,
+            surface_rows,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            direct_graphics: false,
+            endpoint_keybindings: false,
+            mouse_capture: false,
+            surface_active: true,
+            writer,
+        })
+    );
+    (control, render)
+}
+
+fn follow_size_test_workspace(server: &mut HeadlessServer) -> crate::layout::PaneId {
+    let mut workspace = crate::workspace::Workspace::test_new("follow-size");
+    let pane_id = workspace.tabs[0].root_pane;
+    workspace.insert_test_runtime(
+        pane_id,
+        crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b"AGENT"),
+    );
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.active = Some(0);
+    server.app.state.selected = 0;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    pane_id
+}
+
+/// Regression (scroll jump on prompt): a second viewer at another size
+/// (the desktop terminal view) used to take the tab's geometry on every
+/// keypress, focus or resize, so panes flipped between two sizes and each
+/// harness repainted its whole screen. A size follower never takes it while
+/// a client without the flag views the tab.
+#[tokio::test]
+async fn follow_size_client_never_takes_geometry_from_a_sizing_viewer() {
+    let mut server = test_headless_server();
+    let pane = follow_size_test_workspace(&mut server);
+    let tab_id = server.app.public_tab_id(0, 0).unwrap();
+    let pane_id = server.app.public_pane_id(0, pane).unwrap();
+
+    let (tui_control, _tui_render) = connect_test_shell(&mut server, 80, 160, 50);
+    let _ = tui_control.recv().expect("tui snapshot");
+    let tui_size = server.app.state.workspaces[0].test_runtimes[&pane].current_size();
+
+    let (follow_control, _follow_render) = connect_follow_size_test_shell(&mut server, 81, 120, 35);
+    let _ = follow_control.recv().expect("follow snapshot");
+    let size = |server: &HeadlessServer| {
+        server.app.state.workspaces[0].test_runtimes[&pane].current_size()
+    };
+    assert_eq!(size(&server), tui_size);
+    assert_eq!(server.tab_geometry_controllers.get(&tab_id), Some(&80));
+
+    server.handle_server_event(ServerEvent::ClientShellFocus {
+        client_id: 81,
+        focused: true,
+    });
+    assert_eq!(size(&server), tui_size, "focus must not resize");
+    server.handle_server_event(ServerEvent::ClientShellPaneInput {
+        client_id: 81,
+        pane_id: pane_id.clone(),
+        events: vec![crate::protocol::ClientPaneInputEvent::TextCommit(
+            "x".into(),
+        )],
+    });
+    assert_eq!(size(&server), tui_size, "input must not resize");
+    server.handle_server_event(ServerEvent::ClientShellResize {
+        client_id: 81,
+        surface_cols: 100,
+        surface_rows: 28,
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+    });
+    assert_eq!(size(&server), tui_size, "its own resize must not resize");
+    assert!(!server.claim_shell_tab_geometry(81, false));
+    server.reapply_controlled_shell_tab_geometry(false);
+    assert_eq!(size(&server), tui_size);
+    assert_eq!(server.tab_geometry_controllers.get(&tab_id), Some(&80));
+
+    // The sizing viewer's own activity still works as before.
+    server.handle_server_event(ServerEvent::ClientShellResize {
+        client_id: 80,
+        surface_cols: 150,
+        surface_rows: 45,
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+    });
+    let tui_resized = size(&server);
+    assert_ne!(tui_resized, tui_size);
+
+    // Once it is the only viewer, the follower sizes the tab.
+    server.remove_client_and_resize_if_needed(80);
+    assert_ne!(size(&server), tui_resized);
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn follow_size_client_alone_sizes_the_tab() {
+    let mut server = test_headless_server();
+    let pane = follow_size_test_workspace(&mut server);
+    let initial = server.app.state.workspaces[0].test_runtimes[&pane].current_size();
+    let (control, _render) = connect_follow_size_test_shell(&mut server, 82, 120, 35);
+    let _ = control.recv().expect("snapshot");
+    let sized = server.app.state.workspaces[0].test_runtimes[&pane].current_size();
+    assert_ne!(sized, initial);
+
+    server.handle_server_event(ServerEvent::ClientShellResize {
+        client_id: 82,
+        surface_cols: 90,
+        surface_rows: 25,
+        cell_width_px: 0,
+        cell_height_px: 0,
+        pixel_mouse: false,
+    });
+    assert_ne!(
+        server.app.state.workspaces[0].test_runtimes[&pane].current_size(),
+        sized
+    );
+    shutdown_test_runtimes(&mut server);
+}
+
 #[tokio::test]
 async fn geometry_reapply_replaces_a_controller_that_left_the_tab() {
     let mut server = test_headless_server();
@@ -2990,6 +3138,7 @@ async fn public_api_focus_replaces_every_client_shell_projection() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 9,
             surface_cols: 80,
             surface_rows: 23,
@@ -3237,6 +3386,7 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 12,
             surface_cols: 80,
             surface_rows: 23,
@@ -6779,6 +6929,7 @@ async fn client_shell_requests_host_pixels_for_an_unfocused_pixel_pane() {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             client_id: 7,
             surface_cols: 80,
             surface_rows: 23,

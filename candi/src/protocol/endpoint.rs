@@ -64,6 +64,11 @@ pub struct EndpointClientHello {
     /// Accept the optional scroll-aware patch encoding on this connection.
     #[serde(default)]
     pub surface_scroll: bool,
+    /// A viewer that follows the tab size another client sets: it never
+    /// claims a tab's geometry while a client without this flag views the
+    /// tab (`jonggrang attach --follow-size`, the desktop terminal view).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_size: bool,
     #[serde(default)]
     pub snapshot_codecs: Vec<String>,
     #[serde(default)]
@@ -236,6 +241,7 @@ mod tests {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            follow_size: false,
             snapshot_codecs: vec![SNAPSHOT_CODEC_V1.into()],
             surface_codecs: vec![SURFACE_CODEC_V1.into()],
             input_codecs: vec![INPUT_CODEC_V1.into()],

@@ -323,7 +323,11 @@ mode`; `events_wait {"timeout": 1}` returns a cursor.
    - tag 4 **error**, host to client: a UTF-8 reason (bad size, session
      or term). This is the last frame.
 3. Skip frames with unknown tags.
-4. To detach, finish your send side or close the connection. The candi
+4. The host attaches with `--follow-size`: while another client views the
+   same tab, your resizes and keys do not resize its panes, and the panes
+   are drawn at that client's size inside your screen
+   ([A second view](sessions.md#a-second-view-follow-size)).
+5. To detach, finish your send side or close the connection. The candi
    session keeps running on the host.
 
 The term stream needs mode `control` or `full`. A `read-only` device is

@@ -599,6 +599,21 @@ pub fn set_launch_prefix(args: Vec<String>) {
     let _ = LAUNCH_PREFIX.set(args);
 }
 
+static FOLLOW_SIZE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make this process's client a size follower: it never takes a tab's
+/// geometry (pane sizes) while another client without this mode views the
+/// tab, so its input, focus and window size do not resize the panes (and so
+/// do not make every harness in the tab repaint). Alone on a tab it still
+/// sizes it. `jonggrang attach --follow-size`. Call before [`run`].
+pub fn set_follow_size(follow: bool) {
+    FOLLOW_SIZE.store(follow, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn follow_size() -> bool {
+    FOLLOW_SIZE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub use protocol::open_url::{OpenRequest as OpenUrlRequest, OpenResult as OpenUrlResult};
 
 /// Ask the candi server this process runs under (the pane's

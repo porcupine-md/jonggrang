@@ -4,7 +4,7 @@ use alloc::string::String;
 
 use serde::{Deserialize, Serialize};
 
-/// What a term stream runs on the host: `jonggrang attach [--session S]`
+/// What a term stream runs on the host: `jonggrang attach --follow-size [--session S]`
 /// in a pty of this size.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermRequest {

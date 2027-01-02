@@ -527,6 +527,12 @@
         "local_only": "tunnel pair, join, revoke and mode, and the ticket: a client must not pair, promote or revoke devices (itself included). tunnel up and down: the operator runs over the tunnel."
       },
       {
+        "api": "term stream (protocol.md: the host always attaches with --follow-size); pane stream and pane_read never resize",
+        "docs": "sessions.md#a-second-view-follow-size",
+        "feature": "A second view that never resizes panes (`attach --follow-size`)",
+        "local_only": "attach is a candi terminal client, not an operator action: a remote client gets it through the term stream."
+      },
+      {
         "api": "tunnel streams (protocol.md), not operator tools",
         "docs": "tunnel.md",
         "feature": "Port forwarding, file copy, ssh",

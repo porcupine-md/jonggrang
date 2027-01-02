@@ -640,7 +640,7 @@ before reading any of it:
 | ssh | `jonggrang/ssh/1` | `tunnel connect --ssh` (raw bytes to the host's sshd) |
 | pair | `jonggrang/pair/1` | `tunnel join`, SDK pairing |
 | operator | `jonggrang/operator/1` | `tunnel connect --operator`, the SDKs |
-| term | `jonggrang/term/1` | the SDKs' terminal (`jonggrang attach` in a pty) |
+| term | `jonggrang/term/1` | the SDKs' terminal (`jonggrang attach --follow-size` in a pty) |
 
 The operator, term and pair streams are a stable contract for your own
 clients ([Client protocol](protocol.md)). The byte format of the others is

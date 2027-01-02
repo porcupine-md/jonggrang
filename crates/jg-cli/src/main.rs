@@ -484,6 +484,13 @@ enum Cmd {
         /// with --remote, allow without.
         #[arg(long, value_name = "POLICY", value_parser = ["allow", "ask", "off"])]
         open: Option<String>,
+        /// Follow the pane sizes another attached client sets: this
+        /// client's keys, focus and window size never resize a tab that a
+        /// client without this flag is viewing (it shows the panes at that
+        /// size, cropped or padded). Alone on a tab it sizes it as usual.
+        /// For a second view of a team, such as the desktop app's terminal.
+        #[arg(long)]
+        follow_size: bool,
     },
     /// Saved SSH machines for remote teams: add <ssh-target>, list, rm <id>
     /// (also status, reconnect, rename, enable, disable). `machine install
@@ -1061,7 +1068,9 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             forward_agent,
             clipboard,
             open,
+            follow_size,
         } => {
+            candi::set_follow_size(follow_size);
             remote::set_attach_vars(forward_agent, clipboard.as_deref());
             open::set_attach_policy(open.as_deref());
             remote::attach(&root, &target, session.as_deref(), transport.as_deref())
@@ -1071,8 +1080,10 @@ fn dispatch(cli: Cli) -> anyhow::Result<i32> {
             remote: None,
             clipboard,
             open,
+            follow_size,
             ..
         } => {
+            candi::set_follow_size(follow_size);
             remote::set_attach_vars(false, clipboard.as_deref());
             open::set_attach_policy(open.as_deref());
             runtime::attach(&root, session)

@@ -82,7 +82,7 @@ pub struct DaemonConfig {
     /// empty: every session. With `operator_projects` it scopes candi,
     /// exec `runtime` requests and term streams too ([`crate::scope`]).
     pub sessions: Vec<String>,
-    /// What a term stream runs instead of `jonggrang attach [--session S]`
+    /// What a term stream runs instead of `jonggrang attach --follow-size [--session S]`
     /// (tests); the request's session is then ignored.
     pub term_cmd: Option<Vec<std::ffi::OsString>>,
     /// Where the lite transport listens (TCP and WebSocket on each
@@ -1491,12 +1491,19 @@ async fn scope_exec(cfg: &DaemonConfig, req: &ExecRequest) -> Result<Option<Vec<
     }
 }
 
-/// What a term stream runs: `jonggrang attach [--session S]`.
+/// What a term stream runs: `jonggrang attach --follow-size [--session S]`.
+/// `--follow-size`: the term view (the desktop app's terminal) never
+/// resizes the panes of a tab another client is sizing, so it does not
+/// make every harness there repaint on each keypress (docs/tunnel.md).
 pub fn term_argv(cfg: &DaemonConfig, req: &TermRequest) -> Vec<std::ffi::OsString> {
     if let Some(c) = &cfg.term_cmd {
         return c.clone();
     }
-    let mut v: Vec<std::ffi::OsString> = vec![cfg.exe.clone().into(), "attach".into()];
+    let mut v: Vec<std::ffi::OsString> = vec![
+        cfg.exe.clone().into(),
+        "attach".into(),
+        "--follow-size".into(),
+    ];
     // Under a scope the session is always named: never what the
     // daemon's environment or working dir would pick.
     let session = match &req.session {

@@ -645,14 +645,21 @@ impl HeadlessServer {
             viewed_tabs.entry(tab_id).or_default().push(client_id);
         }
         for viewers in viewed_tabs.values_mut() {
-            viewers.sort_unstable();
+            // Size followers last: a tab keeps the size of a client that sets it.
+            viewers.sort_unstable_by_key(|&client_id| {
+                (self.is_follow_size_client(client_id), client_id)
+            });
         }
         for (tab_id, viewers) in viewed_tabs {
             let controller_is_viewing = self
                 .tab_geometry_controllers
                 .get(&tab_id)
                 .is_some_and(|controller| viewers.contains(controller));
-            if !controller_is_viewing {
+            let controller_defers = self
+                .tab_geometry_controllers
+                .get(&tab_id)
+                .is_some_and(|&controller| self.follow_client_defers_geometry(controller, &tab_id));
+            if !controller_is_viewing || controller_defers {
                 self.tab_geometry_controllers.insert(tab_id, viewers[0]);
             }
         }
@@ -690,6 +697,27 @@ impl HeadlessServer {
         reapplied
     }
 
+    fn is_follow_size_client(&self, client_id: u64) -> bool {
+        self.clients
+            .get(&client_id)
+            .is_some_and(|client| client.follow_size)
+    }
+
+    /// A size follower (`jonggrang attach --follow-size`) leaves a tab's
+    /// geometry to any other client viewing that tab without the flag: its
+    /// input, focus, resize or navigation must not resize the panes, since
+    /// each resize makes every harness in the tab repaint (the view jumps).
+    pub(super) fn follow_client_defers_geometry(&self, client_id: u64, tab_id: &str) -> bool {
+        self.is_follow_size_client(client_id)
+            && self.clients.iter().any(|(&other_id, other)| {
+                other_id != client_id
+                    && !other.follow_size
+                    && other.is_active_shell_client()
+                    && other.writer.is_some()
+                    && self.shell_tab_id_for_client(other_id).as_deref() == Some(tab_id)
+            })
+    }
+
     pub(super) fn claim_shell_tab_geometry(
         &mut self,
         client_id: u64,
@@ -705,6 +733,9 @@ impl HeadlessServer {
         let Some(tab_id) = self.shell_tab_id_for_client(client_id) else {
             return false;
         };
+        if self.follow_client_defers_geometry(client_id, &tab_id) {
+            return false;
+        }
         if self.tab_geometry_controllers.insert(tab_id, client_id) == Some(client_id) {
             return false;
         }
@@ -726,7 +757,9 @@ impl HeadlessServer {
         let Some(tab_id) = self.shell_tab_id_for_client(client_id) else {
             return false;
         };
-        if self.tab_geometry_controllers.contains_key(&tab_id) {
+        if self.tab_geometry_controllers.contains_key(&tab_id)
+            || self.follow_client_defers_geometry(client_id, &tab_id)
+        {
             return false;
         }
         self.tab_geometry_controllers.insert(tab_id, client_id);

@@ -315,6 +315,36 @@ ANSI included, starting exactly where the snapshot ends),
 behind and was cut off: subscribe again) or `{"event":"exit"}` (the pane is
 gone). A viewer never resizes the pane; send input with `pane.send_*`.
 
+### Pane sizes, several clients and harness repaints
+
+A tab has one size, set by one attached client: the one that last typed,
+focused, resized or navigated there. When two clients of different sizes
+view the same tab, activity in each one resizes the panes in turn. Each
+resize sends SIGWINCH to every program in the tab, and agent harnesses
+answer it by redrawing their whole screen:
+
+| Harness | Redraw after a resize |
+|---|---|
+| pi (default full-screen UI) | alternate screen (`ESC[?1049h`); the frame is repainted inside synchronized output: `ESC[?2026h ESC[2J` … frame … `ESC[?2026l` |
+| Claude Code (full-screen UI) | the same: `ESC[?1049h`, then `ESC[?2026h ESC[2J` … frame … `ESC[?2026l` |
+| Claude Code (main screen, `CLAUDE_CODE_NO_FLICKER=0`) | cursor-up over its live region (about a screen of rows) and reprints it |
+
+A view that shows these redraws as they arrive appears to jump up and back
+down whenever a prompt is typed in the other client. Prompt delivery itself
+(`agent.prompt`, the board's queued prompts, link nudges) does not cause a
+redraw, and candi keeps the scroll position of a pane stable on output.
+
+To show a team without resizing it:
+
+- Attach the second view with `jonggrang attach --follow-size`
+  ([A second view](sessions.md#a-second-view-follow-size)). The tunnel's term
+  stream does this.
+- Draw single panes from `pane.subscribe` (or the tunnel's pane stream): it
+  never resizes, and its `resize` event reports the size the pane got.
+- Treat `ESC[?2026h` … `ESC[?2026l` as one frame: present the screen only
+  when the synchronized update ends (with a timeout), so a clear and its
+  reprint are never shown apart.
+
 ### Program status (OSC 7501)
 
 Programs in a pane can report their status with OSC 7501

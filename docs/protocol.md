@@ -201,8 +201,12 @@ After the header the client sends one JSON line:
 A session outside the tunnel's scope is refused with an error frame
 (`session X is not shared by this tunnel`;
 [Scope](tunnel.md#scope-sessions-and-projects)). `term` is also optional
-(default `xterm-256color`). The host runs `jonggrang attach [--session S]`
-in a pty of that size. Both directions then carry frames of the form
+(default `xterm-256color`). The host runs
+`jonggrang attach --follow-size [--session S]` in a pty of that size.
+`--follow-size` means the term view never resizes the panes of a tab that
+another client (such as a candi terminal on the host) is viewing: it shows
+them at that client's size, cropped or padded. Alone on a tab it sets the
+size as usual ([A second view](sessions.md#a-second-view-follow-size)). Both directions then carry frames of the form
 `[tag u8][len u32 big-endian][payload]`, at most 1 MiB each:
 
 | Tag | Direction | Payload |

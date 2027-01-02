@@ -129,6 +129,27 @@ session it joins holds this project's space, that space is focused first.
 `up` never moves a running team. A project that recorded its own session
 before the shared session existed keeps using it.
 
+## A second view: `--follow-size`
+
+Every tab has one size, and the client that sets it is the one that last
+typed, focused, resized or moved there. With two clients of different
+sizes on the same tab (a terminal at 160x50 and a second view at
+120x35), each keypress in the other client resizes the panes. Every agent
+in the tab then gets a resize signal and repaints its whole screen, so
+the view jumps up and back down.
+
+```bash
+jonggrang attach --session docs-site --follow-size
+```
+
+A client attached with `--follow-size` never takes a tab's size while
+another client without the flag views that tab. Its keys, focus and
+window size leave the panes alone, and it shows them at the other
+client's size, cropped or padded. When it is the only client on a tab, it
+sets the size as usual. The tunnel's term stream (the desktop app's
+terminal) always attaches this way ([Client protocol](protocol.md#term-stream)).
+It works with `--remote` too.
+
 ## Stop one team: down
 
 ![In a new shell tab of demo-app's space, jonggrang down closes that space: jonggrang:demo-app leaves the sidebar and docs-site's lead, worker and board stay on screen](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/sessions/down.gif)

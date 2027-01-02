@@ -6,7 +6,7 @@
 //!   is told its launch prefix is `runtime` (server daemon, live handoff,
 //!   client) and exports `CANDI_BIN_PATH=<jonggrang>` plus
 //!   `CANDI_BIN_ARGS=runtime` to panes, hooks and plugins.
-//! - `jonggrang attach [--session S]`.
+//! - `jonggrang attach [--session S] [--follow-size]`.
 //!
 //! Nothing of candi (logging, terminal setup, tokio) runs unless one of those
 //! paths is taken: [`route`] only looks at argv.
