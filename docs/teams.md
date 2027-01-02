@@ -134,6 +134,11 @@ use; without a terminal it takes the project file. `--config
 project|global|<path>` picks one without asking. With neither, the lead
 starts alone.
 
+With a global file, `up` writes no `jonggrang.yaml` into a new project, also
+without a terminal. 0.54.1 and older wrote the example file (lead `claude`),
+which then won over the global one. If you see that file in a project and did
+not change it, delete it to use your global team.
+
 ## Apply an edited team file
 
 ![The git tab shows a reviewer entry added to jonggrang.yaml; back on the team tab, a right-click on the space in the sidebar opens the space menu; Apply team config… shows the plan "Add: reviewer (claude:sonnet@low)"; a click on apply opens the reviewer's pane below worker-1 and the board lists it](https://raw.githubusercontent.com/porcupine-md/blobs/main/jonggrang/teams/team-apply.gif)

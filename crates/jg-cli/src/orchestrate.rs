@@ -2898,7 +2898,7 @@ mod tests {
 
     /// What `up` prepares before any pane exists (init for a fresh project,
     /// then every member's launch): nothing lands outside `.jonggrang/` but
-    /// init's own `.gitignore` and team file, and antigravity's `.agents/`
+    /// init's own `.gitignore`, and antigravity's `.agents/`
     /// entries (the only place it loads hooks and MCP from).
     #[test]
     fn up_prepares_nothing_outside_jonggrang_dir() {
@@ -2916,7 +2916,7 @@ mod tests {
         let root = d.path();
         let h = tempfile::tempdir().unwrap();
         let home = h.path().to_path_buf();
-        crate::setup::auto_init(root).unwrap();
+        crate::setup::auto_init_with(root, None, false).unwrap();
         let bin = std::path::Path::new("/opt/jg/jonggrang");
         for k in jg_hook::harness::KINDS {
             for yolo in [true, false] {
@@ -2937,8 +2937,7 @@ mod tests {
             [
                 ".agents/hooks.json",
                 ".agents/mcp_config.json",
-                ".gitignore",
-                crate::team::TEAM_FILE
+                ".gitignore"
             ],
             "only init's own files and antigravity's .agents/ outside .jonggrang/: {all:?}"
         );

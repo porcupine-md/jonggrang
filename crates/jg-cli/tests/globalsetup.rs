@@ -177,7 +177,7 @@ fn up_uses_the_written_global_config() {
         .success());
     let o = run(h, &proj, &["up", "--no-start"]);
     assert!(o.status.success());
-    std::fs::remove_file(proj.join("jonggrang.yaml")).unwrap();
+    assert!(!proj.join("jonggrang.yaml").exists());
     let o = run(h, &proj, &["--json", "up", "--dry-run"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -188,6 +188,46 @@ fn up_uses_the_written_global_config() {
         2,
         "team + git, no files"
     );
+}
+
+/// Without a terminal a new project uses the global team, and no example
+/// `jonggrang.yaml` is left there to win over it.
+#[test]
+fn up_without_a_terminal_leaves_no_example_over_the_global_team() {
+    let d = tempfile::tempdir().unwrap();
+    let h = d.path();
+    ok(h, &["setup", "--lead", "pi", "--yes"]);
+    for (i, args) in [
+        &["up", "--default", "--dry-run"][..],
+        &["up", "--no-interactive", "--dry-run"],
+        &["up", "--config", "global", "--dry-run"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let p = h.join(format!("p{i}"));
+        std::fs::create_dir(&p).unwrap();
+        let out = ok_in(h, &p, args);
+        assert!(out.contains("harness: pi"), "{args:?}: {out}");
+        assert!(!p.join("jonggrang.yaml").exists(), "{args:?}");
+    }
+    let p = h.join("setup-only");
+    std::fs::create_dir(&p).unwrap();
+    ok_in(h, &p, &["up", "--no-interactive", "--no-start"]);
+    assert!(!p.join("jonggrang.yaml").exists());
+}
+
+/// Without a global team the example is still written, but not by a dry run.
+#[test]
+fn up_without_a_global_team_writes_the_example() {
+    let d = tempfile::tempdir().unwrap();
+    let h = d.path();
+    let p = h.join("p");
+    std::fs::create_dir(&p).unwrap();
+    ok_in(h, &p, &["up", "--default", "--dry-run"]);
+    assert!(!p.join("jonggrang.yaml").exists());
+    ok_in(h, &p, &["up", "--no-interactive", "--no-start"]);
+    assert!(p.join("jonggrang.yaml").exists());
 }
 
 fn git_project(h: &Path) -> PathBuf {

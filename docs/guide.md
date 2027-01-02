@@ -260,7 +260,7 @@ the first start the session is recorded, so later runs of `up` (also after
 | Flag | What |
 |---|---|
 | `--setup` | open the wizard even when `jonggrang.yaml` exists, pre-filled from it (edited in place, comments kept) |
-| `--default` | no wizard: take the defaults |
+| `--default` | no wizard: take the defaults (your global team when you have one, else the lead alone) |
 | `--no-interactive` | no screens at all; without a terminal this is automatic, so CI and scripts never block |
 | `--no-start` | set the project up (`.jonggrang/`, `.gitignore`, harness wiring, `jonggrang.yaml` when the flags or the wizard ask for it) and exit without starting the team; `--lead`/`--workers` are then written to `jonggrang.yaml` |
 | `--agents KINDS` | harnesses to wire into the project (only those that take no launch flags get project files) |

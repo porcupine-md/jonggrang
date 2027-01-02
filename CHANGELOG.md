@@ -22,6 +22,14 @@ follow [Semantic Versioning](https://semver.org/). How a release is cut:
 - `issues pr` and the bot open the pull request into the branch the work
   started from, not always into the default branch.
 
+### Fixed
+
+- `jonggrang up` without a terminal, and `up --default`, use the global team
+  file in a project without its own `jonggrang.yaml`. They wrote the example
+  file (lead `claude`) into the project, which then won over the global one.
+  `up --dry-run` and `up --config …` do not write it either. See
+  [Teams](docs/teams.md).
+
 ## [0.54.1] - 2027-01-02
 
 A fix for handed-off tasks: a task put back in the queue no longer keeps
